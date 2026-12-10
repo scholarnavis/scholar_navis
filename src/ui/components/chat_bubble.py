@@ -5,12 +5,12 @@ import os
 import re
 import tempfile
 import time
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 logger = logging.getLogger(__name__)
 
 from PySide6.QtCore import Qt, Signal, QEvent, QTimer, QSize, QRect, QRectF
-from PySide6.QtGui import (QBrush, QColor, QGuiApplication, QPainter, QPixmap,
+from PySide6.QtGui import (QBrush, QColor, QGuiApplication, QImageReader, QPainter, QPixmap,
                            QTextBlockFormat, QTextCharFormat, QTextCursor, QTextFormat,
                            QFont)
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel,
@@ -76,6 +76,56 @@ _BROWSER_OBJECT_NAME = "BubbleText"
 _BLOCK_OBJECT_NAME = "BubbleBlock"
 #: 用户气泡的行内编辑框。
 _EDIT_OBJECT_NAME = "BubbleEdit"
+
+#: 气泡正文内联内容图片的最大展示包围盒（逻辑像素）；点击/双击可打开原图查看器。
+_INLINE_IMG_MAX_WIDTH = 380
+_INLINE_IMG_MAX_HEIGHT = 300
+_INLINE_IMG_FALLBACK_WIDTH = 360
+#: 显式宽高不超过此阈值的 <img> 视为行内小图标（如折叠箭头 14x14），不按正文大图放大/缩放。
+_INLINE_ICON_MAX_PX = 64
+#: 块排版行高豁免阈值：像素尺寸超过此值（或未指定尺寸）的图片块改用 SingleHeight。
+_LARGE_IMAGE_MIN_PX = 32
+_IMG_TAG_RE = re.compile(r'<img\b([^>]*?\bsrc=([\'"])([^\'"]+)\2[^>]*)>', re.IGNORECASE)
+_IMG_DIM_RE = re.compile(r'\b(width|height)\s*=\s*(?:[\'"]\s*)?(\d+)(?:\s*[\'"])?', re.IGNORECASE)
+
+
+def _fit_inline_image_size(
+    local_path: str,
+    max_w: int = _INLINE_IMG_MAX_WIDTH,
+    max_h: int = _INLINE_IMG_MAX_HEIGHT,
+) -> Tuple[int, Optional[int]]:
+    """读取本地图片头尺寸并按比例缩进包围盒（不放大本身更小的图）。"""
+    try:
+        if local_path and os.path.exists(local_path):
+            size = QImageReader(local_path).size()
+            if size.isValid() and size.width() > 0 and size.height() > 0:
+                ow, oh = size.width(), size.height()
+                scale = min(1.0, max_w / float(ow), max_h / float(oh))
+                return (
+                    max(1, int(round(ow * scale))),
+                    max(1, int(round(oh * scale))),
+                )
+    except Exception as e:
+        logger.debug("Failed to probe inline image size for %s: %s", local_path, e)
+    return _INLINE_IMG_FALLBACK_WIDTH, None
+
+
+def _block_has_large_image(block) -> bool:
+    """判断文本块是否包含正文大图（排除 14x14 折叠箭头等行内小图标）。"""
+    if "\ufffc" not in block.text():
+        return False
+    it = block.begin()
+    while not it.atEnd():
+        frag = it.fragment()
+        if frag.isValid():
+            cf = frag.charFormat()
+            if cf.isImageFormat():
+                img_fmt = cf.toImageFormat()
+                iw, ih = img_fmt.width(), img_fmt.height()
+                if (iw <= 0 and ih <= 0) or iw > _LARGE_IMAGE_MIN_PX or ih > _LARGE_IMAGE_MIN_PX:
+                    return True
+        it += 1
+    return False
 
 #: 书签在字符格式里的**私有属性**：用 ``QTextFormat`` 的用户属性区段存书签 id，
 #: 悬停时从光标所在字符的格式里直接读出"这是哪条书签"，不必再按坐标反查范围。
@@ -2408,6 +2458,7 @@ class ChatBubbleWidget(QWidget):
             # 直接传 QTextBlockFormat.ProportionalHeight 会抛 TypeError，取枚举的
             # ``.value`` 在 IntEnum / 纯 Enum 两种形态下都成立。
             height_type = QTextBlockFormat.LineHeightTypes.ProportionalHeight.value
+            single_height_type = QTextBlockFormat.LineHeightTypes.SingleHeight.value
 
             # 整段包在一个编辑块里：逐块 setBlockFormat 若各自独立提交，Qt 每块都要
             # 走一次文档变更与随之而来的重排，长文档下是 O(块数²) 量级。
@@ -2417,7 +2468,12 @@ class ChatBubbleWidget(QWidget):
                 block = doc.begin()
                 while block.isValid():
                     fmt = block.blockFormat()
-                    fmt.setLineHeight(line_height, height_type)
+                    # 内联图片块若套用 ProportionalHeight(150%)，Qt 会把整张图片高度
+                    # 也乘 1.5 倍，在图片下方拉出半张图高的空白；大图块固定使用 SingleHeight。
+                    if _block_has_large_image(block):
+                        fmt.setLineHeight(0.0, single_height_type)
+                    else:
+                        fmt.setLineHeight(line_height, height_type)
                     cur.setPosition(block.position())
                     cur.setBlockFormat(fmt)
                     block = block.next()
@@ -2523,9 +2579,30 @@ class ChatBubbleWidget(QWidget):
                 p = path.replace("\\", "/")
                 return f"file:///{p}" if not p.startswith("/") else f"file://{p}"
 
+            def _already_linked(pos: int) -> bool:
+                last_open = html.rfind("<a", 0, pos)
+                if last_open < 0:
+                    return False
+                return last_open > html.rfind("</a>", 0, pos)
+
+            def _inline_img_html(uri: str, local_path: str = "", pos: int = 0) -> str:
+                disp_w, disp_h = _fit_inline_image_size(local_path)
+                size_attrs = f'width="{disp_w}"' + (f' height="{disp_h}"' if disp_h else "")
+                tag = f'<img {size_attrs} src="{uri}" title="Click to view full image" />'
+                return tag if _already_linked(pos) else f'<a href="{uri}">{tag}</a>'
+
             def repl_img(match):
-                raw_src_url = match.group(1)
+                raw_tag = match.group(0)
+                raw_src_url = match.group(3)
                 src_url = raw_src_url.replace("&amp;", "&")
+
+                # 跳过 UI 小图标（如思考链折叠按钮 chevron-down.svg width=14 height=14），
+                # 避免被当成正文大图强行放大或包裹点击链接。
+                dims = {k.lower(): int(v) for k, v in _IMG_DIM_RE.findall(raw_tag)}
+                if ("/assets/icons/" in src_url.lower().replace("\\", "/")
+                        or (dims.get("width") and dims["width"] <= _INLINE_ICON_MAX_PX)
+                        or (dims.get("height") and dims["height"] <= _INLINE_ICON_MAX_PX)):
+                    return raw_tag
 
                 if src_url.startswith("data:image"):
                     try:
@@ -2546,11 +2623,10 @@ class ChatBubbleWidget(QWidget):
 
                         self.downloaded_images[src_url] = local_path
                         local_uri = f"file:///{local_path.replace(os.sep, '/')}"
-                        new_img_tag = f'<img width="420" style="max-width: 100%; border-radius: 8px; margin-top: 5px;" src="{local_uri}" title="Click to view full image" />'
-                        return f'<a href="{local_uri}">{new_img_tag}</a>'
+                        return _inline_img_html(local_uri, local_path, match.start())
                     except (ValueError, OSError) as e:
                         logger.warning(f"Base64 image decode failed: {e}")
-                        return f'<img width="420" style="max-width: 100%;" src="{src_url}" />'
+                        return f'<img width="{_INLINE_IMG_FALLBACK_WIDTH}" src="{src_url}" />'
 
                 if src_url.startswith("file://"):
                     # Resolve the local file path.
@@ -2584,8 +2660,7 @@ class ChatBubbleWidget(QWidget):
                         local_path = _convert_svg_to_png(local_path)
                         src_url = _local_uri(local_path)
 
-                    new_img_tag = f'<img width="420" style="max-width: 100%; border-radius: 8px; margin-top: 5px;" src="{src_url}" title="Click to view full image" />'
-                    return f'<a href="{src_url}">{new_img_tag}</a>'
+                    return _inline_img_html(src_url, local_path, match.start())
 
                 if src_url.startswith("http"):
                     cached_path = self.downloaded_images.get(src_url)
@@ -2596,8 +2671,7 @@ class ChatBubbleWidget(QWidget):
                         else:
                             local_uri = f"file://{local_path}"
 
-                        new_img_tag = f'<img width="420" style="max-width: 100%; border-radius: 8px; margin-top: 5px;" src="{local_uri}" title="Click to view full image" />'
-                        return f'<a href="{local_uri}">{new_img_tag}</a>'
+                        return _inline_img_html(local_uri, cached_path, match.start())
 
                     if cached_path:
                         # 缓存文件被清理（临时目录 / 历史迁移）：丢掉失效映射，重新下载
@@ -2621,7 +2695,7 @@ class ChatBubbleWidget(QWidget):
 
                 return match.group(0)
 
-            html = re.sub(r'<img[^>]+src="([^">]+)"[^>]*>', repl_img, html)
+            html = _IMG_TAG_RE.sub(repl_img, html)
 
             self._ensure_document_font()
             self._render_blocks(html)

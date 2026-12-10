@@ -693,9 +693,12 @@ def _messages_to_gemini_payload(
 ) -> Tuple[Optional[str], List[types.Content]]:
     """Convert OpenAI-format chat messages into ``(system_instruction, contents)``.
 
-    Preserves ``thought_signature`` and server-side tool invocation parts
-    on assistant turns, coalesces consecutive tool responses into a single
-    ``role='user'`` Content turn, and keeps turns well-formed for Gemini.
+    Assistant turns produced by the native adapter are replayed with their
+    original, ordered Gemini parts (see ``_gemini_model_parts``), because
+    thought signatures are validated per part position. Turns without stored
+    parts (non-Gemini providers, migrated history) fall back to rebuilding text
+    and function calls from the OpenAI-shaped message. Consecutive tool
+    responses are coalesced into a single ``role='user'`` Content turn.
     """
     system_parts: List[str] = []
     contents: List[types.Content] = []
@@ -740,13 +743,60 @@ def _messages_to_gemini_payload(
             continue
 
         if role == "assistant":
-            parts: List[types.Part] = []
+            # Native Gemini turns carry their original part list: replay it in
+            # order so thought signatures stay attached to the exact parts the
+            # API emitted (reordering breaks Gemini 3 validation).
+            raw_parts = msg.get("_gemini_model_parts") or []
+            if raw_parts:
+                parts: List[types.Part] = []
+                replayed_ids = set()
+                for raw in raw_parts:
+                    if not isinstance(raw, dict) or raw.get("thought"):
+                        continue
+                    try:
+                        part = types.Part.model_validate(raw)
+                    except Exception:
+                        continue
+                    fc = getattr(part, "function_call", None)
+                    if fc is not None:
+                        tc_id = str(getattr(fc, "id", None) or "")
+                        if tc_id:
+                            replayed_ids.add(tc_id)
+                            call_id_to_name[tc_id] = str(getattr(fc, "name", None) or "unknown")
+                    parts.append(part)
+                # The runtime also executes text-form tool calls parsed from the
+                # answer body; those have no Gemini part. Append them with the
+                # documented fallback signature so their responses stay paired,
+                # while the API-originated parts keep their original order.
+                for tc in (msg.get("tool_calls") or []):
+                    if not isinstance(tc, dict):
+                        continue
+                    tc_id = str(tc.get("id") or "")
+                    if tc_id and tc_id in replayed_ids:
+                        continue
+                    fn = tc.get("function") or {}
+                    fn_name = str(fn.get("name") or "unknown")
+                    if tc_id:
+                        call_id_to_name[tc_id] = fn_name
+                    parts.append(types.Part(
+                        function_call=types.FunctionCall(
+                            name=fn_name,
+                            args=_parse_tool_arguments(fn.get("arguments")),
+                            id=tc_id or None,
+                        ),
+                        thought_signature=_DUMMY_THOUGHT_SIGNATURE,
+                    ))
+                _append_content("model", parts)
+                continue
+
+            legacy_server_parts: List[types.Part] = []
             for sp in (msg.get("_gemini_server_parts") or []):
                 if isinstance(sp, dict):
                     try:
-                        parts.append(types.Part.model_validate(sp))
+                        legacy_server_parts.append(types.Part.model_validate(sp))
                     except Exception:
                         pass
+            parts: List[types.Part] = []
 
             text = "" if raw_content is None else str(raw_content)
             text = strip_think_blocks(text)
@@ -790,6 +840,11 @@ def _messages_to_gemini_payload(
                 if sig_bytes is not None:
                     fc_part_kwargs["thought_signature"] = sig_bytes
                 parts.append(types.Part(**fc_part_kwargs))
+
+            # Legacy turns lack the original part order; append the cached
+            # server-side parts after the function calls (the order Gemini
+            # accepts when the exact order is unknown).
+            parts.extend(legacy_server_parts)
 
             _append_content("model", parts)
             continue
@@ -882,12 +937,20 @@ def _tool_choice_to_gemini(tool_choice: Any) -> Optional[types.ToolConfig]:
 def _extract_text_from_response(
     response: Any,
 ) -> Tuple[str, str, List[Dict[str, Any]], Optional[str], List[Dict[str, Any]]]:
-    """Extract ``(text, reasoning, tool_calls, turn_sig_b64, server_parts)`` from a Gemini response."""
+    """Extract ``(text, reasoning, tool_calls, turn_sig_b64, model_parts)``.
+
+    ``model_parts`` is the ordered, JSON-ready list of the model turn's parts
+    (thought parts excluded). Gemini 3 validates thought signatures positionally:
+    a turn that mixes server-side tool invocations (Google Search) with regular
+    function calls is rejected with HTTP 400 when the parts are reordered, even
+    if every signature is still present. The caller therefore has to replay this
+    list verbatim instead of rebuilding the turn from ``tool_calls``.
+    """
     text_parts: List[str] = []
     thought_parts: List[str] = []
     tool_calls: List[Dict[str, Any]] = []
     turn_sig_b64: Optional[str] = None
-    server_parts: List[Dict[str, Any]] = []
+    model_parts: List[Dict[str, Any]] = []
 
     candidates = getattr(response, "candidates", None) or []
     parts = []
@@ -904,12 +967,6 @@ def _extract_text_from_response(
             )
             turn_sig_b64 = sig_b64
 
-        if getattr(part, "tool_call", None) is not None or getattr(part, "tool_response", None) is not None:
-            try:
-                server_parts.append(part.model_dump(mode="json", exclude_none=True))
-            except Exception:
-                pass
-
         p_text = getattr(part, "text", None)
         if p_text:
             if getattr(part, "thought", False):
@@ -918,6 +975,7 @@ def _extract_text_from_response(
                 text_parts.append(p_text)
 
         fc = getattr(part, "function_call", None)
+        tc_id = ""
         if fc is not None:
             tc_id = str(getattr(fc, "id", None) or f"call_{uuid.uuid4().hex[:8]}")
             fc_name = str(getattr(fc, "name", None) or "unknown")
@@ -934,7 +992,21 @@ def _extract_text_from_response(
                 tc_dict["thought_signature"] = sig_b64
             tool_calls.append(tc_dict)
 
-    return "".join(text_parts), "".join(thought_parts), tool_calls, turn_sig_b64, server_parts
+        # Thought text is not replayed (it would re-inflate every subsequent
+        # request); signatures live on the call/text parts that stay.
+        if getattr(part, "thought", False):
+            continue
+        try:
+            dumped = part.model_dump(mode="json", exclude_none=True)
+        except Exception:
+            continue
+        if fc is not None and dumped.get("function_call") is not None:
+            # Keep the id used by the matching tool message, even when the
+            # provider omitted it and we generated one.
+            dumped["function_call"]["id"] = tc_id
+        model_parts.append(dumped)
+
+    return "".join(text_parts), "".join(thought_parts), tool_calls, turn_sig_b64, model_parts
 
 
 def _extract_usage_dict(response: Any) -> Optional[Dict[str, int]]:
@@ -1398,7 +1470,7 @@ class GeminiNativeAdapter:
                 is_translation=is_translation,
                 stream=False,
             )
-            text, reasoning, tool_calls, turn_sig, server_parts = _extract_text_from_response(response)
+            text, reasoning, tool_calls, turn_sig, model_parts = _extract_text_from_response(response)
             result: Dict[str, Any] = {
                 "content": text or "",
                 "reasoning_content": reasoning or "",
@@ -1408,8 +1480,8 @@ class GeminiNativeAdapter:
                 result["tool_calls"] = tool_calls
             if turn_sig and not tool_calls:
                 result["_gemini_thought_signature"] = turn_sig
-            if server_parts:
-                result["_gemini_server_parts"] = server_parts
+            if model_parts:
+                result["_gemini_model_parts"] = model_parts
             usage = _extract_usage_dict(response)
             if usage:
                 result["_usage"] = usage
@@ -1539,7 +1611,7 @@ class GeminiNativeAdapter:
         content_parts: List[str] = []
         reasoning_parts: List[str] = []
         collected_calls: List[Dict[str, Any]] = []
-        collected_server_parts: List[Dict[str, Any]] = []
+        collected_model_parts: List[Dict[str, Any]] = []
         last_turn_sig: Optional[str] = None
         last_usage: Optional[Dict[str, int]] = None
         t0 = time.perf_counter()
@@ -1568,11 +1640,11 @@ class GeminiNativeAdapter:
                 usage = _extract_usage_dict(chunk)
                 if usage:
                     last_usage = usage
-                text, reasoning, chunk_calls, chunk_sig, chunk_srv_parts = _extract_text_from_response(chunk)
+                text, reasoning, chunk_calls, chunk_sig, chunk_model_parts = _extract_text_from_response(chunk)
                 if chunk_sig:
                     last_turn_sig = chunk_sig
-                if chunk_srv_parts:
-                    collected_server_parts.extend(chunk_srv_parts)
+                if chunk_model_parts:
+                    collected_model_parts.extend(chunk_model_parts)
                 if reasoning:
                     reasoning_parts.append(reasoning)
                     yield {"type": "reasoning", "text": reasoning}
@@ -1605,8 +1677,8 @@ class GeminiNativeAdapter:
             final_resp["tool_calls"] = collected_calls
         elif last_turn_sig:
             final_resp["_gemini_thought_signature"] = last_turn_sig
-        if collected_server_parts:
-            final_resp["_gemini_server_parts"] = collected_server_parts
+        if collected_model_parts:
+            final_resp["_gemini_model_parts"] = collected_model_parts
         if last_usage is not None:
             final_resp["_usage"] = last_usage
 

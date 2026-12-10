@@ -783,8 +783,8 @@ class AgentRuntime:
                             _ev_msg = {"role": "assistant", "content": content}
                             if response.get("_gemini_thought_signature"):
                                 _ev_msg["_gemini_thought_signature"] = response["_gemini_thought_signature"]
-                            if response.get("_gemini_server_parts"):
-                                _ev_msg["_gemini_server_parts"] = response["_gemini_server_parts"]
+                            if response.get("_gemini_model_parts"):
+                                _ev_msg["_gemini_model_parts"] = response["_gemini_model_parts"]
                             messages.append(_ev_msg)
                             messages.append({"role": "user",
                                              "content": _evidence_round_notice(unsourced,
@@ -836,8 +836,8 @@ class AgentRuntime:
             assistant_msg = self._assistant_tool_msg(content, reasoning, tool_calls)
             if response.get("_gemini_thought_signature"):
                 assistant_msg["_gemini_thought_signature"] = response["_gemini_thought_signature"]
-            if response.get("_gemini_server_parts"):
-                assistant_msg["_gemini_server_parts"] = response["_gemini_server_parts"]
+            if response.get("_gemini_model_parts"):
+                assistant_msg["_gemini_model_parts"] = response["_gemini_model_parts"]
             messages.append(assistant_msg)
             self._execute_tool_calls(tool_calls, messages, _emit, is_cancelled)
 
@@ -1792,8 +1792,7 @@ class AgentRuntime:
                     lambda llm: llm.generate_image(prompt=prompt_text, **extra_img))
                 if emit_token is not None:
                     emit_token(
-                        f"<br><img src='{img_url}' style='max-width: 100%; border-radius: 8px; "
-                        f"border: 1px solid #444;' alt='Generated Image'/><br>\n\n"
+                        f'\n\n<img src="{img_url}" alt="Generated Image" />\n\n'
                     )
                 return f"Image generated successfully. URL: {img_url}"
             except Exception as e:
@@ -1820,7 +1819,7 @@ class AgentRuntime:
                     "video_output",
                     lambda llm: llm.generate_video(prompt=prompt_text, seconds=seconds, **extra_vid))
                 if emit_token is not None:
-                    emit_token(f"<br><a href='{video_uri}'>Open generated video</a><br>\n\n")
+                    emit_token(f'\n\n<a href="{video_uri}">Open generated video</a>\n\n')
                 return f"Video generated successfully. File: {video_uri}"
             except Exception as e:
                 logger.error(f"Internal Video Tool failed: {e}")

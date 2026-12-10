@@ -359,3 +359,4 @@ tests/               空目录
 15. 系统提示词里的 `### CONTEXT:` 不是排版，而是 `llm_impl` 裁剪上下文段的解析锚点（`marker = "### CONTEXT:"`）。其余段标题已改成纯文本，唯独这个不能动，改了就裁不掉旧上下文。
 16. 工具描述在 Agent 的每一步都会被重新发送，不是每轮一次。把长说明写进 `core_tools` 的代价要乘以步数；样式、引用协议这类跨工具共用的文本应放在系统提示词或 `prompt_rules`。
 17. 输入类控件的配色由 `ThemeManager.get_custom_qss()` 统一给出（`QLineEdit` / `QPlainTextEdit` / `QComboBox` 同一条规则）。控件自己 `setStyleSheet()` 会盖住全局规则，切主题时停旧配色（浅色界面里留个深色编辑框）；要单独配色就写进全局 QSS，或像 `BaseComboBox` 那样在 `theme_changed` 里重算。
+18. Gemini 的 `thought_signature` 按 part 位置校验：原生响应的 `functionCall` 与服务端 `toolCall`/`toolResponse`（如 Google Search）必须按原顺序整体回放，把服务端 part 挪到函数调用之前会得到 HTTP 400（`google:search ... missing a thought_signature`）。因此适配器把整轮 parts 存进消息的 `_gemini_model_parts`，`_messages_to_gemini_payload` 优先原样回放；只有无原生 parts 的历史才走重建分支。
