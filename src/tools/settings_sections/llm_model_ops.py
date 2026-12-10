@@ -299,7 +299,7 @@ class LlmModelOpsMixin:
         self.test_task_mgr.start_task(
             TestApiTask, task_id="test_api", mode=TaskMode.THREAD,
             base_url=base_url, api_key=api_key, model_name=model_name, custom_params=parsed_params,
-            provider_id=provider_id
+            provider_id=provider_id, generation_params=conf.get("generation_params")
         )
 
     def _on_test_finished(self, result):

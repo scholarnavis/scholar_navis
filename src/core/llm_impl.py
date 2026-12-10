@@ -14,6 +14,8 @@ from litellm.exceptions import APIError, APIConnectionError, ContextWindowExceed
     AuthenticationError, ServiceUnavailableError, BadRequestError, NotFoundError
 
 from src.core.config_manager import ConfigManager
+from src.core.gemini_impl import (GeminiNativeAdapter, is_native_gemini_endpoint,
+                                  sanitize_generation_params)
 from src.core.model_capabilities import (KNOWN_REQUEST_PARAMS, cached_max_output_tokens,
                                          record_context_window, record_max_output_tokens,
                                          record_unsupported_param, unsupported_params)
@@ -310,11 +312,13 @@ def detect_max_tokens_limit(message: str) -> Optional[int]:
         return None
     return _find_count(_MAX_TOKENS_PATTERNS, message)
 
+
 #: "上下文窗口"文案里数字的常见位置。
 _CONTEXT_LIMIT_PATTERNS = (
     r"maximum context length is[^0-9]{0,16}(\d[\d,_]*)",
     r"context (?:window|length)[^.\n]{0,60}?(\d[\d,_]*)\s*tokens",
     r"maximum (?:allowed )?(?:number of )?tokens[^0-9]{0,24}(\d[\d,_]*)",
+    r"exceeds the maximum number of tokens[^0-9]{0,24}(\d[\d,_]*)",
 )
 
 
@@ -364,7 +368,7 @@ def detect_context_limit(message: str) -> Optional[int]:
 _CONTEXT_OVERFLOW_HINTS = (
     "maximum context length", "context length exceeded", "context window exceeded",
     "reduce the length of the messages", "too many tokens", "input is too long",
-    "exceeds the maximum number of tokens",
+    "exceeds the maximum number of tokens", "input token count",
 )
 
 
@@ -411,10 +415,25 @@ class OpenAICompatibleLLM:
         else:
             self.api_key = str(raw_api_key).strip()
 
-        # 代理由 LiteLLM 内部的 HTTP 客户端从进程环境变量读取；环境变量统一由
-        # network_worker.setup_global_network_env 按 system/off/custom 三态写入，
-        # 这里不再单独判断（旧代码取了 proxy_cfg 却没有使用，属于死赋值）。
-        self.logger.info(f"Initialized Unified LLM Provider via LiteLLM: [{self.model_name}] @ {self.base_url}")
+        self._gemini_adapter: Optional[GeminiNativeAdapter] = None
+        if is_native_gemini_endpoint(self.base_url, self.provider_id):
+            self._gemini_adapter = GeminiNativeAdapter(
+                config_data=self.config_data,
+                api_key=self.api_key,
+                base_url=self.base_url,
+                model_name=self.model_name,
+                provider_id=self.provider_id,
+                timeout=self.custom_timeout,
+                missing_api_key=self._missing_api_key,
+            )
+            self.logger.info(
+                f"Initialized Native Gemini SDK Provider (google-genai): [{self.model_name}] @ {self.base_url}"
+            )
+        else:
+            # 代理由 LiteLLM 内部的 HTTP 客户端从进程环境变量读取；环境变量统一由
+            # network_worker.setup_global_network_env 按 system/off/custom 三态写入，
+            # 这里不再单独判断（旧代码取了 proxy_cfg 却没有使用，属于死赋值）。
+            self.logger.info(f"Initialized Unified LLM Provider via LiteLLM: [{self.model_name}] @ {self.base_url}")
 
         applied_params = self._get_payload_kwargs()
         if applied_params:
@@ -434,6 +453,8 @@ class OpenAICompatibleLLM:
     def cancel(self):
         # LiteLLM 对流的打断可以通过停止迭代来实现，无需手动 close client
         self._is_cancelled = True
+        if self._gemini_adapter is not None:
+            self._gemini_adapter.cancel()
 
     def reset(self):
         """清除取消标志，供实例复用（新一轮生成开始时调用）。
@@ -443,6 +464,8 @@ class OpenAICompatibleLLM:
         前都应调用 reset() 以保证状态干净。
         """
         self._is_cancelled = False
+        if self._gemini_adapter is not None:
+            self._gemini_adapter.reset()
 
     def _parse_custom_params(self, params_list: List[Dict]) -> Dict:
         res = {}
@@ -486,10 +509,22 @@ class OpenAICompatibleLLM:
         elif param_mode == "custom":
             custom_params = self._parse_custom_params(model_params)
 
-        if "temperature" not in custom_params:
-            custom_params["temperature"] = 0.01
-        if "top_p" not in custom_params:
-            custom_params["top_p"] = 0.1
+        # 新版通用参数表（来自设置页 Generation Parameters）：优先覆盖旧默认值。
+        gen_params = sanitize_generation_params(
+            self.config_data.get("generation_params"),
+            include_gemini=(self._gemini_adapter is not None),
+        )
+        for key in ("temperature", "top_p"):
+            if key in gen_params:
+                custom_params[key] = gen_params[key]
+
+        # 非 Gemini 维持历史保底默认值（避免静默改变既有 OpenAI/DeepSeek 行为）；
+        # 原生 Gemini 在未指定时留给模型默认（Google 推荐 Gemini 2.5/3 保持默认温度）。
+        if self._gemini_adapter is None:
+            if "temperature" not in custom_params:
+                custom_params["temperature"] = 0.01
+            if "top_p" not in custom_params:
+                custom_params["top_p"] = 0.1
 
         payload = {k: v for k, v in custom_params.items()
                    if k not in ["messages", "model", "stream", "tools"]}
@@ -791,6 +826,9 @@ class OpenAICompatibleLLM:
             self.logger.warning(f"Attach usage failed (skip real usage): {e}")
 
     def chat(self, messages: List[Dict], is_translation=False, **kwargs):
+        if self._gemini_adapter is not None:
+            return self._gemini_adapter.chat(messages, is_translation=is_translation, **kwargs)
+
         if getattr(self, '_missing_api_key', False):
             raise ValueError("API Key is missing. Please configure your API key in the settings before proceeding.")
 
@@ -839,6 +877,10 @@ class OpenAICompatibleLLM:
             raise
 
     def stream_chat(self, messages: List[Dict], is_translation=False, **kwargs) -> Generator[str, None, None]:
+        if self._gemini_adapter is not None:
+            yield from self._gemini_adapter.stream_chat(messages, is_translation=is_translation, **kwargs)
+            return
+
         if getattr(self, '_missing_api_key', False):
             raise ValueError("API Key is missing. Please configure your API key in the settings before proceeding.")
 
@@ -1003,6 +1045,12 @@ class OpenAICompatibleLLM:
         内嵌 ``<think>`` 标签的模型其 content 原样进入 text 事件，与
         非流式 chat() 的 content 行为保持一致。
         """
+        if self._gemini_adapter is not None:
+            yield from self._gemini_adapter.stream_chat_events(
+                messages, is_translation=is_translation, **kwargs
+            )
+            return
+
         if getattr(self, '_missing_api_key', False):
             raise ValueError("API Key is missing. Please configure your API key in the settings before proceeding.")
 
@@ -1121,6 +1169,9 @@ class OpenAICompatibleLLM:
         - 仅返回 b64_json 时落盘为本地临时文件并返回 file:// URI
           （部分图像生成专用模型不返回 URL，只返回 base64）。
         """
+        if self._gemini_adapter is not None:
+            return self._gemini_adapter.generate_image(prompt=prompt, **kwargs)
+
         if getattr(self, '_missing_api_key', False):
             raise ValueError("API Key is missing. Please configure your API key.")
 
@@ -1128,7 +1179,9 @@ class OpenAICompatibleLLM:
         self.logger.info(f"Generating image with prompt: {prompt[:50]}...")
 
         try:
-            call_kwargs = dict(kwargs)
+            call_kwargs = {k: v for k, v in kwargs.items() if v not in (None, "")}
+            for gemini_only in ("aspect_ratio", "image_size"):
+                call_kwargs.pop(gemini_only, None)
             if provider:
                 call_kwargs.setdefault("custom_llm_provider", provider)
             # LiteLLM 的图像生成接口
@@ -1219,13 +1272,18 @@ class OpenAICompatibleLLM:
         超时（``_VIDEO_TIMEOUT`` 秒）直接抛错，不返回空串：一次静默的"成功"会
         让模型以为视频已生成，而用户在界面上什么都看不到。
         """
+        if self._gemini_adapter is not None:
+            return self._gemini_adapter.generate_video(prompt=prompt, seconds=seconds, **kwargs)
+
         if getattr(self, '_missing_api_key', False):
             raise ValueError("API Key is missing. Please configure your API key.")
 
         model, api_base, provider = self._media_endpoint_args("video")
         self.logger.info("Generating video with prompt: %s...", prompt[:50])
         try:
-            call_kwargs = dict(kwargs)
+            call_kwargs = {k: v for k, v in kwargs.items() if v not in (None, "")}
+            for gemini_only in ("aspect_ratio", "resolution"):
+                call_kwargs.pop(gemini_only, None)
             if provider:
                 call_kwargs.setdefault("custom_llm_provider", provider)
             job = video_generation(

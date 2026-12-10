@@ -479,10 +479,10 @@ class ChatGenerationTask(BackgroundTask):
         if supported is False:
             if not usable_vision:
                 _body_481 = (
-                    "The current model cannot accept image input, and no multimodal "
-                    "model is selected.\n\nHow to fix:\n"
+                    "The current model cannot accept image input, and no vision "
+                    "fallback model is selected.\n\nHow to fix:\n"
                     "1. Open Global Settings > LLM;\n"
-                    "2. Pick a provider under 'Multimodal Model' (or set 'Image Input' "
+                    "2. Pick a provider under 'Vision Fallback' (or set 'Image Input' "
                     "to 'Supports images' if this model can read images);\n"
                     "3. Save, then send the question again."
                 )
@@ -508,10 +508,10 @@ class ChatGenerationTask(BackgroundTask):
             except Exception as e:      # noqa: BLE001 - 转述失败要给出可执行的下一步
                 self.logger.error("Image transcription failed: %s", e, exc_info=True)
                 _tpl_505 = (
-                    "The multimodal model {model} could not read the attached "
+                    "The vision fallback model {model} could not read the attached "
                     "image(s).\n\nHow to fix:\n"
                     "1. Check that its provider has a valid API key and a vision-capable "
-                    "model;\n2. Pick a different model under 'Multimodal Model';\n"
+                    "model;\n2. Pick a different model under 'Vision Fallback';\n"
                     "3. Send the question again."
                 )
                 self._emit_error(json.dumps(friendly_payload(
@@ -537,6 +537,7 @@ class ChatGenerationTask(BackgroundTask):
         self.logger.info(
             f"Mounting {len(images)} image(s) natively for model [{name}] "
             f"(vision_support={source}); provider decides.")
+        self._pending_learned_vision = (base_url, name) if supported is None else None
         for img in images:
             data_url = self._image_data_url(img)
             if data_url:
@@ -1006,6 +1007,14 @@ class ChatGenerationTask(BackgroundTask):
         else:
             dynamic_tool_prompt = ""
 
+        gen_param_guide = ""
+        try:
+            from src.core.gemini_impl import describe_generation_params_for_prompt
+            gen_param_guide = describe_generation_params_for_prompt(self.main_config)
+        except Exception as e:
+            self.logger.debug(f"Generation parameter guide skipped: {e}")
+        gen_param_block = f"{gen_param_guide}\n\n" if gen_param_guide else ""
+
         system_prompt = (
             f"You are a Senior Research Scientist specializing in {domain}. "
             "Your goal is to provide high-density, evidence-based academic responses.\n\n"
@@ -1087,6 +1096,7 @@ class ChatGenerationTask(BackgroundTask):
             "call ONLY: never print them as text and never emit a [FOLLOW_UPS] block or any other "
             "marker — the question list must not appear anywhere in your answer body. Even for short "
             "or negative answers, still register at least 3 follow-ups.\n\n"
+            f"{gen_param_block}"
             f"### CONTEXT:\n{context_str}"
         )
 
@@ -1115,6 +1125,8 @@ class ChatGenerationTask(BackgroundTask):
                 if m.get("tool_calls"): msg["tool_calls"] = m["tool_calls"]
                 if m.get("tool_call_id"): msg["tool_call_id"] = m["tool_call_id"]
                 if m.get("name"): msg["name"] = m["name"]
+                if m.get("_gemini_thought_signature"):
+                    msg["_gemini_thought_signature"] = m["_gemini_thought_signature"]
                 clean_history.append(msg)
 
         # ---- 历史预算裁剪：按主模型窗口推导历史 token 预算，超限按轮次
@@ -1198,6 +1210,17 @@ class ChatGenerationTask(BackgroundTask):
                         _evidence_unsupported if _looks_research_query(search_query) else None),
                 )
             # 回写 registry，供同一 task 实例的下一轮直接复用。
+            pending_vis = getattr(self, "_pending_learned_vision", None)
+            self._pending_learned_vision = None
+            if (pending_vis
+                    and str(self.full_response_cache or "").strip()
+                    and not has_error_panel(self.full_response_cache)
+                    and not any(p in self.full_response_cache for p in STREAM_ERROR_PREFIXES)):
+                try:
+                    from src.core import model_capabilities as caps
+                    caps.record_vision_support(pending_vis[0], pending_vis[1], True, source="learned")
+                except Exception as _rec_err:
+                    self.logger.debug("record_vision_support skipped: %s", _rec_err)
             if getattr(agent, "_plot_registry", None):
                 self._plot_registry_cache = agent._plot_registry
                 self._plot_seq_cache = agent._plot_seq

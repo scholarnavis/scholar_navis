@@ -935,39 +935,41 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "Provider URL and model name are required for detection.":
             "探测上下文窗口与最大输出需要 Provider URL 和模型名。",
         "Multimodal Model:": "多模态模型：",
+        "Vision Fallback:": "识图回退：",
+        "Vision Fallback": "识图回退",
         "Image Generation:": "图像生成：",
         "Video Generation:": "视频生成：",
         "Image Input:": "图片输入：",
         "Follow main model": "跟随主模型",
         "(follows main model)": "（跟随主模型）",
+        "None (use main model)": "无（使用主模型）",
+        "(only for text-only main)": "（仅纯文本主模型需要）",
         "Follow multimodal model": "跟随多模态模型",
         "(follows multimodal model)": "（跟随多模态模型）",
-        "Optional multimodal fallback model. Modern chat models handle image input "
-        "natively; set this only if your main model is text-only, or as a default "
-        "fallback for image / video generation when the options below are unset.":
-            "可选的多模态回退模型。主流对话模型已原生支持图片输入；仅在主模型为纯文本模型时"
-            "用于辅助识图，或作为下方未单独指定生图/生视频模型时的默认回退。",
         "Optional dedicated model for AI image generation (e.g., gemini-nano-banana-3, "
-        "dall-e-3). 'Follow multimodal model' uses the Multimodal Model above, or the "
-        "main model if unset.":
-            "可选的 AI 生图专用模型（如 gemini-nano-banana-3、dall-e-3）。选“跟随多模态模型”"
-            "时沿用上方「多模态模型」，若未设置则使用主模型。",
+        "imagen-4, dall-e-3). 'Follow main model' uses the active main model.":
+            "可选的 AI 生图专用模型（如 gemini-nano-banana-3、imagen-4、dall-e-3）。选「跟随主模型」时直接使用当前主模型。",
         "Optional dedicated model for AI video generation (e.g., veo-3.0, "
-        "gemini-omni-1.2-flash). 'Follow multimodal model' uses the Multimodal Model "
-        "above, or the main model if unset.":
-            "可选的 AI 生视频专用模型（如 veo-3.0、gemini-omni-1.2-flash）。选“跟随多模态模型”"
-            "时沿用上方「多模态模型」，若未设置则使用主模型。",
+        "gemini-omni-1.2-flash). 'Follow main model' uses the active main model.":
+            "可选的 AI 生视频专用模型（如 veo-3.0、gemini-omni-1.2-flash）。选「跟随主模型」时直接使用当前主模型。",
+        "Optional fallback model used ONLY when the active main model cannot read "
+        "images (e.g., a text-only model). Most modern main models read images "
+        "natively, so leave this as 'None' unless needed.":
+            "可选回退模型，仅当当前主模型不支持图片输入（如纯文本模型）时用于辅助识图。主流模型均已支持直接看图，通常保持「无」即可。",
         "Multimodal": "多模态",
         "Image Gen": "图像生成",
         "Video Gen": "视频生成",
         "unknown capability": "能力未知",
         "supports {caps}": "支持 {caps}",
         "no media capability listed": "未标注媒体能力",
+        "supports image input": "支持图像输入",
+        "does not support image input": "不支持图像输入",
         "supports image output": "支持图像输出",
         "does not support image output": "不支持图像输出",
         "supports video output": "支持视频输出",
         "does not support video output": "不支持视频输出",
         "Auto (detect)": "自动（探测）",
+        "Auto (prefer main model)": "自动（优先主模型）",
         "Supports images": "支持图片",
         "No image input": "不支持图片输入",
         "Optional multimodal model. Used to read attached images when the main "
@@ -976,14 +978,12 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
             "可选的多模态模型。主模型无法读图时用它读取附件图片，同时作为 AI "
             "生成图片/视频的默认模型。选“跟随主模型”时三者都回落到主模型。",
         "Whether the MAIN model accepts image input.\n"
-        "Auto: user declaration > measured result > litellm metadata (only 'yes' "
-        "is trusted) > send anyway and learn from the provider.\n"
-        "Pick 'Supports images' when a text model can read images but is unknown "
-        "to litellm.":
-            "主模型是否接收图片输入。\n"
-            "自动：用户声明 > 实测结果 > LiteLLM 元数据（仅采信“是”）> 直接发送"
-            "并向服务商学习。\n"
-            "文本模型能读图但 LiteLLM 未收录时，选“支持图片”。",
+        "Modern mainstream models support images natively; Auto sends images directly "
+        "unless declared 'No image input' or rejected by the provider.\n"
+        "Pick 'Supports images' to force native image input on custom/new models.":
+            "主模型是否支持图片输入。\n"
+            "现代主流模型均已原生支持看图；「自动」会直接把图片发给主模型，除非声明为「不支持图片输入」或被服务商明确拒收。\n"
+            "若自定义/新模型本身可看图，可选「支持图片」强制直发。",
         "Refresh models": "刷新模型表", "Refreshing...": "刷新中…",
         "LiteLLM model metadata refreshed: {n} entries":
             "LiteLLM 模型表已刷新：{n} 条。",
@@ -1269,6 +1269,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "Handled by {model}": "由 {model} 负责",
         "fallback: {model}": "回退：{model}",
         "No multimodal fallback configured.": "未配置多模态回退模型。",
+        "No vision fallback configured.": "未配置识图回退模型。",
         "PDF input": "PDF 输入",
         "JSON schema response": "JSON Schema 响应",
         "Prompt caching": "提示缓存",
@@ -1332,13 +1333,13 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "The model provider rejected the request because the selected model does not "
         "support image input.\n\n"
         "How to fix (choose one):\n"
-        "1. Switch the Main Model to a multimodal model that accepts images, or configure "
-        "a Multimodal Model under Global Settings > LLM;\n"
+        "1. Switch the Main Model to a model that accepts images, or configure a "
+        "Vision Fallback under Global Settings > LLM;\n"
         "2. Or remove the image attachments and retry with plain text.\n\n"
         "{provider_block}":
             "服务商拒绝了本次请求，因为当前所选模型不支持图片输入。\n\n"
             "解决方法（任选其一）：\n"
-            "1. 前往「全局设置 > LLM」，将主模型切换为支持视觉的多模态模型，或在「多模态模型」中配置辅助识图模型；\n"
+            "1. 前往「全局设置 > LLM」，切换为支持图片输入的主模型，或在「识图回退」中配置辅助识图模型；\n"
             "2. 或移除图片附件，仅用纯文本重新发送。\n\n"
             "{provider_block}",
         "The provider rejected the image file format. The model may still support "
@@ -1542,24 +1543,24 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
             "1. 请重试；若持续出现，请前往「全局设置 > LLM」检查模型与网络设置；\n"
             "2. 展开下方「技术详情」查看完整错误信息。\n\n"
             "{provider_block}",
-        "The current model cannot accept image input, and no multimodal "
-        "model is selected.\n\nHow to fix:\n"
+        "The current model cannot accept image input, and no vision "
+        "fallback model is selected.\n\nHow to fix:\n"
         "1. Open Global Settings > LLM;\n"
-        "2. Pick a provider under 'Multimodal Model' (or set 'Image Input' "
+        "2. Pick a provider under 'Vision Fallback' (or set 'Image Input' "
         "to 'Supports images' if this model can read images);\n"
         "3. Save, then send the question again.":
-            "当前主模型不支持图片输入，且未选择多模态辅助模型。\n\n解决方法：\n"
+            "当前主模型不支持图片输入，且未配置识图回退模型。\n\n解决方法：\n"
             "1. 打开「全局设置 > LLM」；\n"
-            "2. 在「多模态模型」下选择一个支持识图的服务商（若当前模型本身支持识图，也可将「图像输入」设为「支持图像」）；\n"
+            "2. 在「识图回退」下选择一个支持识图的服务商（若当前模型本身支持识图，也可将「图片输入」设为「支持图片」）；\n"
             "3. 保存设置后重新发送问题。",
-        "The multimodal model {model} could not read the attached "
+        "The vision fallback model {model} could not read the attached "
         "image(s).\n\nHow to fix:\n"
         "1. Check that its provider has a valid API key and a vision-capable "
-        "model;\n2. Pick a different model under 'Multimodal Model';\n"
+        "model;\n2. Pick a different model under 'Vision Fallback';\n"
         "3. Send the question again.":
-            "多模态模型 {model} 无法读取附加的图片。\n\n解决方法：\n"
+            "识图回退模型 {model} 无法读取附加的图片。\n\n解决方法：\n"
             "1. 检查该服务商是否配置了有效的 API Key 与具备视觉能力的模型；\n"
-            "2. 在「多模态模型」中换用其他模型；\n"
+            "2. 在「识图回退」中换用其他模型；\n"
             "3. 重新发送问题。",
         "This turn cannot start because no main model is available.\n\n"
         "How to fix:\n"
@@ -1651,5 +1652,55 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
             "R 未能成功渲染该图表。常见原因包括：缺少该图型所需的可选扩展包、数据列类型不匹配、运行超时，或生成的绘图脚本存在错误。\n\n"
             "R 版本：{version}（{executable}）\n"
             "请展开下方「技术详情」查看 R 的原始报错输出。",
+        # ---- Generation & Gemini Native Parameters ----
+        "Sampling temperature (0.0 - 2.0).\nLeave empty for the model/provider default.":
+            "采样温度（0.0 - 2.0）。\n留空则使用模型/服务商默认值。",
+        "Nucleus sampling Top-P (0.0 - 1.0).\nLeave empty for the model/provider default.":
+            "核采样阈值 Top-P（0.0 - 1.0）。\n留空则使用模型/服务商默认值。",
+        "Temperature:": "温度 (Temp):",
+        "Top P:": "Top P:",
+        "Generation Params:": "生成参数:",
+        "Gemini Native Parameters": "Gemini 原生专属参数",
+        "Reasoning depth for Gemini 3+ models (auto-mapped on Gemini 2.5).":
+            "Gemini 3+ 模型的思考深度（在 Gemini 2.5 模型上会自动映射为思考预算）。",
+        "Thinking token budget (>= 0; 0 disables thinking on Gemini 2.5).\nLeave empty for the model default.":
+            "思考 Token 预算（≥ 0 的整数；在 Gemini 2.5 上填 0 可关闭思考）。\n留空则使用模型默认值。",
+        "Whether to include Gemini thought summaries in the thinking panel.":
+            "是否在思考面板中展示 Gemini 返回的思维摘要。",
+        "Level:": "思考深度:",
+        "Budget:": "思考预算:",
+        "Thoughts:": "思维摘要:",
+        "Thinking:": "思考配置:",
+        "Top-K candidate tokens sampled per step (positive integer).\nLeave empty for the model default.":
+            "每步采样的候选词数量 Top-K（正整数）。\n留空则使用模型默认值。",
+        "Token resolution for image / video / PDF inputs sent to Gemini.":
+            "发送给 Gemini 的图片 / 视频 / PDF 输入媒体的分辨率等级。",
+        "Google Search Grounding": "Google 搜索增强",
+        "Enable native Google Search grounding in Gemini chat.\nAutomatically bypassed if a model rejects mixing Search with local tools.":
+            "在 Gemini 对话中启用原生 Google 搜索增强。\n若某模型不允许搜索与本地工具声明混用，将自动绕过。",
+        "Top K:": "Top K:",
+        "Media Res:": "媒体分辨率:",
+        "Sampling & Context:": "采样与上下文:",
+        "Aspect Ratio:": "纵横比:",
+        "Image Size:": "图像尺寸:",
+        "Image Defaults:": "生图默认:",
+        "Resolution:": "分辨率:",
+        "Duration:": "时长:",
+        "Video Defaults:": "视频默认:",
+        "Auto (Model Default)": "自动（模型默认）",
+        "Minimal": "极简 (Minimal)",
+        "Low": "低 (Low)",
+        "Medium": "中 (Medium)",
+        "High": "高 (High)",
+        "Auto (Show when supported)": "自动（支持时展示）",
+        "Show thinking": "显示思考过程",
+        "Hide thinking": "隐藏思考过程",
+        "Auto (Default)": "自动（默认）",
+        "Low (faster / fewer tokens)": "低（更快 / 更省 Token）",
+        "High (more detail)": "高（更多细节）",
+        "1:1 (Square)": "1:1（正方形）",
+        "16:9 (Landscape)": "16:9（横屏）",
+        "9:16 (Portrait)": "9:16（竖屏）",
+        "21:9 (Ultrawide)": "21:9（超宽屏）",
     },
 }

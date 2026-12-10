@@ -197,14 +197,11 @@ class ModelSelectorWidget(QWidget):
         return self._resolve_setting_model("vision_llm_id", "vision_model_name")
 
     def _fallback_model_labels(self) -> Dict[str, str]:
-        """按能力键返回设置页配置的接手模型名（生图/生视频各自优先，未配则回落多模态）。"""
-        vision = self._resolve_setting_model("vision_llm_id", "vision_model_name")
-        image_gen = self._resolve_setting_model("image_gen_llm_id", "image_gen_model_name") or vision
-        video_gen = self._resolve_setting_model("video_gen_llm_id", "video_gen_model_name") or vision
+        """按能力键返回设置页各自配置的接手模型名（识图回退 / 生图 / 生视频互不串扰）。"""
         return {
-            "image_input": vision,
-            "image_output": image_gen,
-            "video_output": video_gen,
+            "image_input": self._resolve_setting_model("vision_llm_id", "vision_model_name"),
+            "image_output": self._resolve_setting_model("image_gen_llm_id", "image_gen_model_name"),
+            "video_output": self._resolve_setting_model("video_gen_llm_id", "video_gen_model_name"),
         }
 
     def _refresh_capabilities(self):
@@ -218,10 +215,14 @@ class ModelSelectorWidget(QWidget):
         fallbacks = self._fallback_model_labels()
         html = capability_summary_html(model, fallback_labels=fallbacks)
         caps = media_capabilities(model)
-        missing_delegated = caps is not None and any(
-            not caps.get(key) for key in _DELEGATED_MEDIA_KEYS)
-        if missing_delegated and not any(fallbacks.values()):
-            html += " · " + tr("No multimodal fallback configured.")
+        # 主模型已能读图时，未配可选的生图/生视频模型属正常情况，不再误报“未配置多模态回退”。
+        needs_vision_fallback = (
+            caps is not None
+            and not caps.get("image_input")
+            and not fallbacks.get("image_input")
+        )
+        if needs_vision_fallback:
+            html += " · " + tr("No vision fallback configured.")
         self.lbl_capabilities.setText(html)
 
     def load_llm_configs(self):

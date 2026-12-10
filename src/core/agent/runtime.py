@@ -294,7 +294,15 @@ _ALWAYS_TOOLS = {
                     "prompt": {
                         "type": "string",
                         "description": "A highly detailed English prompt describing the image to be generated.",
-                    }
+                    },
+                    "aspect_ratio": {
+                        "type": "string",
+                        "description": "Optional aspect ratio (e.g. '1:1', '16:9', '9:16', '4:3', '3:4').",
+                    },
+                    "image_size": {
+                        "type": "string",
+                        "description": "Optional resolution for Gemini image models ('1K', '2K', '4K').",
+                    },
                 },
                 "required": ["prompt"],
             },
@@ -320,6 +328,14 @@ _ALWAYS_TOOLS = {
                     "seconds": {
                         "type": "integer",
                         "description": "Desired clip length in seconds (default 4).",
+                    },
+                    "aspect_ratio": {
+                        "type": "string",
+                        "description": "Optional aspect ratio ('16:9' or '9:16').",
+                    },
+                    "resolution": {
+                        "type": "string",
+                        "description": "Optional resolution ('720p', '1080p', '4k').",
                     },
                 },
                 "required": ["prompt"],
@@ -715,10 +731,18 @@ class AgentRuntime:
             # No tools requested -> final answer text.
             if not tool_calls:
                 if content:
+                    is_error_resp = bool(response.get("_is_error"))
+                    if not is_error_resp:
+                        try:
+                            from src.core.llm_errors import has_error_panel
+                            is_error_resp = has_error_panel(content)
+                        except Exception:
+                            is_error_resp = False
                     # Reasoning 模型可能把 plot_chart 的参数以纯文本“泄漏”到答案里，
                     # 而不是真正调用工具。检测到后强制它调用 plot_chart 重新绘图。
                     if (
-                        plot_leak_retries < 2
+                        not is_error_resp
+                        and plot_leak_retries < 2
                         and self._has_tool(candidate_tools, "plot_chart")
                         and self._looks_like_plot_leak(content)
                     ):
@@ -746,7 +770,8 @@ class AgentRuntime:
                     # 就是"没法核对"。与其只在事后贴"（未核实）"，不如现在花一轮让模型
                     # 去补来源——取全文的工具（含付费墙的 request_fulltext）仍在手边。
                     # 只有这一轮之后仍无来源的段落，才由任务层标记。
-                    if (evidence_unsupported is not None
+                    if (not is_error_resp
+                            and evidence_unsupported is not None
                             and evidence_rounds < EVIDENCE_MAX_RETRIES):
                         unsourced = [p for p in (evidence_unsupported(content) or []) if p.strip()]
                         if unsourced:
@@ -755,7 +780,12 @@ class AgentRuntime:
                                 "INFO",
                                 f"Evidence gate: {len(unsourced)} paragraph(s) carry no "
                                 "source; running one sourcing round before finalizing.")
-                            messages.append({"role": "assistant", "content": content})
+                            _ev_msg = {"role": "assistant", "content": content}
+                            if response.get("_gemini_thought_signature"):
+                                _ev_msg["_gemini_thought_signature"] = response["_gemini_thought_signature"]
+                            if response.get("_gemini_server_parts"):
+                                _ev_msg["_gemini_server_parts"] = response["_gemini_server_parts"]
+                            messages.append(_ev_msg)
                             messages.append({"role": "user",
                                              "content": _evidence_round_notice(unsourced,
                                                                               candidate_tools)})
@@ -770,7 +800,10 @@ class AgentRuntime:
                     # 真流式路径（_llm_step_stream）正文已实时上屏，跳过回放；
                     # 仅非流式回退路径（provider 不支持流式工具调用、正文整块
                     # 产出）才用轻量打字机回放补足视觉平滑。
-                    if not response.get("_live_streamed"):
+                    if is_error_resp:
+                        if not response.get("_live_streamed"):
+                            _emit(content)
+                    elif not response.get("_live_streamed"):
                         self._stream_final_text(content, _emit, is_cancelled)
                     self._finalize_usage("".join(full_response_cache))
                     return _final_text()
@@ -800,7 +833,12 @@ class AgentRuntime:
                 narration.append(content)
 
             # Execute requested tools, then loop back to the model.
-            messages.append(self._assistant_tool_msg(content, reasoning, tool_calls))
+            assistant_msg = self._assistant_tool_msg(content, reasoning, tool_calls)
+            if response.get("_gemini_thought_signature"):
+                assistant_msg["_gemini_thought_signature"] = response["_gemini_thought_signature"]
+            if response.get("_gemini_server_parts"):
+                assistant_msg["_gemini_server_parts"] = response["_gemini_server_parts"]
+            messages.append(assistant_msg)
             self._execute_tool_calls(tool_calls, messages, _emit, is_cancelled)
 
             # Human-in-the-loop: ask_user pauses the run DETERMINISTICALLY.
@@ -1105,13 +1143,38 @@ class AgentRuntime:
                 live_text = True
 
         content = "".join(content_parts)
-        # 流式错误文本转统一错误面板（与 _final_stream 相同的处理路径）
-        if content and self._is_error_token(content):
+        raw_final_content = (
+            str(response.get("content") or "") if isinstance(response, dict) else ""
+        )
+        is_err_content = False
+        if not content and raw_final_content:
+            # stream_chat_events 在尚未吐出任何 text 事件时就捕获异常，会把错误文本
+            # 直接放在 final.response["content"] 中；若覆盖成 "" 会被 run() 误判为空回答。
+            content = raw_final_content
+            is_err_content = self._is_error_token(content)
+            if is_err_content:
+                content = self._format_error(content)
+        elif (
+            content
+            and len(raw_final_content) > len(content)
+            and raw_final_content.startswith(content)
+            and self._is_error_token(raw_final_content[len(content):])
+        ):
+            err_panel = self._format_error(raw_final_content[len(content):])
+            content = content + err_panel
+            is_err_content = True
+            if live_text:
+                emit_token(err_panel)
+        elif content and self._is_error_token(content):
+            # 流式错误文本转统一错误面板（与 _final_stream 相同的处理路径）
             content = self._format_error(content)
+            is_err_content = True
 
         if response:
             # 以缓冲内容为准（错误映射/停止标记已同步进缓冲）
             response["content"] = content
+            if is_err_content:
+                response["_is_error"] = True
             response.setdefault("reasoning_content", "".join(reasoning_parts))
             response.setdefault("role", "assistant")
         else:
@@ -1121,6 +1184,8 @@ class AgentRuntime:
                 "reasoning_content": "".join(reasoning_parts),
                 "role": "assistant",
             }
+            if is_err_content:
+                response["_is_error"] = True
         # 真流式标记：本轮正文已实时上屏，主循环据此跳过打字机回放，
         # 防止最终答案显示两遍。
         response["_live_streamed"] = live_text
@@ -1595,11 +1660,12 @@ class AgentRuntime:
         return out
 
     def _fallback_media_llm(self, capability: str = "image_output"):
-        """按能力返回设置页指定的专用/回退媒体模型实例；未配置返回 ``None``。
+        """按能力返回设置页指定的专用模型实例；未配置返回 ``None``。
 
-        解析优先级：专用生成模型（``image_gen_llm_id`` / ``video_gen_llm_id``）
-        → 通用多模态回退模型（``vision_llm_id``）。每个 ``AgentRuntime`` 对应
-        一轮对话，按能力缓存一次，轮内不跟随设置页中途改动。
+        ``image_output`` / ``video_output`` 分别读取各自专属的生图 / 生视频设置，
+        未设置（即 UI 的“跟随主模型”）时直接返回 ``None``，不再借道识图回退模型。
+        ``vision_llm_id`` 仅作纯文本主模型读图失败时的识图回退。每个 ``AgentRuntime``
+        对应一轮对话，按能力缓存一次，轮内不跟随设置页中途改动。
         """
         cap_cache = getattr(self, "_fallback_media_llms", None)
         if cap_cache is None:
@@ -1609,10 +1675,9 @@ class AgentRuntime:
             return cap_cache[capability]
 
         role_keys = {
-            "image_output": [("image_gen_llm_id", "image_gen_model_name"),
-                             ("vision_llm_id", "vision_model_name")],
-            "video_output": [("video_gen_llm_id", "video_gen_model_name"),
-                             ("vision_llm_id", "vision_model_name")],
+            "image_output": [("image_gen_llm_id", "image_gen_model_name")],
+            "video_output": [("video_gen_llm_id", "video_gen_model_name")],
+            "image_input": [("vision_llm_id", "vision_model_name")],
         }.get(capability, [("vision_llm_id", "vision_model_name")])
 
         instance = None
@@ -1715,11 +1780,16 @@ class AgentRuntime:
         if name == "generate_image":
             try:
                 prompt_text = args.get("prompt", "")
+                extra_img = {}
+                if str(args.get("aspect_ratio") or "").strip():
+                    extra_img["aspect_ratio"] = str(args["aspect_ratio"]).strip()
+                if str(args.get("image_size") or "").strip():
+                    extra_img["image_size"] = str(args["image_size"]).strip()
                 if emit_token is not None:
                     emit_token(f"<mcp_process>🎨 Generating image (Prompt: {prompt_text[:30]}...)</mcp_process>\n")
                 img_url = self._generate_media(
                     "image_output",
-                    lambda llm: llm.generate_image(prompt=prompt_text))
+                    lambda llm: llm.generate_image(prompt=prompt_text, **extra_img))
                 if emit_token is not None:
                     emit_token(
                         f"<br><img src='{img_url}' style='max-width: 100%; border-radius: 8px; "
@@ -1739,11 +1809,16 @@ class AgentRuntime:
                     seconds = max(1, int(args.get("seconds") or 4))
                 except (TypeError, ValueError):
                     seconds = 4
+                extra_vid = {}
+                if str(args.get("aspect_ratio") or "").strip():
+                    extra_vid["aspect_ratio"] = str(args["aspect_ratio"]).strip()
+                if str(args.get("resolution") or "").strip():
+                    extra_vid["resolution"] = str(args["resolution"]).strip()
                 if emit_token is not None:
                     emit_token(f"<mcp_process>🎬 Generating video (Prompt: {prompt_text[:30]}...)</mcp_process>\n")
                 video_uri = self._generate_media(
                     "video_output",
-                    lambda llm: llm.generate_video(prompt=prompt_text, seconds=seconds))
+                    lambda llm: llm.generate_video(prompt=prompt_text, seconds=seconds, **extra_vid))
                 if emit_token is not None:
                     emit_token(f"<br><a href='{video_uri}'>Open generated video</a><br>\n\n")
                 return f"Video generated successfully. File: {video_uri}"

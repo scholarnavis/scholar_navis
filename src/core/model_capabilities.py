@@ -334,13 +334,32 @@ def _fetch_provider_entry(base_url: str, model_name: str,
     """取指定模型在 provider 侧的原生元数据条目；失败返回空 dict。
 
     支持 OpenAI 兼容 ``{base}/models``（OpenRouter/vLLM/部分网关会带
-    ``context_length`` / ``top_provider.max_completion_tokens``）与 Ollama
-    ``/api/show``（``*.context_length``）。OpenAI 官方 ``/v1/models`` 不返回
-    窗口，此时返回空 dict，由静态表兜底。
+    ``context_length`` / ``top_provider.max_completion_tokens``）、Google Gemini
+    原生 SDK 元数据与 Ollama ``/api/show``（``*.context_length``）。OpenAI 官方
+    ``/v1/models`` 不返回窗口，此时返回空 dict，由静态表兜底。
     """
     if not base_url or not model_name:
         return {}
     base = str(base_url).rstrip("/")
+    try:
+        from src.core.gemini_impl import is_native_gemini_endpoint, probe_limits
+        if is_native_gemini_endpoint(base):
+            if not api_key:
+                return {}
+            limits = probe_limits(api_key=api_key, model_name=model_name,
+                                  base_url=base, timeout=float(timeout))
+            if not limits:
+                return {}
+            out = {}
+            if limits.get("context_window"):
+                out["input_token_limit"] = limits["context_window"]
+            if limits.get("max_output_tokens"):
+                out["output_token_limit"] = limits["max_output_tokens"]
+            return out
+    except Exception as e:
+        logger.debug("Gemini metadata probe failed for %s: %s", model_name, e)
+        return {}
+
     try:
         from src.core.network_worker import create_robust_session
         session = create_robust_session()

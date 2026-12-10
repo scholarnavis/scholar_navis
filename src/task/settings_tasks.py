@@ -5,13 +5,51 @@ from src.core.http_diagnostics import classify_failure
 
 
 class FetchModelsTask(BackgroundTask):
-    """拉取远端模型列表任务 (纯 OpenAI 标准接口)"""
+    """拉取远端模型列表任务（原生 Gemini 走 google-genai，其余走 OpenAI 标准接口）"""
 
     def _execute(self):
         base_url = self.kwargs.get("base_url", "")
         api_key = self.kwargs.get("api_key", "")
+        provider_id = self.kwargs.get("provider_id", "")
 
         self.update_progress(20, "Connecting to API endpoint...")
+
+        from src.core.gemini_impl import (
+            _extract_status_code,
+            is_native_gemini_endpoint,
+            list_models as list_gemini_models,
+            normalize_gemini_base_url,
+        )
+
+        if is_native_gemini_endpoint(base_url, provider_id):
+            endpoint = normalize_gemini_base_url(base_url)
+            self.send_log("INFO", f"Fetching Gemini models via google-genai from {endpoint}")
+            if self.is_cancelled():
+                raise InterruptedError("API connection safely terminated by user.")
+            try:
+                models = list_gemini_models(api_key=api_key, base_url=base_url, timeout=12.0)
+                if not models:
+                    raise ValueError("API returned an empty model list.")
+                self.update_progress(100, "Done")
+                self.send_log("INFO", f"Gemini response successful. Found {len(models)} models.")
+                return {"success": True, "models": models, "msg": f"Successfully fetched {len(models)} models."}
+            except Exception as e:
+                failure = classify_failure(e, endpoint=endpoint)
+                if not failure.get("status"):
+                    code = _extract_status_code(e) or 0
+                    if code:
+                        failure["status"] = code
+                        if code == 401:
+                            failure["kind"] = "unauthorized"
+                        elif code == 403:
+                            failure["kind"] = "forbidden"
+                        elif code in (502, 503, 504):
+                            failure["kind"] = "bad_gateway"
+                self.send_log("ERROR", f"Gemini model list request failed "
+                                       f"[{failure['kind']} HTTP {failure['status']}]: "
+                                       f"{failure['detail']}")
+                return {"success": False, "models": [], "msg": str(e), "failure": failure}
+
         from src.core.network_worker import httpx_proxy_kwargs
 
         url = f"{base_url.rstrip('/')}/models"
@@ -24,7 +62,6 @@ class FetchModelsTask(BackgroundTask):
 
         if self.is_cancelled():
             raise InterruptedError("API connection safely terminated by user.")
-
 
         try:
             with httpx.Client(**httpx_kwargs) as client:
@@ -50,16 +87,49 @@ class FetchModelsTask(BackgroundTask):
 
 
 class TestApiTask(BackgroundTask):
-    """测试大模型 API 连通性 """
+    """测试大模型 API 连通性"""
 
     def _execute(self):
         base_url = self.kwargs.get("base_url", "")
         api_key = self.kwargs.get("api_key", "")
         model_name = self.kwargs.get("model_name", "")
         custom_params = self.kwargs.get("custom_params", {})
+        provider_id = self.kwargs.get("provider_id", "")
+        generation_params = self.kwargs.get("generation_params")
 
         self.send_log("INFO", f"Testing connectivity for model: {model_name}")
         self.update_progress(30, f"Sending test prompt to {model_name}...")
+
+        from src.core.gemini_impl import (
+            is_native_gemini_endpoint,
+            sanitize_generation_params,
+            test_connection as test_gemini_connection,
+        )
+
+        if is_native_gemini_endpoint(base_url, provider_id):
+            if self.is_cancelled():
+                raise InterruptedError("API test safely terminated by user.")
+            res = test_gemini_connection(
+                api_key=api_key,
+                model_name=model_name,
+                base_url=base_url,
+                generation_params=generation_params,
+                timeout=15.0,
+            )
+            if res.get("success"):
+                self.update_progress(100, "Done")
+                self.send_log("INFO", f"Gemini API test passed for {model_name}")
+            else:
+                failure = res.get("failure") or {
+                    "kind": "unknown",
+                    "status": 0,
+                    "detail": res.get("msg", ""),
+                }
+                self.send_log("ERROR", f"Gemini connectivity test failed "
+                                       f"[{failure.get('kind', 'unknown')} HTTP {failure.get('status', 0)}]: "
+                                       f"{failure.get('detail', res.get('msg', ''))}")
+            return res
+
         from src.core.network_worker import httpx_proxy_kwargs
 
         url = f"{base_url.rstrip('/')}/chat/completions"
@@ -79,6 +149,11 @@ class TestApiTask(BackgroundTask):
         for k, v in custom_params.items():
             if k not in ["model", "messages", "stream"]:
                 payload[k] = v
+
+        gen_params = sanitize_generation_params(generation_params, include_gemini=False)
+        for k in ("temperature", "top_p"):
+            if k in gen_params:
+                payload[k] = gen_params[k]
 
         if self.is_cancelled():
             raise InterruptedError("API test safely terminated by user.")
@@ -160,6 +235,8 @@ class TestMcpConnectionTask(BackgroundTask):
             status = mcp_mgr.get_server_status(server_name)
             mcp_mgr.disconnect_server(server_name)
             return {"success": False, "msg": f"Handshake failed: {status}"}
+
+
 class ToolEnvDetectTask(BackgroundTask):
     """检测外置工具：R 运行时、WSL 状态与清单里每个生信工具的落点。
 
@@ -234,4 +311,3 @@ class ToolEnvDetectTask(BackgroundTask):
             "resolved": len(locations),
             "problems": list(cat.problems[:10]),
         }
-

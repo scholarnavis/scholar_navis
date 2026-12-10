@@ -162,8 +162,8 @@ _BODY_IMAGE_REJECT = (
     "The model provider rejected the request because the selected model does not "
     "support image input.\n\n"
     "How to fix (choose one):\n"
-    "1. Switch the Main Model to a multimodal model that accepts images, or configure "
-    "a Multimodal Model under Global Settings > LLM;\n"
+    "1. Switch the Main Model to a model that accepts images, or configure a "
+    "Vision Fallback under Global Settings > LLM;\n"
     "2. Or remove the image attachments and retry with plain text.\n\n"
     "{provider_block}"
 )

@@ -10,11 +10,23 @@ import threading
 import time
 
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtWidgets import (QFrame, QFormLayout, QGroupBox, QHBoxLayout,
+from PySide6.QtWidgets import (QCheckBox, QFrame, QFormLayout, QGroupBox, QHBoxLayout,
                                QLabel, QLineEdit, QPushButton, QVBoxLayout, QWidget)
 
+from src.core.gemini_impl import (
+    IMAGE_ASPECT_RATIO_OPTIONS,
+    IMAGE_SIZE_OPTIONS,
+    INCLUDE_THOUGHTS_OPTIONS,
+    MEDIA_RESOLUTION_OPTIONS,
+    THINKING_LEVEL_OPTIONS,
+    VIDEO_ASPECT_RATIO_OPTIONS,
+    VIDEO_DURATION_OPTIONS,
+    VIDEO_RESOLUTION_OPTIONS,
+    is_native_gemini_endpoint,
+    sanitize_generation_params,
+)
 from src.core.i18n import tr
-from src.core.theme_manager import ThemeManager
+from src.core.theme_manager import ThemeManager, strong_weight_css
 from src.ui.components.HoverRevealLineEdit import HoverRevealLineEdit
 from src.ui.components.combo import BaseComboBox
 from src.ui.components.dialog import StandardDialog
@@ -22,25 +34,18 @@ from src.ui.components.dialog import StandardDialog
 from src.ui.components.toast import ToastManager
 
 
-#: 多模态 / 图像生成 / 视频生成三个可单独指定（或向上回落）的模型槽位规格。
+#: 图像生成 / 视频生成 / 纯文本识图回退三个独立的媒体模型槽位规格。
+# 主流对话模型已原生支持图片输入，因此生图 / 生视频直接默认跟随主模型，
+# 而 vision_llm_id 仅作纯文本主模型的识图回退（默认不使用回退）。
 _MEDIA_ROLE_SPECS = (
-    {
-        "role": "vision",
-        "id_key": "vision_llm_id",
-        "model_prefix": "vision_model_name",
-        "preset_attr": "combo_vision_preset",
-        "model_attr": "combo_vision_model",
-        "follow_label": "Follow main model",
-        "follow_placeholder": "(follows main model)",
-    },
     {
         "role": "image_gen",
         "id_key": "image_gen_llm_id",
         "model_prefix": "image_gen_model_name",
         "preset_attr": "combo_image_gen_preset",
         "model_attr": "combo_image_gen_model",
-        "follow_label": "Follow multimodal model",
-        "follow_placeholder": "(follows multimodal model)",
+        "follow_label": "Follow main model",
+        "follow_placeholder": "(follows main model)",
     },
     {
         "role": "video_gen",
@@ -48,8 +53,17 @@ _MEDIA_ROLE_SPECS = (
         "model_prefix": "video_gen_model_name",
         "preset_attr": "combo_video_gen_preset",
         "model_attr": "combo_video_gen_model",
-        "follow_label": "Follow multimodal model",
-        "follow_placeholder": "(follows multimodal model)",
+        "follow_label": "Follow main model",
+        "follow_placeholder": "(follows main model)",
+    },
+    {
+        "role": "vision",
+        "id_key": "vision_llm_id",
+        "model_prefix": "vision_model_name",
+        "preset_attr": "combo_vision_preset",
+        "model_attr": "combo_vision_model",
+        "follow_label": "None (use main model)",
+        "follow_placeholder": "(only for text-only main)",
     },
 )
 
@@ -77,6 +91,36 @@ class LlmSectionMixin:
     def _save_llm_config(self):
         self.config.save_llm_configs(self.llm_configs)
 
+    # ---------- Helpers ----------
+    def _is_current_llm_gemini(self, conf=None) -> bool:
+        if isinstance(conf, dict):
+            base_url = str(conf.get("base_url") or "")
+            pid = str(conf.get("id") or "")
+        else:
+            base_url = self.input_llm_url.text().strip() if hasattr(self, "input_llm_url") else ""
+            pid = self._get_active_llm_id() if hasattr(self, "combo_llm_preset") else ""
+        return is_native_gemini_endpoint(base_url, pid)
+
+    def _update_gemini_params_visibility(self, conf=None):
+        panel = getattr(self, "gemini_params_widget", None)
+        if panel is not None:
+            panel.setVisible(self._is_current_llm_gemini(conf))
+
+    @staticmethod
+    def _populate_option_combo(combo: BaseComboBox, options) -> None:
+        for label, value in options:
+            words = str(label).replace("(", " ").replace(")", " ").split()
+            display = tr(label) if any(len(w) >= 2 and w.isalpha() for w in words) else str(label)
+            combo.addItem(display, value)
+
+    @staticmethod
+    def _set_combo_data(combo: BaseComboBox, value) -> None:
+        combo.blockSignals(True)
+        target = "" if value is None else str(value)
+        idx = combo.findData(target)
+        combo.setCurrentIndex(idx if idx >= 0 else 0)
+        combo.blockSignals(False)
+
     # ---------- Section build ----------
     def init_llm_section(self):
 
@@ -85,6 +129,7 @@ class LlmSectionMixin:
         layout.setLabelAlignment(Qt.AlignRight)
 
         self.llm_configs = self._load_llm_config()
+        self._editing_llm_idx = None
 
         header_layout = QHBoxLayout()
         self.combo_llm_preset = BaseComboBox()
@@ -192,44 +237,161 @@ class LlmSectionMixin:
         self.lbl_model_caps.setStyleSheet("font-size: 11px;")
         layout.addRow(tr("Capabilities:"), self.lbl_model_caps)
 
-        # 图片输入能力：作用于**主模型**。OpenAI 兼容接口没有"能否读图"的查询入口，
-        # 且 LiteLLM 对新模型会假阴性（gemini-2.0-flash 实测返回 False），所以默认
-        # Auto —— 运行时按"用户声明 > 实测 > LiteLLM（只采信 True）> 未知放行"判定，
-        # 见 src/core/model_capabilities.resolve_vision_support。
+        # 图片输入能力：作用于**主模型**。现代主流模型大多已原生支持图片输入，
+        # 默认 Auto 优先放行给主模型，只有明确标为 No 或实测拒收时才启用识图回退。
         self.combo_vision_mode = BaseComboBox()
-        for label, value in ((tr("Auto (detect)"), ""),
+        for label, value in ((tr("Auto (prefer main model)"), ""),
                              (tr("Supports images"), "yes"),
                              (tr("No image input"), "no")):
             self.combo_vision_mode.addItem(label, value)
         self.combo_vision_mode.setToolTip(tr(
             "Whether the MAIN model accepts image input.\n"
-            "Auto: user declaration > measured result > litellm metadata "
-            "(only 'yes' is trusted) > send anyway and learn from the provider.\n"
-            "Pick 'Supports images' when a text model can read images but is unknown "
-            "to litellm."))
+            "Modern mainstream models support images natively; Auto sends images directly "
+            "unless declared 'No image input' or rejected by the provider.\n"
+            "Pick 'Supports images' to force native image input on custom/new models."))
+        layout.addRow(tr("Image Input:"), self.combo_vision_mode)
 
-        # 多模态回退 / 图像生成 / 视频生成三个可选下拉：现代主流模型大多已自带读图能力，
-        # 但生图模型（如 nano-banana）与生视频模型（如 veo / omni）通常各不相同，
-        # 分开选择并在下方给出 LiteLLM 能力提示，避免选了生图模型却误以为它能生视频。
+        # 通用生成参数（所有 provider 均可用；留空即跟随模型/provider 默认）。
+        self.input_llm_temperature = QLineEdit()
+        self.input_llm_temperature.setPlaceholderText(tr("Auto"))
+        self.input_llm_temperature.setToolTip(tr(
+            "Sampling temperature (0.0 - 2.0).\n"
+            "Leave empty for the model/provider default."))
+        self.input_llm_top_p = QLineEdit()
+        self.input_llm_top_p.setPlaceholderText(tr("Auto"))
+        self.input_llm_top_p.setToolTip(tr(
+            "Nucleus sampling Top-P (0.0 - 1.0).\n"
+            "Leave empty for the model/provider default."))
+        gen_param_layout = QHBoxLayout()
+        gen_param_layout.setContentsMargins(0, 0, 0, 0)
+        gen_param_layout.addWidget(QLabel(tr("Temperature:")))
+        gen_param_layout.addWidget(self.input_llm_temperature, stretch=1)
+        gen_param_layout.addWidget(QLabel(tr("Top P:")))
+        gen_param_layout.addWidget(self.input_llm_top_p, stretch=1)
+        layout.addRow(tr("Generation Params:"), gen_param_layout)
+
+        # Gemini 原生专属参数面板：仅当选中 Google Gemini 原生端点时显示。
+        self.gemini_params_widget = QWidget()
+        gemini_outer = QVBoxLayout(self.gemini_params_widget)
+        gemini_outer.setContentsMargins(0, 6, 0, 0)
+        gemini_outer.setSpacing(6)
+        gemini_outer.addWidget(QFrame(frameShape=QFrame.HLine, frameShadow=QFrame.Sunken))
+
+        self.lbl_gemini_params_title = QLabel(tr("Gemini Native Parameters"))
+        self.lbl_gemini_params_title.setStyleSheet(
+            f"color: {ThemeManager().color('accent')}; font-weight: {strong_weight_css()};")
+        gemini_outer.addWidget(self.lbl_gemini_params_title)
+
+        gemini_form = QFormLayout()
+        gemini_form.setContentsMargins(0, 0, 0, 0)
+        gemini_form.setLabelAlignment(Qt.AlignRight)
+
+        self.combo_gemini_thinking_level = BaseComboBox()
+        self._populate_option_combo(self.combo_gemini_thinking_level, THINKING_LEVEL_OPTIONS)
+        self.combo_gemini_thinking_level.setToolTip(tr(
+            "Reasoning depth for Gemini 3+ models (auto-mapped on Gemini 2.5)."))
+
+        self.input_gemini_thinking_budget = QLineEdit()
+        self.input_gemini_thinking_budget.setPlaceholderText(tr("Auto"))
+        self.input_gemini_thinking_budget.setToolTip(tr(
+            "Thinking token budget (>= 0; 0 disables thinking on Gemini 2.5).\n"
+            "Leave empty for the model default."))
+
+        self.combo_gemini_include_thoughts = BaseComboBox()
+        self._populate_option_combo(self.combo_gemini_include_thoughts, INCLUDE_THOUGHTS_OPTIONS)
+        self.combo_gemini_include_thoughts.setToolTip(tr(
+            "Whether to include Gemini thought summaries in the thinking panel."))
+
+        think_row = QHBoxLayout()
+        think_row.setContentsMargins(0, 0, 0, 0)
+        think_row.addWidget(QLabel(tr("Level:")))
+        think_row.addWidget(self.combo_gemini_thinking_level, stretch=1)
+        think_row.addWidget(QLabel(tr("Budget:")))
+        think_row.addWidget(self.input_gemini_thinking_budget, stretch=1)
+        think_row.addWidget(QLabel(tr("Thoughts:")))
+        think_row.addWidget(self.combo_gemini_include_thoughts, stretch=1)
+        gemini_form.addRow(tr("Thinking:"), think_row)
+
+        self.input_gemini_top_k = QLineEdit()
+        self.input_gemini_top_k.setPlaceholderText(tr("Auto"))
+        self.input_gemini_top_k.setToolTip(tr(
+            "Top-K candidate tokens sampled per step (positive integer).\n"
+            "Leave empty for the model default."))
+
+        self.combo_gemini_media_res = BaseComboBox()
+        self._populate_option_combo(self.combo_gemini_media_res, MEDIA_RESOLUTION_OPTIONS)
+        self.combo_gemini_media_res.setToolTip(tr(
+            "Token resolution for image / video / PDF inputs sent to Gemini."))
+
+        self.chk_gemini_google_search = QCheckBox(tr("Google Search Grounding"))
+        self.chk_gemini_google_search.setToolTip(tr(
+            "Enable native Google Search grounding in Gemini chat.\n"
+            "Automatically bypassed if a model rejects mixing Search with local tools."))
+
+        sample_row = QHBoxLayout()
+        sample_row.setContentsMargins(0, 0, 0, 0)
+        sample_row.addWidget(QLabel(tr("Top K:")))
+        sample_row.addWidget(self.input_gemini_top_k, stretch=1)
+        sample_row.addWidget(QLabel(tr("Media Res:")))
+        sample_row.addWidget(self.combo_gemini_media_res, stretch=1)
+        sample_row.addWidget(self.chk_gemini_google_search)
+        gemini_form.addRow(tr("Sampling & Context:"), sample_row)
+
+        self.combo_gemini_image_ratio = BaseComboBox()
+        self._populate_option_combo(self.combo_gemini_image_ratio, IMAGE_ASPECT_RATIO_OPTIONS)
+        self.combo_gemini_image_size = BaseComboBox()
+        self._populate_option_combo(self.combo_gemini_image_size, IMAGE_SIZE_OPTIONS)
+
+        img_row = QHBoxLayout()
+        img_row.setContentsMargins(0, 0, 0, 0)
+        img_row.addWidget(QLabel(tr("Aspect Ratio:")))
+        img_row.addWidget(self.combo_gemini_image_ratio, stretch=1)
+        img_row.addWidget(QLabel(tr("Image Size:")))
+        img_row.addWidget(self.combo_gemini_image_size, stretch=1)
+        gemini_form.addRow(tr("Image Defaults:"), img_row)
+
+        self.combo_gemini_video_ratio = BaseComboBox()
+        self._populate_option_combo(self.combo_gemini_video_ratio, VIDEO_ASPECT_RATIO_OPTIONS)
+        self.combo_gemini_video_res = BaseComboBox()
+        self._populate_option_combo(self.combo_gemini_video_res, VIDEO_RESOLUTION_OPTIONS)
+        self.combo_gemini_video_dur = BaseComboBox()
+        self._populate_option_combo(self.combo_gemini_video_dur, VIDEO_DURATION_OPTIONS)
+
+        vid_row = QHBoxLayout()
+        vid_row.setContentsMargins(0, 0, 0, 0)
+        vid_row.addWidget(QLabel(tr("Aspect Ratio:")))
+        vid_row.addWidget(self.combo_gemini_video_ratio, stretch=1)
+        vid_row.addWidget(QLabel(tr("Resolution:")))
+        vid_row.addWidget(self.combo_gemini_video_res, stretch=1)
+        vid_row.addWidget(QLabel(tr("Duration:")))
+        vid_row.addWidget(self.combo_gemini_video_dur, stretch=1)
+        gemini_form.addRow(tr("Video Defaults:"), vid_row)
+
+        gemini_outer.addLayout(gemini_form)
+        self.gemini_params_widget.setVisible(False)
+        layout.addRow(self.gemini_params_widget)
+
+        # 全局跨 Provider 媒体路由（独立于当前编辑的 Provider 预设）：
+        # 生图、生视频默认跟随主模型；识图回退仅作纯文本主模型的补充。
+        layout.addRow(QFrame(frameShape=QFrame.HLine, frameShadow=QFrame.Sunken))
+
         self._pending_media_models = {}
         media_tooltips = {
-            "vision": tr(
-                "Optional multimodal fallback model. Modern chat models handle image input "
-                "natively; set this only if your main model is text-only, or as a default "
-                "fallback for image / video generation when the options below are unset."),
             "image_gen": tr(
                 "Optional dedicated model for AI image generation (e.g., gemini-nano-banana-3, "
-                "dall-e-3). 'Follow multimodal model' uses the Multimodal Model above, or the "
-                "main model if unset."),
+                "imagen-4, dall-e-3). 'Follow main model' uses the active main model."),
             "video_gen": tr(
                 "Optional dedicated model for AI video generation (e.g., veo-3.0, "
-                "gemini-omni-1.2-flash). 'Follow multimodal model' uses the Multimodal Model "
-                "above, or the main model if unset."),
+                "gemini-omni-1.2-flash). 'Follow main model' uses the active main model."),
+            "vision": tr(
+                "Optional fallback model used ONLY when the active main model cannot read "
+                "images (e.g., a text-only model). Most modern main models read images "
+                "natively, so leave this as 'None' unless needed."),
         }
         row_labels = {
-            "vision": tr("Multimodal Model:"),
             "image_gen": tr("Image Generation:"),
             "video_gen": tr("Video Generation:"),
+            "vision": tr("Vision Fallback:"),
         }
         for spec in _MEDIA_ROLE_SPECS:
             preset_combo = BaseComboBox()
@@ -252,17 +414,39 @@ class LlmSectionMixin:
         self.lbl_media_caps.setVisible(False)
         layout.addRow("", self.lbl_media_caps)
 
-        layout.addRow(tr("Image Input:"), self.combo_vision_mode)
-
         self.layout.addWidget(group)
 
         self.combo_llm_preset.currentIndexChanged.connect(self._on_llm_preset_changed)
         self.combo_llm_model.currentIndexChanged.connect(self._on_model_index_changed)
         self.input_llm_name.textChanged.connect(self._sync_llm_data_debounced)
         self.input_llm_url.textChanged.connect(self._sync_llm_data_debounced)
+        self.input_llm_url.textChanged.connect(lambda _t: self._update_gemini_params_visibility())
         self.input_llm_key.textChanged.connect(self._sync_llm_data_debounced)
         self.input_llm_context_window.textChanged.connect(self._sync_llm_data_debounced)
         self.input_llm_max_output.textChanged.connect(self._sync_llm_data_debounced)
+
+        self.input_llm_temperature.textChanged.connect(self._sync_llm_data_debounced)
+        self.input_llm_top_p.textChanged.connect(self._sync_llm_data_debounced)
+        self.combo_gemini_thinking_level.currentIndexChanged.connect(
+            lambda _idx: self._sync_llm_data_debounced())
+        self.input_gemini_thinking_budget.textChanged.connect(self._sync_llm_data_debounced)
+        self.combo_gemini_include_thoughts.currentIndexChanged.connect(
+            lambda _idx: self._sync_llm_data_debounced())
+        self.input_gemini_top_k.textChanged.connect(self._sync_llm_data_debounced)
+        self.combo_gemini_media_res.currentIndexChanged.connect(
+            lambda _idx: self._sync_llm_data_debounced())
+        self.chk_gemini_google_search.toggled.connect(
+            lambda _checked: self._sync_llm_data_debounced())
+        self.combo_gemini_image_ratio.currentIndexChanged.connect(
+            lambda _idx: self._sync_llm_data_debounced())
+        self.combo_gemini_image_size.currentIndexChanged.connect(
+            lambda _idx: self._sync_llm_data_debounced())
+        self.combo_gemini_video_ratio.currentIndexChanged.connect(
+            lambda _idx: self._sync_llm_data_debounced())
+        self.combo_gemini_video_res.currentIndexChanged.connect(
+            lambda _idx: self._sync_llm_data_debounced())
+        self.combo_gemini_video_dur.currentIndexChanged.connect(
+            lambda _idx: self._sync_llm_data_debounced())
 
         active_id = self.config.user_settings.get("active_llm_id", "openai")
         idx_to_select = next((i for i, c in enumerate(self.llm_configs) if c.get("id") == active_id), 0)
@@ -284,6 +468,18 @@ class LlmSectionMixin:
     # ---------- Preset switching ----------
     def _on_llm_preset_changed(self, index):
         if index < 0 or index >= len(self.llm_configs): return
+
+        sync_timer = getattr(self, "_sync_timer", None)
+        prev_idx = getattr(self, "_editing_llm_idx", None)
+        if sync_timer is not None and sync_timer.isActive():
+            sync_timer.stop()
+            if (not getattr(self, "_is_loading", False)
+                    and prev_idx is not None
+                    and prev_idx != index
+                    and 0 <= prev_idx < len(self.llm_configs)):
+                self._sync_llm_data_execute(target_index=prev_idx)
+        self._editing_llm_idx = index
+
         conf = self.llm_configs[index]
 
         self.input_llm_name.blockSignals(True)
@@ -291,6 +487,11 @@ class LlmSectionMixin:
         self.input_llm_key.blockSignals(True)
         self.input_llm_context_window.blockSignals(True)
         self.input_llm_max_output.blockSignals(True)
+        self.input_llm_temperature.blockSignals(True)
+        self.input_llm_top_p.blockSignals(True)
+        self.input_gemini_thinking_budget.blockSignals(True)
+        self.input_gemini_top_k.blockSignals(True)
+        self.chk_gemini_google_search.blockSignals(True)
 
         self.input_llm_name.setText(conf.get("name", ""))
         self.input_llm_url.setText(conf.get("base_url", ""))
@@ -298,11 +499,40 @@ class LlmSectionMixin:
         self.input_llm_context_window.setText(str(conf.get("context_window") or ""))
         self.input_llm_max_output.setText(str(conf.get("max_output_tokens") or ""))
 
+        is_gemini = self._is_current_llm_gemini(conf)
+        gen_params = sanitize_generation_params(conf.get("generation_params"), include_gemini=True)
+        temp_val = gen_params.get("temperature")
+        top_p_val = gen_params.get("top_p")
+        self.input_llm_temperature.setText("" if temp_val is None else str(temp_val))
+        self.input_llm_top_p.setText("" if top_p_val is None else str(top_p_val))
+
+        budget_val = gen_params.get("thinking_budget")
+        top_k_val = gen_params.get("top_k")
+        self.input_gemini_thinking_budget.setText("" if budget_val is None else str(budget_val))
+        self.input_gemini_top_k.setText("" if top_k_val is None else str(top_k_val))
+        self.chk_gemini_google_search.setChecked(bool(gen_params.get("google_search_grounding", False)))
+
         self.input_llm_name.blockSignals(False)
         self.input_llm_url.blockSignals(False)
         self.input_llm_key.blockSignals(False)
         self.input_llm_context_window.blockSignals(False)
         self.input_llm_max_output.blockSignals(False)
+        self.input_llm_temperature.blockSignals(False)
+        self.input_llm_top_p.blockSignals(False)
+        self.input_gemini_thinking_budget.blockSignals(False)
+        self.input_gemini_top_k.blockSignals(False)
+        self.chk_gemini_google_search.blockSignals(False)
+
+        self._set_combo_data(self.combo_gemini_thinking_level, gen_params.get("thinking_level"))
+        self._set_combo_data(self.combo_gemini_include_thoughts, gen_params.get("include_thoughts"))
+        self._set_combo_data(self.combo_gemini_media_res, gen_params.get("media_resolution"))
+        self._set_combo_data(self.combo_gemini_image_ratio, gen_params.get("image_aspect_ratio"))
+        self._set_combo_data(self.combo_gemini_image_size, gen_params.get("image_size"))
+        self._set_combo_data(self.combo_gemini_video_ratio, gen_params.get("video_aspect_ratio"))
+        self._set_combo_data(self.combo_gemini_video_res, gen_params.get("video_resolution"))
+        self._set_combo_data(self.combo_gemini_video_dur, gen_params.get("video_duration"))
+
+        self.gemini_params_widget.setVisible(is_gemini)
 
         self.combo_vision_mode.blockSignals(True)
         mode_idx = self.combo_vision_mode.findData(str(conf.get("vision_mode") or ""))
@@ -491,9 +721,9 @@ class LlmSectionMixin:
     def _sync_llm_data_debounced(self):
         self._sync_timer.start()
 
-    def _sync_llm_data_execute(self):
+    def _sync_llm_data_execute(self, target_index=None):
         if self._is_updating_model_ui: return
-        idx = self.combo_llm_preset.currentIndex()
+        idx = self.combo_llm_preset.currentIndex() if target_index is None else int(target_index)
         if idx < 0 or idx >= len(self.llm_configs): return
 
         conf = self.llm_configs[idx]
@@ -530,6 +760,29 @@ class LlmSectionMixin:
             conf["vision_mode"] = vision_mode
         else:
             conf.pop("vision_mode", None)
+
+        # 通用 + Gemini 原生生成参数：非空键保留，全空则删除 generation_params。
+        is_gemini = self._is_current_llm_gemini(conf)
+        raw_gen = {
+            "temperature": self.input_llm_temperature.text(),
+            "top_p": self.input_llm_top_p.text(),
+            "thinking_level": self.combo_gemini_thinking_level.currentData(),
+            "thinking_budget": self.input_gemini_thinking_budget.text(),
+            "include_thoughts": self.combo_gemini_include_thoughts.currentData(),
+            "top_k": self.input_gemini_top_k.text(),
+            "media_resolution": self.combo_gemini_media_res.currentData(),
+            "google_search_grounding": self.chk_gemini_google_search.isChecked(),
+            "image_aspect_ratio": self.combo_gemini_image_ratio.currentData(),
+            "image_size": self.combo_gemini_image_size.currentData(),
+            "video_aspect_ratio": self.combo_gemini_video_ratio.currentData(),
+            "video_resolution": self.combo_gemini_video_res.currentData(),
+            "video_duration": self.combo_gemini_video_dur.currentData(),
+        }
+        sanitized_gen = sanitize_generation_params(raw_gen, include_gemini=is_gemini)
+        if sanitized_gen:
+            conf["generation_params"] = sanitized_gen
+        else:
+            conf.pop("generation_params", None)
 
         self.combo_llm_preset.blockSignals(True)
         self.combo_llm_preset.setItemText(idx, conf["name"])
@@ -635,19 +888,19 @@ class LlmSectionMixin:
             caps = media_capabilities(model)
             role = spec["role"]
             if role == "vision":
-                title = _html.escape(tr("Multimodal"))
+                title = _html.escape(tr("Vision Fallback"))
                 if caps is None:
                     lines.append(
                         f"<span style='color:{muted}'>{title}: {safe_model} "
                         f"({_html.escape(tr('unknown capability'))})</span>")
+                elif caps.get("image_input"):
+                    lines.append(
+                        f"<span style='color:{muted}'>{title}: {safe_model} "
+                        f"({_html.escape(tr('supports image input'))})</span>")
                 else:
-                    supported = [tr(name) for key, name in CAPABILITY_LABELS if caps.get(key)]
-                    if supported:
-                        detail = _html.escape(tr("supports {caps}").format(caps=", ".join(supported)))
-                        lines.append(f"<span style='color:{muted}'>{title}: {safe_model} ({detail})</span>")
-                    else:
-                        detail = _html.escape(tr("no media capability listed"))
-                        lines.append(f"<span style='color:{muted}'>{title}: {safe_model} ({detail})</span>")
+                    lines.append(
+                        f"<span style='color:{warn}'>{title}: {safe_model} "
+                        f"({_html.escape(tr('does not support image input'))})</span>")
             elif role == "image_gen":
                 title = _html.escape(tr("Image Gen"))
                 if caps is None:

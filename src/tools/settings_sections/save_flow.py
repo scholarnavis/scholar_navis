@@ -107,7 +107,7 @@ class SaveFlowMixin:
 
         new_email = self.input_ncbi_email.text().strip()
 
-        if hasattr(self, '_sync_llm_data'):
+        if hasattr(self, '_sync_llm_data_execute'):
             self._sync_llm_data_execute()
         self._save_llm_config()
 

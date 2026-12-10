@@ -381,6 +381,7 @@ def build_frozen_bundle(app_name_safe: str, sys_os: str, build_dir: str) -> None
     submodules_to_collect = [
         "src.ui.components.dialogs",
         "src.tools",
+        "google.genai",
     ]
 
     hidden_imports = [
@@ -433,6 +434,7 @@ def build_frozen_bundle(app_name_safe: str, sys_os: str, build_dir: str) -> None
     cmd.extend(["--copy-metadata", "tiktoken"])
     # LiteLLM 运行时会读取自身包元数据/本地 model map；冻结产物必须带上。
     cmd.extend(["--copy-metadata", "litellm"])
+    cmd.extend(["--copy-metadata", "google-genai"])
 
     # --add-data 的分隔符是平台相关的：Windows 为 ';'，POSIX 为 ':'。
     cmd.append(f"--add-data=Assets{os.pathsep}Assets")

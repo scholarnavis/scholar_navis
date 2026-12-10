@@ -223,6 +223,19 @@ class SettingsTool(EnvSectionMixin, McpSectionMixin, LlmSectionMixin,
         self.combo_image_gen_model.currentIndexChanged.connect(self._mark_unsaved)
         self.combo_video_gen_preset.currentIndexChanged.connect(self._mark_unsaved)
         self.combo_video_gen_model.currentIndexChanged.connect(self._mark_unsaved)
+        self.input_llm_temperature.textChanged.connect(self._mark_unsaved)
+        self.input_llm_top_p.textChanged.connect(self._mark_unsaved)
+        self.combo_gemini_thinking_level.currentIndexChanged.connect(self._mark_unsaved)
+        self.input_gemini_thinking_budget.textChanged.connect(self._mark_unsaved)
+        self.combo_gemini_include_thoughts.currentIndexChanged.connect(self._mark_unsaved)
+        self.input_gemini_top_k.textChanged.connect(self._mark_unsaved)
+        self.combo_gemini_media_res.currentIndexChanged.connect(self._mark_unsaved)
+        self.chk_gemini_google_search.toggled.connect(self._mark_unsaved)
+        self.combo_gemini_image_ratio.currentIndexChanged.connect(self._mark_unsaved)
+        self.combo_gemini_image_size.currentIndexChanged.connect(self._mark_unsaved)
+        self.combo_gemini_video_ratio.currentIndexChanged.connect(self._mark_unsaved)
+        self.combo_gemini_video_res.currentIndexChanged.connect(self._mark_unsaved)
+        self.combo_gemini_video_dur.currentIndexChanged.connect(self._mark_unsaved)
 
     def _update_all_styles(self):
         tm = ThemeManager()
@@ -250,6 +263,9 @@ class SettingsTool(EnvSectionMixin, McpSectionMixin, LlmSectionMixin,
         if hasattr(self, 'lbl_model_meta'):
             self.lbl_model_meta.setStyleSheet(
                 f"color: {tm.color('text_muted')}; font-size: 11px;")
+        if hasattr(self, 'lbl_gemini_params_title'):
+            self.lbl_gemini_params_title.setStyleSheet(
+                f"color: {tm.color('accent')}; font-weight: {strong_weight_css()};")
 
         if hasattr(self, '_refresh_media_caps_summary'):
             self._refresh_media_caps_summary()
