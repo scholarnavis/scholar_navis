@@ -78,6 +78,15 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "Adjust font size, letter spacing, line spacing and paragraph spacing for LLM and user chat bubbles (with live preview).":
             "调整 LLM 与用户聊天气泡的字号、字符间距、行距与段间距（带实时预览）。",
 
+        # ================= 设置页：系统提示词 =================
+        "System Prompt": "系统提示词",
+        "Leave empty to use the built-in default prompt.": "留空则使用内置默认提示词。",
+        "Prepended to every conversation turn. Keep the four principles — reply language, no fabrication, full-text preference, ask before assuming — unless you deliberately want different behaviour. Plain text only: Markdown markers such as # and ** are not interpreted.":
+            "作为每一轮对话的开头注入。除非你有意改变行为，否则请保留这四条原则：回答语言、禁止杜撰、优先全文、存疑先问。仅支持纯文本，井号与星号等 Markdown 标记不会被解析。",
+        "Reset to Default": "重置为默认",
+        "Replace the editor content with the built-in default prompt.":
+            "用内置默认提示词替换编辑框内容。",
+
         # ================= 设置页：系统硬件信息 =================
         "System Hardware Info": "系统硬件信息",
         "Scanning hardware info... Please wait.": "正在扫描硬件信息，请稍候…",
@@ -214,8 +223,6 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
             "声明该模型的输入上下文窗口（token，如 128000）。\n留空则自动推断：litellm 元数据 → 内置模型族表 → 请求溢出时服务商回报的实测值。",
         "Declare the maximum number of output tokens (e.g. 8192).\nLeave empty to use the provider's default.":
             "声明最大输出 token 数（如 8192）。\n留空则使用服务商默认值。",
-        "Ask the provider's /models metadata for a context window. OpenAI official endpoints usually do not expose it.":
-            "向服务商的 /models 元数据询问上下文窗口。OpenAI 官方端点通常不暴露该信息。",
         "Download LiteLLM's official model_prices_and_context_window.json so new models (GPT-6, DeepSeek V4, Qwen3-Max, ...) resolve correctly.":
             "下载 LiteLLM 官方的 model_prices_and_context_window.json，让新模型（GPT-6、DeepSeek V4、Qwen3-Max 等）能被正确识别。",
         "Model Name:": "模型名称：",
@@ -942,20 +949,52 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
             "{t} —— 本轮只用到摘要，登录后可获取全文。",
         "Context:": "上下文：", "Max Output:": "最大输出：",
         "Detect": "探测", "Detecting...": "探测中…",
+        "Provider URL and model name are required for detection.":
+            "探测上下文窗口与最大输出需要 Provider URL 和模型名。",
+        "Multimodal Model:": "多模态模型：",
+        "Image Input:": "图片输入：",
+        "Follow main model": "跟随主模型",
+        "(follows main model)": "（跟随主模型）",
+        "Auto (detect)": "自动（探测）",
+        "Supports images": "支持图片",
+        "No image input": "不支持图片输入",
+        "Optional multimodal model. Used to read attached images when the main "
+        "model cannot, and as the default model for AI image / video generation. "
+        "'Follow main model' falls back to the main model for all three.":
+            "可选的多模态模型。主模型无法读图时用它读取附件图片，同时作为 AI "
+            "生成图片/视频的默认模型。选“跟随主模型”时三者都回落到主模型。",
+        "Whether the MAIN model accepts image input.\n"
+        "Auto: user declaration > measured result > litellm metadata (only 'yes' "
+        "is trusted) > send anyway and learn from the provider.\n"
+        "Pick 'Supports images' when a text model can read images but is unknown "
+        "to litellm.":
+            "主模型是否接收图片输入。\n"
+            "自动：用户声明 > 实测结果 > LiteLLM 元数据（仅采信“是”）> 直接发送"
+            "并向服务商学习。\n"
+            "文本模型能读图但 LiteLLM 未收录时，选“支持图片”。",
         "Refresh models": "刷新模型表", "Refreshing...": "刷新中…",
         "LiteLLM model metadata refreshed: {n} entries":
             "LiteLLM 模型表已刷新：{n} 条。",
         "Could not refresh LiteLLM model metadata; using the local backup.":
             "无法刷新 LiteLLM 模型表，继续使用本地备份。",
-        "Provider URL and model name are required for detection.":
-            "探测上下文窗口需要 Provider URL 和模型名。",
-        "Detected context window: {n} tokens": "已探测到上下文窗口：{n} tokens",
-        "Provider did not expose a context window; using static inference or the 1M fallback.":
-            "Provider 未暴露上下文窗口；将使用静态推断或 1M 兜底。",
         "Updating LiteLLM model metadata...": "正在更新 LiteLLM 模型元数据…",
         "Model metadata is still updating in the background...":
             "模型元数据仍在后台更新…",
         "Model metadata updated.": "模型元数据已更新。",
+        "Update": "更新",
+        "Model Metadata:": "模型元数据：",
+        "Not updated yet": "尚未更新",
+        "Updated {when} · {n} models · v{version}":
+            "更新于 {when} · {n} 个模型 · v{version}",
+        "Last updated {when} · {n} models · v{version} (stale)":
+            "上次更新 {when} · {n} 个模型 · v{version}（已过期）",
+        "unknown": "未知",
+        "\n\nLiteLLM model table was updated from the bundle.":
+            "\n\n已从配置包更新 LiteLLM 模型表。",
+        "\n\nLiteLLM model table in the bundle is older; kept the current one.":
+            "\n\n配置包里的 LiteLLM 模型表更旧，已保留当前表。",
+        "\n\nLiteLLM model table in the bundle was ignored.":
+            "\n\n配置包里的 LiteLLM 模型表无效，已忽略。",
         "Model metadata is up to date.": "模型元数据已是最新。",
         "Literature login session cleared.": "文献登录会话已清除。",
         "Could not clear the literature login session.": "未能清除文献登录会话。",
@@ -1162,5 +1201,441 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         # Windows 路径示例；源串本身用了双反斜杠，译文保持一致以免视觉上不一致。
         "Rscript path, e.g. C:\\\\Program Files\\\\R\\\\R-4.3.1\\\\bin\\\\Rscript.exe":
             "Rscript 路径，例如 C:\\\\Program Files\\\\R\\\\R-4.3.1\\\\bin\\\\Rscript.exe",
+        # ================= 开发者：LiteLLM 模型表视图 =================
+        "LiteLLM Model Configuration": "LiteLLM 模型配置",
+        "Search models, e.g. gpt-4o / claude / deepseek":
+            "搜索模型，例如 gpt-4o / claude / deepseek",
+        "Search a model above to inspect its metadata.":
+            "在上方搜索模型以查看它的元数据。",
+        "No metadata for '{name}' in the current table.":
+            "当前模型表中没有 {name} 的元数据。",
+        "{n} models · updated {when} · v{version}":
+            "{n} 个模型 · 更新于 {when} · v{version}",
+        "Using the table bundled with litellm": "使用 litellm 自带模型表",
+        "Overview": "概览",
+        "Table key": "表中键名",
+        "Model type": "模型类型",
+        "Provider": "服务商",
+        "Context window": "上下文窗口",
+        "Max output": "最大输出",
+        "Input price": "输入价格",
+        "Output price": "输出价格",
+        "Cached input price": "缓存输入价格",
+        "Knowledge cutoff": "知识截止",
+        "Deprecation date": "弃用日期",
+        "Capabilities": "能力",
+        "Other metadata": "其他元数据",
+        "Chat": "对话",
+        "Completion": "补全",
+        "Image generation": "生图",
+        "Video generation": "视频生成",
+        "Embedding": "向量化",
+        "Rerank": "重排",
+        "Speech synthesis": "语音合成",
+        "Audio transcription": "语音转写",
+        "Responses": "Responses",
+        "Moderation": "内容审核",
+        "Search": "搜索",
+        "OCR": "OCR",
+        "Function calling": "函数调用",
+        "Vision input": "视觉输入",
+        "Image input": "图像输入",
+        "Image output": "图像输出",
+        "Video input": "视频输入",
+        "Video output": "视频输出",
+        "Audio input": "音频输入",
+        "Audio output": "音频输出",
+        "Input modalities": "输入模态",
+        "Output modalities": "输出模态",
+        "Input:": "输入：",
+        "Output:": "输出：",
+        "Unknown (LiteLLM has no entry for this model)": "未知（LiteLLM 无该模型条目）",
+        "Capabilities:": "能力：",
+        "Supported": "支持",
+        "Not supported": "不支持",
+        " (handled by {model})": "（由 {model} 负责）",
+        "No multimodal fallback configured.": "未配置多模态回退模型。",
+        "PDF input": "PDF 输入",
+        "JSON schema response": "JSON Schema 响应",
+        "Prompt caching": "提示缓存",
+        "Reasoning": "推理",
+        "System messages": "系统消息",
+        "Tool choice": "工具选择",
+        "Parallel tool calls": "并行工具调用",
+        "Image embedding input": "图像向量输入",
+        "Web search": "联网搜索",
+        "Copied to clipboard.": "已复制到剪贴板。",
+        "Yes": "是",
+        "No": "否",
+        "Type to filter…": "输入以筛选…",
+        "Ask the provider's /models metadata for the context window and max "
+        "output tokens; fall back to LiteLLM's table when the provider does "
+        "not expose them.":
+            "向服务商的 /models 元数据查询上下文窗口与最大输出 token；"
+            "服务商未提供时回落到 LiteLLM 模型表。",
+        "Detected: context {ctx} tokens · max output {out} tokens":
+            "已探测：上下文 {ctx} token · 最大输出 {out} token",
+        "Detected context window: {n} tokens · max output unknown":
+            "已探测上下文窗口：{n} token · 最大输出未知",
+        "Detected max output: {n} tokens · context window unknown":
+            "已探测最大输出：{n} token · 上下文窗口未知",
+        "Neither the provider nor LiteLLM exposes limits for this model. "
+        "Fill them manually.":
+            "服务商与 LiteLLM 都没有该模型的上限信息，请手动填写。",
+
+        # ================= 对话错误面板（llm_errors / error_panel / r_engine） =================
+        "▸ Show Technical Details": "▸ 查看技术详情",
+        "▾ Hide Technical Details": "▾ 收起技术详情",
+        "Generation Error": "生成出错",
+        "Generation Terminated": "生成已终止",
+        "Provider message: {provider}": "服务端返回：{provider}",
+        "API Key Missing": "缺少 API Key",
+        "Authentication Failed (HTTP 401)": "认证失败（HTTP 401）",
+        "Permission Denied (HTTP 403)": "权限不足（HTTP 403）",
+        "Model Not Found (HTTP 404)": "未找到模型或接口（HTTP 404）",
+        "Request Timeout": "请求超时",
+        "Request Timeout (HTTP 408)": "请求超时（HTTP 408）",
+        "Rate Limit (HTTP 429)": "请求频率或额度受限（HTTP 429）",
+        "Rate Limit Exceeded": "触发速率限制",
+        "Service Unavailable (HTTP 503)": "服务暂不可用（HTTP 503）",
+        "Connection Failed": "网络连接失败",
+        "Context Window Exceeded": "超出上下文长度上限",
+        "Content Blocked by Safety Filter": "内容未通过安全审查",
+        "Model Does Not Support Chat (HTTP 400)": "当前模型不支持对话模式（HTTP 400）",
+        "Tool Calling Not Supported (HTTP 400)": "当前模型不支持工具调用（HTTP 400）",
+        "Image Format Not Accepted": "图片格式不被支持",
+        "Model Cannot Read Images": "当前模型不支持读取图片",
+        "Image Reading Failed": "图片识别失败",
+        "No Model Configured": "未配置主模型",
+        "Translation Failed": "查询翻译失败",
+        "Provider Error": "服务商返回错误",
+        "Provider Server Error": "服务商服务端错误",
+        "System Error": "系统错误",
+        "Provider Error (HTTP {code})": "服务商请求错误（HTTP {code}）",
+        "Provider Server Error (HTTP {code})": "服务商服务端错误（HTTP {code}）",
+        "The request could not be completed. See Technical Details for the raw error.":
+            "请求未能完成，请展开下方「技术详情」查看原始报错。",
+        "The model provider rejected the request because the selected model does not "
+        "support image input.\n\n"
+        "How to fix (choose one):\n"
+        "1. Switch the Main Model to a multimodal model that accepts images, or configure "
+        "a Multimodal Model under Global Settings > LLM;\n"
+        "2. Or remove the image attachments and retry with plain text.\n\n"
+        "{provider_block}":
+            "服务商拒绝了本次请求，因为当前所选模型不支持图片输入。\n\n"
+            "解决方法（任选其一）：\n"
+            "1. 前往「全局设置 > LLM」，将主模型切换为支持视觉的多模态模型，或在「多模态模型」中配置辅助识图模型；\n"
+            "2. 或移除图片附件，仅用纯文本重新发送。\n\n"
+            "{provider_block}",
+        "The provider rejected the image file format. The model may still support "
+        "images in general, just not this format.\n\n"
+        "How to fix (choose one):\n"
+        "1. Convert the image to PNG or JPEG and re-attach;\n"
+        "2. Or re-export / re-screenshot the chart as PNG, then retry;\n"
+        "3. Or remove the image attachments and send the question as plain text.\n\n"
+        "{provider_block}":
+            "服务商拒绝了该图片文件格式。模型本身可能支持图片，但不支持当前格式。\n\n"
+            "解决方法（任选其一）：\n"
+            "1. 将图片转换为 PNG 或 JPEG 后重新添加；\n"
+            "2. 或将图表重新导出 / 截图为 PNG 后重试；\n"
+            "3. 或移除图片附件，改为纯文本提问。\n\n"
+            "{provider_block}",
+        "The selected model does not support multi-turn chat or system+conversation "
+        "requests (it may be a specialized, preview, or single-turn-only model).\n\n"
+        "How to fix:\n"
+        "1. Open Global Settings > LLM and switch to a standard chat model "
+        "(e.g., Gemini Pro/Flash, GPT, Claude, DeepSeek);\n"
+        "2. Start a new conversation and resend your question.\n\n"
+        "{provider_block}":
+            "当前所选模型不支持多轮对话或系统提示词对话模式（它可能是专用模型、内部预览模型或仅支持单轮补全的模型）。\n\n"
+            "解决方法：\n"
+            "1. 打开「全局设置 > LLM」，切换为标准对话模型（如 Gemini Pro/Flash、GPT、Claude、DeepSeek 等）；\n"
+            "2. 新建对话后重新发送问题。\n\n"
+            "{provider_block}",
+        "The selected model or endpoint rejected the tool/function-calling parameters "
+        "sent by the agent.\n\n"
+        "How to fix:\n"
+        "1. Switch to a model that supports function/tool calling in Global Settings > LLM;\n"
+        "2. Or disable external MCP / local tools if this endpoint only supports plain chat.\n\n"
+        "{provider_block}":
+            "当前模型或接口拒绝了 Agent 发送的工具/函数调用（tool calling）参数。\n\n"
+            "解决方法：\n"
+            "1. 在「全局设置 > LLM」中切换为支持函数/工具调用的模型；\n"
+            "2. 或若该接口仅支持纯文本对话，请先停用外部 MCP / 本地工具后再试。\n\n"
+            "{provider_block}",
+        "The provider rejected this request under its safety or content policy. "
+        "If retrieved context was attached, the app already retried once with it removed.\n\n"
+        "How to fix:\n"
+        "1. Rephrase the prompt or remove sensitive excerpts from attachments or chat history;\n"
+        "2. Start a new chat if earlier turns contain flagged content;\n"
+        "3. Or switch to another model or provider.\n\n"
+        "{provider_block}":
+            "服务商依据安全或内容审核策略拒绝了本次请求。若附带了检索上下文，程序已自动剥离并重试过一次。\n\n"
+            "解决方法：\n"
+            "1. 调整提问措辞，或移除附件与历史记录中可能触发敏感词的内容；\n"
+            "2. 若早期对话轮次触发了风控，请新建对话后重试；\n"
+            "3. 或切换其他模型/服务商。\n\n"
+            "{provider_block}",
+        "The conversation history, attachments, or retrieved evidence exceed this model's "
+        "maximum context window.\n\n"
+        "How to fix:\n"
+        "1. Start a new chat or shorten your prompt;\n"
+        "2. Remove large attachments, or switch to a model with a larger context window "
+        "in Global Settings > LLM.\n\n"
+        "{provider_block}":
+            "当前对话历史、附件或检索到的证据文本超出了该模型的最大上下文窗口。\n\n"
+            "解决方法：\n"
+            "1. 新建对话或精简当前提问内容；\n"
+            "2. 移除体积较大的附件，或在「全局设置 > LLM」中切换为上下文窗口更大的模型。\n\n"
+            "{provider_block}",
+        "The provider rejected the request (HTTP 400 Bad Request). This usually means "
+        "the selected model rejected a parameter, message format, or account setting.\n\n"
+        "How to fix:\n"
+        "1. Verify the Model ID and API Base URL in Global Settings > LLM;\n"
+        "2. Check whether this model supports chat and tool calling, or switch to another model;\n"
+        "3. Inspect Technical Details below for the provider's full error payload.\n\n"
+        "{provider_block}":
+            "服务商拒绝了本次请求（HTTP 400 Bad Request），通常是因为所选模型不接受当前参数、消息格式或账号配置。\n\n"
+            "解决方法：\n"
+            "1. 前往「全局设置 > LLM」核对模型名称（Model ID）与 API Base URL；\n"
+            "2. 确认该模型支持常规对话与工具调用，或尝试切换其他模型；\n"
+            "3. 展开下方「技术详情」查看服务商返回的完整错误信息。\n\n"
+            "{provider_block}",
+        "The provider rejected your API key (HTTP 401 Unauthorized).\n\n"
+        "How to fix:\n"
+        "1. Open Global Settings > LLM and verify the API key was copied completely without extra spaces;\n"
+        "2. Confirm the key belongs to this provider/endpoint and has not expired or been revoked;\n"
+        "3. Save and retry.\n\n"
+        "{provider_block}":
+            "服务商拒绝了你的 API Key（HTTP 401 未授权）。\n\n"
+            "解决方法：\n"
+            "1. 打开「全局设置 > LLM」，检查 API Key 是否复制完整且前后无多余空格；\n"
+            "2. 确认该 Key 属于当前服务商/端点，且未过期或被吊销；\n"
+            "3. 保存设置后重试。\n\n"
+            "{provider_block}",
+        "Your API key is recognized, but access to this model or endpoint was denied "
+        "(HTTP 403 Forbidden).\n\n"
+        "How to fix:\n"
+        "1. Confirm the selected model is enabled for your account and billing/quota is active;\n"
+        "2. Check whether your region or IP is supported by this provider;\n"
+        "3. Or switch to another model or provider.\n\n"
+        "{provider_block}":
+            "API Key 有效，但当前账号无权访问该模型或接口（HTTP 403 拒绝访问）。\n\n"
+            "解决方法：\n"
+            "1. 确认账号已开通所选模型，且计费/额度状态正常；\n"
+            "2. 检查当前网络出口地区或 IP 是否在服务商支持范围内；\n"
+            "3. 或切换其他模型/服务商。\n\n"
+            "{provider_block}",
+        "The requested model or API endpoint could not be found (HTTP 404 Not Found).\n\n"
+        "How to fix:\n"
+        "1. Open Global Settings > LLM and check the API Base URL (including '/v1' if required);\n"
+        "2. Click Fetch to refresh available models and pick a valid Model ID;\n"
+        "3. Save and retry.\n\n"
+        "{provider_block}":
+            "找不到指定的模型或 API 端点（HTTP 404 Not Found）。\n\n"
+            "解决方法：\n"
+            "1. 打开「全局设置 > LLM」，检查 API Base URL 是否正确（部分服务商需包含 /v1 后缀）；\n"
+            "2. 点击获取（Fetch）刷新可用模型列表，重新选择有效的 Model ID；\n"
+            "3. 保存设置后重试。\n\n"
+            "{provider_block}",
+        "The model provider did not respond before the request timed out.\n\n"
+        "How to fix:\n"
+        "1. Check your network connection or proxy settings;\n"
+        "2. Retry, shorten a very large prompt/attachment, or switch to a faster model "
+        "in Global Settings > LLM.\n\n"
+        "{provider_block}":
+            "模型服务商在超时时间内未返回响应。\n\n"
+            "解决方法：\n"
+            "1. 检查当前网络连接与代理配置是否稳定；\n"
+            "2. 稍后重试、精简过长的输入/附件，或在「全局设置 > LLM」中换用响应更快的模型。\n\n"
+            "{provider_block}",
+        "Too many requests were sent in a short time, or your account has reached its "
+        "rate or quota limit.\n\n"
+        "How to fix:\n"
+        "1. Wait a moment and retry;\n"
+        "2. Check your API quota, balance, or concurrency limits on the provider dashboard;\n"
+        "3. Or switch to another model or provider.\n\n"
+        "{provider_block}":
+            "短时间内发送了过多请求，或账号已达到速率/配额上限。\n\n"
+            "解决方法：\n"
+            "1. 稍等片刻后重试；\n"
+            "2. 前往服务商控制台检查 API 配额、账户余额或并发限制；\n"
+            "3. 或切换其他模型/服务商。\n\n"
+            "{provider_block}",
+        "The upstream model provider or proxy gateway encountered an internal error (HTTP {code}).\n\n"
+        "How to fix:\n"
+        "1. Wait a moment and retry — upstream 5xx errors are usually temporary;\n"
+        "2. If using a third-party relay or local proxy, verify that the gateway and upstream service are healthy;\n"
+        "3. Or switch to an alternative model or provider.\n\n"
+        "{provider_block}":
+            "上游模型服务商或中转网关发生内部错误（HTTP {code}）。\n\n"
+            "解决方法：\n"
+            "1. 稍等片刻后重试（上游 5xx 错误通常为临时故障）；\n"
+            "2. 若使用了第三方中转站或本地代理，请确认网关与上游服务状态正常；\n"
+            "3. 或切换为备用模型/服务商。\n\n"
+            "{provider_block}",
+        "The provider service is currently overloaded, under maintenance, or temporarily "
+        "unavailable (HTTP 503).\n\n"
+        "How to fix:\n"
+        "1. Wait a few moments and retry;\n"
+        "2. Or switch to another model or provider in Global Settings > LLM.\n\n"
+        "{provider_block}":
+            "服务商当前负载过高、正在维护或暂时不可用（HTTP 503）。\n\n"
+            "解决方法：\n"
+            "1. 稍等片刻后重试；\n"
+            "2. 或前往「全局设置 > LLM」切换其他模型/服务商。\n\n"
+            "{provider_block}",
+        "Failed to establish a network connection to the API endpoint.\n\n"
+        "How to fix:\n"
+        "1. Check your internet connection and verify the API Base URL in Global Settings > LLM;\n"
+        "2. Check Proxy Settings (System Proxy / Custom Proxy / Off) — if using a local endpoint "
+        "such as Ollama, make sure the service is running;\n"
+        "3. Expand Technical Details below for the underlying network/TLS error.\n\n"
+        "{provider_block}":
+            "无法连接到 API 服务端点。\n\n"
+            "解决方法：\n"
+            "1. 检查网络连接，并在「全局设置 > LLM」中核对 API Base URL；\n"
+            "2. 检查网络代理设置（系统代理 / 自定义代理 / 关闭）——若连接 Ollama 等本地服务，请确认服务已启动；\n"
+            "3. 展开下方「技术详情」查看底层网络/TLS 报错。\n\n"
+            "{provider_block}",
+        "No API key is configured for the selected provider.\n\n"
+        "How to fix:\n"
+        "1. Open Global Settings > LLM;\n"
+        "2. Enter a valid API key for the active provider (or switch to a local provider such as Ollama);\n"
+        "3. Save and resend your question.":
+            "当前所选服务商尚未配置 API Key。\n\n"
+            "解决方法：\n"
+            "1. 打开「全局设置 > LLM」；\n"
+            "2. 为当前启用的服务商填写有效的 API Key（或切换为 Ollama 等本地模型）；\n"
+            "3. 保存设置后重新发送问题。",
+        "The provider returned HTTP {code} and could not complete the request.\n\n"
+        "How to fix:\n"
+        "1. Verify the API Base URL, Model ID, and parameters in Global Settings > LLM;\n"
+        "2. Expand Technical Details below for the provider's raw response.\n\n"
+        "{provider_block}":
+            "服务商返回了 HTTP {code}，未能完成请求。\n\n"
+            "解决方法：\n"
+            "1. 前往「全局设置 > LLM」核对 API Base URL、模型名称与请求参数；\n"
+            "2. 展开下方「技术详情」查看服务商原始返回。\n\n"
+            "{provider_block}",
+        "An unexpected error interrupted this request.\n\n"
+        "How to fix:\n"
+        "1. Retry the request; if it persists, verify your model and network settings in Global Settings > LLM;\n"
+        "2. Expand Technical Details below for the full error trace.\n\n"
+        "{provider_block}":
+            "发生未预期错误，请求被中断。\n\n"
+            "解决方法：\n"
+            "1. 请重试；若持续出现，请前往「全局设置 > LLM」检查模型与网络设置；\n"
+            "2. 展开下方「技术详情」查看完整错误信息。\n\n"
+            "{provider_block}",
+        "The current model cannot accept image input, and no multimodal "
+        "model is selected.\n\nHow to fix:\n"
+        "1. Open Global Settings > LLM;\n"
+        "2. Pick a provider under 'Multimodal Model' (or set 'Image Input' "
+        "to 'Supports images' if this model can read images);\n"
+        "3. Save, then send the question again.":
+            "当前主模型不支持图片输入，且未选择多模态辅助模型。\n\n解决方法：\n"
+            "1. 打开「全局设置 > LLM」；\n"
+            "2. 在「多模态模型」下选择一个支持识图的服务商（若当前模型本身支持识图，也可将「图像输入」设为「支持图像」）；\n"
+            "3. 保存设置后重新发送问题。",
+        "The multimodal model {model} could not read the attached "
+        "image(s).\n\nHow to fix:\n"
+        "1. Check that its provider has a valid API key and a vision-capable "
+        "model;\n2. Pick a different model under 'Multimodal Model';\n"
+        "3. Send the question again.":
+            "多模态模型 {model} 无法读取附加的图片。\n\n解决方法：\n"
+            "1. 检查该服务商是否配置了有效的 API Key 与具备视觉能力的模型；\n"
+            "2. 在「多模态模型」中换用其他模型；\n"
+            "3. 重新发送问题。",
+        "This turn cannot start because no main model is available.\n\n"
+        "How to fix:\n"
+        "1. Open Global Settings and pick a provider with a valid API key;\n"
+        "2. Make sure the selected provider has a model name;\n"
+        "3. Save, then send the question again.":
+            "当前没有可用的主模型，无法开始本轮对话。\n\n解决方法：\n"
+            "1. 打开「全局设置」，选择一个已填写有效 API Key 的服务商；\n"
+            "2. 确保所选服务商已设置模型名称；\n"
+            "3. 保存设置后重新发送问题。",
+        "The translation model failed while translating your query.\n\n"
+        "How to fix:\n"
+        "1. Verify the Translation Model API key, Base URL, and model name in "
+        "Global Settings > LLM;\n"
+        "2. Or uncheck separate translation so the main model handles the query directly.":
+            "翻译模型在翻译你的提问时请求失败。\n\n解决方法：\n"
+            "1. 前往「全局设置 > LLM」核对翻译模型的 API Key、Base URL 与模型名称；\n"
+            "2. 或关闭独立翻译步骤，直接由主模型理解并处理提问。",
+        "R Runtime Not Found": "未检测到 R 运行时",
+        "R Plotting Packages Missing": "缺少 R 绘图包",
+        "Chart Rendering Failed": "图表渲染失败",
+        "  NixOS: nix-shell -p R   (or add pkgs.R to environment.systemPackages)\n"
+        "  For plotting you additionally need the R packages — see the R.withPackages "
+        "command in the package guidance.":
+            "  NixOS：nix-shell -p R   （或将 pkgs.R 加入 environment.systemPackages）\n"
+            "  绘图还需额外安装 R 包——请参考下方包安装指引中的 R.withPackages 命令。",
+        "  Windows: winget install RProject.R   "
+        "(or download the installer from {url}bin/windows/base/)":
+            "  Windows：winget install RProject.R   （或从 {url}bin/windows/base/ 下载安装包）",
+        "  macOS: brew install r": "  macOS：brew install r",
+        "  Debian/Ubuntu: sudo apt install -y r-base": "  Debian/Ubuntu：sudo apt install -y r-base",
+        "  Fedora/RHEL: sudo dnf install -y R": "  Fedora/RHEL：sudo dnf install -y R",
+        "  Arch: sudo pacman -S --needed r": "  Arch：sudo pacman -S --needed r",
+        "  Alpine: sudo apk add R": "  Alpine：sudo apk add R",
+        "  Download and install R from {url}": "  请从 {url} 下载并安装 R",
+        "Visualization needs an R runtime, and none was found on this machine.\n\n"
+        "How to fix:\n"
+        "{install_hint}\n"
+        "Then set the Rscript path under Settings > R Environment, or add it to PATH.":
+            "可视化绘图需要 R 运行时，当前机器未检测到可用的 R。\n\n"
+            "解决方法：\n"
+            "{install_hint}\n"
+            "随后在「设置 > R 环境」中指定 Rscript 路径，或将其加入系统 PATH。",
+        "The figure was not rendered: R is installed, but these plotting packages "
+        "are missing:\n"
+        "  {missing}\n\n"
+        "{pkg_guidance}":
+            "未能渲染图表：已检测到 R，但缺少以下绘图包：\n"
+            "  {missing}\n\n"
+            "{pkg_guidance}",
+        "How to fix:\n"
+        "  Settings > R Environment > Install missing packages\n"
+        "  Packages are installed into the private library: {lib_dir}\n"
+        "  Your system R stays untouched; R_LIBS_USER points at that library, so the "
+        "packages are used without changing the system environment.\n\n"
+        "The R interpreter on PATH here lives in a read-only store, so running "
+        "install.packages() by hand cannot work; the in-app install writes to the "
+        "private library instead.\n"
+        "Alternative: nix-shell -p 'R.withPackages (ps: with ps; [ {nix_expr} ])'\n\n"
+        "If this machine has no usable R runtime at all: Settings > R Environment > "
+        "Download private R runtime installs a prebuilt runtime that needs no compiler.":
+            "解决方法：\n"
+            "  设置 > R 环境 > 安装缺失包\n"
+            "  绘图包将安装到应用私有库：{lib_dir}\n"
+            "  系统 R 保持不动；通过 R_LIBS_USER 指向该私有库即可生效。\n\n"
+            "当前 PATH 中的 R 位于只读存储区，手动执行 install.packages() 会失败；应用内安装会自动写入上述私有库。\n"
+            "备选方案：nix-shell -p 'R.withPackages (ps: with ps; [ {nix_expr} ])'\n\n"
+            "若本机完全没有可用的 R 运行时：可在「设置 > R 环境 > 下载私有 R 运行时」获取免编译预构建版本。",
+        "How to fix:\n"
+        "  Settings > R Environment > Install missing packages\n"
+        "  Packages are installed into the private library: {lib_dir}\n"
+        "  Your system R stays untouched; R_LIBS_USER points at that library, so the "
+        "packages are used without changing the system environment.\n\n"
+        "Alternative: install your distribution's packaged R libraries "
+        "(apt: r-cran-*, dnf: R-*, pacman: r-*).\n\n"
+        "If this machine has no usable R runtime at all: Settings > R Environment > "
+        "Download private R runtime installs a prebuilt runtime that needs no compiler.":
+            "解决方法：\n"
+            "  设置 > R 环境 > 安装缺失包\n"
+            "  绘图包将安装到应用私有库：{lib_dir}\n"
+            "  系统 R 保持不动；通过 R_LIBS_USER 指向该私有库即可生效。\n\n"
+            "备选方案：也可使用发行版软件源提供的 R 包（apt: r-cran-*、dnf: R-*、pacman: r-*）。\n\n"
+            "若本机完全没有可用的 R 运行时：可在「设置 > R 环境 > 下载私有 R 运行时」获取免编译预构建版本。",
+        "R could not render this figure. Typical causes: an optional package for this "
+        "chart type is absent, a column/type mismatch in the data, a timeout, or an "
+        "error in the generated plot spec.\n\n"
+        "R: {version} ({executable})\n"
+        "See Technical Details for R's own error output.":
+            "R 未能成功渲染该图表。常见原因包括：缺少该图型所需的可选扩展包、数据列类型不匹配、运行超时，或生成的绘图脚本存在错误。\n\n"
+            "R 版本：{version}（{executable}）\n"
+            "请展开下方「技术详情」查看 R 的原始报错输出。",
     },
 }

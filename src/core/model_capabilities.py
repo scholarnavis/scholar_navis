@@ -20,6 +20,16 @@
 调用方（预算推导、请求参数下发、设置页展示）**一律只查本模块**，不要再各自
 判断，否则同一件事会出现多处口径。
 
+视觉能力（``supports_vision``）
+------------------------------
+同一套优先级，但兜底方向相反。接口没有"该模型能否读图"的查询入口，LiteLLM 的
+``supports_vision`` 对未收录的新模型会**假阴性**：实测 ``gemini-2.0-flash`` 返回
+``False``，而它当然能读图；``gemini/gemini-2.0-flash`` 更是直接抛
+``This model isn't mapped yet``。因此静态推断**只采信 True**，False 一律当作
+"未知"；未知时调用方应放行、让 provider 裁决，成功或 400 之后再回写本表。
+两侧误判的代价并不对称：把"未知"当成"不支持"会直接掐掉一个本可用的能力，而当成
+"支持"最坏只是一次可以友好提示的 400。
+
 落盘格式
 --------
 ``config/model_capabilities.json``，键为 ``"<规范化 base_url>|<model>"``::
@@ -44,6 +54,7 @@ import logging
 import os
 import threading
 from datetime import datetime
+from functools import lru_cache
 from typing import Any, Dict, Iterable, Optional, Set, Tuple
 from urllib.parse import urlparse
 
@@ -225,8 +236,14 @@ def record_unsupported_param(base_url: str, model_name: str, param: str) -> bool
     return changed
 
 
-def record_max_output_tokens(base_url: str, model_name: str, value: int) -> bool:
-    """记录实测的输出上限（provider 报"max_tokens 太大"时给出的真值）。"""
+def record_max_output_tokens(base_url: str, model_name: str, value: int,
+                             source: str = "provider-error") -> bool:
+    """记录输出上限。
+
+    默认来源是 provider 报错（最权威）；``source="provider-metadata"`` 表示来自
+    ``/models`` 元数据。两者都只下调不上调：已经实测过更小的值时，元数据里的
+    名义上限不能覆盖实测证据。
+    """
     try:
         value = int(value)
     except (TypeError, ValueError):
@@ -234,7 +251,7 @@ def record_max_output_tokens(base_url: str, model_name: str, value: int) -> bool
     if value <= 0:
         return False
     return _update(base_url, model_name, {"max_output_tokens": value},
-                   source="provider-error", only_lower=("max_output_tokens",))
+                   source=source, only_lower=("max_output_tokens",))
 
 
 def record_context_window(base_url: str, model_name: str, value: int,
@@ -259,9 +276,19 @@ def record_context_window(base_url: str, model_name: str, value: int,
 
 
 def _extract_context_length(item: dict) -> int:
-    """从 /models 条目里提取上下文窗口；不同网关字段名不一致。"""
+    """从 provider 模型条目里提取上下文窗口；不同网关字段名不一致。"""
     if not isinstance(item, dict):
         return 0
+    # Ollama /api/show 的 model_info 用 ``llama.context_length`` 这类带前缀的键。
+    for key, value in item.items():
+        if not str(key).endswith(".context_length"):
+            continue
+        try:
+            parsed = int(value)
+        except (TypeError, ValueError):
+            parsed = 0
+        if parsed > 0:
+            return parsed
     keys = ("context_length", "context_window", "max_context_length",
             "max_model_len", "max_input_tokens", "input_token_limit",
             "context_size")
@@ -280,19 +307,39 @@ def _extract_context_length(item: dict) -> int:
     return 0
 
 
-def probe_provider_context(base_url: str, model_name: str,
-                           api_key: str = "", timeout: int = 6) -> int:
-    """尝试从 provider 元数据获取上下文窗口；拿不到返回 0。
+def _extract_output_limit(item: dict) -> int:
+    """从 provider 模型条目里提取最大输出 token；拿不到返回 0。"""
+    if not isinstance(item, dict):
+        return 0
+    keys = ("max_completion_tokens", "max_output_tokens", "max_output",
+            "output_token_limit", "max_response_tokens", "max_tokens_to_sample",
+            "output", "max_tokens")
+    for key in keys:
+        try:
+            value = int(item.get(key) or 0)
+        except (TypeError, ValueError):
+            value = 0
+        if value > 0:
+            return value
+    for nested_key in ("top_provider", "meta", "model_info", "limits", "defaults"):
+        nested = item.get(nested_key)
+        value = _extract_output_limit(nested) if isinstance(nested, dict) else 0
+        if value:
+            return value
+    return 0
 
-    支持：
-    * OpenAI 兼容 ``{base}/models``（OpenRouter/vLLM/部分网关会带
-      ``context_length`` / ``max_model_len``）；
-    * Ollama ``/api/show`` 的 ``*.context_length``。
 
-    OpenAI 官方 ``/v1/models`` 不返回窗口，此时返回 0，由静态表/默认值兜底。
+def _fetch_provider_entry(base_url: str, model_name: str,
+                          api_key: str = "", timeout: int = 6) -> dict:
+    """取指定模型在 provider 侧的原生元数据条目；失败返回空 dict。
+
+    支持 OpenAI 兼容 ``{base}/models``（OpenRouter/vLLM/部分网关会带
+    ``context_length`` / ``top_provider.max_completion_tokens``）与 Ollama
+    ``/api/show``（``*.context_length``）。OpenAI 官方 ``/v1/models`` 不返回
+    窗口，此时返回空 dict，由静态表兜底。
     """
     if not base_url or not model_name:
-        return 0
+        return {}
     base = str(base_url).rstrip("/")
     try:
         from src.core.network_worker import create_robust_session
@@ -307,42 +354,58 @@ def probe_provider_context(base_url: str, model_name: str,
                                    json={"name": model_name}, timeout=timeout)
                 if res.status_code == 200:
                     payload = res.json()
-                    info = payload.get("model_info") or {}
-                    for key, value in info.items():
-                        if str(key).endswith(".context_length"):
-                            try:
-                                return int(value)
-                            except (TypeError, ValueError):
-                                continue
-                    value = _extract_context_length(payload)
-                    if value:
-                        return value
+                    if isinstance(payload, dict):
+                        return payload
             except Exception as e:
-                logger.debug("Ollama context probe failed: %s", e)
+                logger.debug("Ollama metadata probe failed: %s", e)
 
         models_url = base + "/models" if base.endswith("/v1") else base + "/v1/models"
         res = session.get(models_url, headers=headers, timeout=timeout)
         if res.status_code != 200:
-            return 0
+            return {}
         payload = res.json()
         data = payload.get("data") if isinstance(payload, dict) else payload
         if not isinstance(data, list):
-            return 0
+            return {}
         norm = str(model_name).lower()
-        matched = None
         for item in data:
             if not isinstance(item, dict):
                 continue
             item_id = str(item.get("id") or item.get("name") or "")
             if item_id.lower() == norm or item_id.lower().endswith(norm):
-                matched = item
-                break
-        if matched is None and len(data) == 1:
-            matched = data[0] if isinstance(data[0], dict) else None
-        return _extract_context_length(matched or {})
+                return item
+        if len(data) == 1 and isinstance(data[0], dict):
+            return data[0]
+        return {}
     except Exception as e:
-        logger.debug("Context window probe failed for %s: %s", model_name, e)
-        return 0
+        logger.debug("Provider metadata probe failed for %s: %s", model_name, e)
+        return {}
+
+
+def probe_provider_context(base_url: str, model_name: str,
+                           api_key: str = "", timeout: int = 6) -> int:
+    """尝试从 provider 元数据获取上下文窗口；拿不到返回 0。"""
+    return _extract_context_length(
+        _fetch_provider_entry(base_url, model_name, api_key, timeout))
+
+
+def probe_provider_limits(base_url: str, model_name: str,
+                          api_key: str = "", timeout: int = 6) -> dict:
+    """一次探测同时取上下文窗口与最大输出，返回缺失项省略的 dict。
+
+    键只在拿到值时出现：``{"context_window": int, "max_output_tokens": int}``。
+    """
+    item = _fetch_provider_entry(base_url, model_name, api_key, timeout)
+    if not item:
+        return {}
+    limits = {}
+    context = _extract_context_length(item)
+    if context:
+        limits["context_window"] = context
+    output = _extract_output_limit(item)
+    if output:
+        limits["max_output_tokens"] = output
+    return limits
 
 
 def unsupported_params(base_url: str, model_name: str) -> Set[str]:
@@ -407,3 +470,143 @@ def _positive_int(value: Any) -> int:
     except (TypeError, ValueError):
         return 0
     return number if number > 0 else 0
+
+
+# ---------------------------------------------------------------------- #
+#  视觉能力（图片输入）
+# ---------------------------------------------------------------------- #
+def _coerce_bool(value: Any) -> Optional[bool]:
+    """把 ``yes/no/auto/True/False`` 收敛成三态；``auto`` 与空值返回 None。"""
+    if isinstance(value, bool):
+        return value
+    text = str(value if value is not None else "").strip().lower()
+    if text in ("yes", "true", "1", "on", "supported"):
+        return True
+    if text in ("no", "false", "0", "off", "unsupported"):
+        return False
+    return None
+
+
+def record_vision_support(base_url: str, model_name: str, supported: bool,
+                          source: str = "provider-result") -> bool:
+    """记录"该模型能否接受图片输入"。
+
+    ``source`` 是事实的来路：``provider-result``（发图成功/被 400 拒绝）、
+    ``user-declared``（用户在设置页显式指定）。两者都写进同一张表，读取时用户
+    声明优先——hand-edit 本文件等同于用户声明。
+    """
+    if not model_name:
+        return False
+    marked = bool(supported)
+    changed = _update(base_url, model_name, {"supports_vision": marked}, source=source)
+    if changed:
+        logger.info("Model '%s': image input recorded as %s (%s).",
+                    model_name, "supported" if marked else "unsupported", source)
+    return changed
+
+
+def cached_vision_support(base_url: str, model_name: str) -> Optional[bool]:
+    """已记录/已声明的视觉能力；没有记录返回 None（未知，不是"不支持"）。"""
+    value = get(base_url, model_name).get("supports_vision")
+    return value if isinstance(value, bool) else None
+
+
+def clear_vision_support(base_url: str, model_name: str) -> bool:
+    """撤销某模型的视觉能力记录（回到"未知"）。
+
+    只删 ``supports_vision`` 一个字段，同一条记录里的窗口/参数限制保持不动；
+    删空后整条记录移除，能力表不留下无意义的空壳。
+    """
+    if not model_name:
+        return False
+    with _lock:
+        data = dict(_load())
+        key = capability_key(base_url, model_name)
+        entry = data.get(key)
+        if not isinstance(entry, dict) or "supports_vision" not in entry:
+            return False
+        entry = dict(entry)
+        entry.pop("supports_vision", None)
+        if {k: v for k, v in entry.items() if k not in ("source", "updated_at")}:
+            entry["updated_at"] = datetime.now().isoformat(timespec="seconds")
+            data[key] = entry
+        else:
+            data.pop(key, None)
+        _write(data)
+        return True
+
+
+@lru_cache(maxsize=1024)
+def _static_vision_support(model_name: str) -> Optional[bool]:
+    """LiteLLM 静态推断；**只采信 True**，False 与异常一律当作未知。
+
+    假阴性有实测依据（见模块文档）：``gemini-2.0-flash`` 明明能读图却返回
+    ``False``，带 provider 前缀时还会直接抛异常。宁可放行一次让 provider 裁决，
+    也不要把可用能力判死。
+    """
+    name = str(model_name or "").strip()
+    if not name:
+        return None
+    try:
+        import litellm
+    except ImportError:
+        return None
+    try:
+        if litellm.supports_vision(model=name):
+            return True
+    except Exception as e:      # noqa: BLE001 - 未映射模型会抛，视作未知
+        logger.debug("supports_vision(%s) unavailable: %s", name, e)
+    try:
+        info = litellm.get_model_info(name)
+    except Exception:           # noqa: BLE001 - 同上
+        return None
+    if isinstance(info, dict):
+        if info.get("supports_vision") is True:
+            return True
+        # 新表用模态列表描述输入能力，部分条目没有 supports_vision 键；
+        # 与 token_estimator.media_capabilities 保持同一口径，避免
+        # 界面显示"支持图像输入"而运行时却绕道多模态模型。
+        modalities = info.get("supported_modalities")
+        if isinstance(modalities, (list, tuple, set)):
+            if any(str(item).strip().lower() == "image" for item in modalities):
+                return True
+    return None
+
+
+def resolve_vision_support(model_name: str, base_url: str = "",
+                           explicit: Any = None) -> Tuple[Optional[bool], str]:
+    """合成"该模型能否接受图片输入"，返回 ``(supported, 来源标签)``。
+
+    ``supported`` 为 ``None`` 表示**未知**，调用方应放行并让 provider 裁决，
+    成功后用 :func:`record_vision_support` 回写；不要把它当作"不支持"。
+
+    优先级（高 → 低）：
+
+    1. ``explicit`` —— 用户在设置页或 provider 配置里的声明（``yes`` / ``no``）；
+    2. 实测记录 —— 本表里发图成功或被 400 拒绝后回写的结论；
+    3. 静态推断 —— LiteLLM（只采信 True）；
+    4. 未知 —— 交给 provider。
+    """
+    declared = _coerce_bool(explicit)
+    if declared is not None:
+        return declared, "user-declared"
+
+    learned = cached_vision_support(base_url, model_name)
+    if learned is not None:
+        return learned, "learned"
+
+    static = _static_vision_support(model_name)
+    if static is not None:
+        return static, "static"
+
+    return None, "unknown"
+
+
+def clear_static_vision_cache() -> None:
+    """模型元数据刷新后调用：丢弃 LiteLLM 静态视觉推断的进程内缓存。
+
+    不清这一层，远程表里新增的 ``supports_vision: true`` 在本进程重启前都不会
+    被看到；调用点是 ``token_estimator.refresh_litellm_model_map``。
+    """
+    _static_vision_support.cache_clear()
+    logger.debug("Static vision support cache cleared.")

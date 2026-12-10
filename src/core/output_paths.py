@@ -43,6 +43,7 @@ TEMP_FALLBACK_NAME = "scholar_navis"
 #: 各功能模块的子目录。
 PLOT_SUBDIR = "r_plots"
 GENERATED_IMAGE_SUBDIR = "generated_images"
+GENERATED_VIDEO_SUBDIR = "generated_videos"
 
 _resolved: Dict[str, str] = {}
 _lock = threading.Lock()
@@ -106,3 +107,12 @@ def plot_output_dir() -> str:
 def generated_image_dir() -> str:
     """Directory holding AI-generated images that the user may open later."""
     return output_dir(GENERATED_IMAGE_SUBDIR)
+
+
+def generated_video_dir() -> str:
+    """Directory holding AI-generated video clips.
+
+    与 ``generated_image_dir`` 分开：视频体积大、清理策略不同，混在一起会让
+    "清空生成图片"顺手删掉视频，或者反过来。
+    """
+    return output_dir(GENERATED_VIDEO_SUBDIR)

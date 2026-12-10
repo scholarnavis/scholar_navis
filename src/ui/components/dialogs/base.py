@@ -3,7 +3,8 @@ import logging
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QGuiApplication
-from PySide6.QtWidgets import QDialog, QVBoxLayout, QHBoxLayout, QPushButton, QWidget
+from PySide6.QtWidgets import (QDialog, QFrame, QHBoxLayout, QPushButton,
+                               QScrollArea, QVBoxLayout, QWidget)
 
 from src.core.theme_manager import ThemeManager, strong_weight_css
 
@@ -49,7 +50,15 @@ def __getattr__(name: str):
 
 
 class BaseDialog(QDialog):
-    def __init__(self, parent=None, title="Dialog", width=450):
+    """带标题栏与底部按钮的对话框外壳。
+
+    ``resizable=True`` 时内容放进滚动区，允许用户拖动边缘改尺寸。初始高度取
+    「内容理想高度」与 ``height`` 预算的较小值：内容多的窗口不会一打开就顶到屏高
+    85%，而是先给一个紧凑的默认高度，剩余内容交给滚动条。
+    """
+
+    def __init__(self, parent=None, title="Dialog", width=450, resizable=False,
+                 height=0):
         super().__init__(parent)
         self.setWindowFlags(
             Qt.Dialog |
@@ -60,7 +69,15 @@ class BaseDialog(QDialog):
         self.setWindowTitle(title)
 
         self._target_width = width
-        self.setFixedWidth(width)
+        self._resizable = bool(resizable)
+        #: 可缩放窗口的初始高度预算；0 = 按内容（仍受屏高 85% 限制）。
+        self._preferred_height = max(0, int(height or 0))
+        if self._resizable:
+            self.setMinimumWidth(width)
+            self.setSizeGripEnabled(True)
+            self.resize(width, self._preferred_height or 520)
+        else:
+            self.setFixedWidth(width)
 
         self._is_closing = False
         self.tm = ThemeManager()
@@ -79,7 +96,18 @@ class BaseDialog(QDialog):
         self.content_layout.setContentsMargins(24, 24, 24, 24)
         self.content_layout.setSpacing(16)
 
-        self.v_layout.addWidget(self.content_widget, 1)
+        if self._resizable:
+            # 滚动区只负责"内容比窗口高"这一种情形；内容宽度跟窗口走，
+            # 打开横向滚动条会让表单错位，直接关掉。
+            self._scroll = QScrollArea()
+            self._scroll.setFrameShape(QFrame.NoFrame)
+            self._scroll.setWidgetResizable(True)
+            self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+            self._scroll.setWidget(self.content_widget)
+            self.v_layout.addWidget(self._scroll, 1)
+        else:
+            self._scroll = None
+            self.v_layout.addWidget(self.content_widget, 1)
 
         # --- 底部按钮区 ---
         self.footer_widget = QWidget()
@@ -106,6 +134,22 @@ class BaseDialog(QDialog):
     def _adjust_and_anchor(self):
         """动态尺寸结算修复：去除套娃滚动条，利用原生 sizeHint 进行精准测量"""
 
+        screen_geo = QGuiApplication.primaryScreen().availableGeometry()
+        max_allowed_height = int(screen_geo.height() * 0.85)
+
+        if self._resizable:
+            ideal_height = (self.content_widget.sizeHint().height()
+                            + self.footer_widget.height())
+            ceiling = max_allowed_height
+            if self._preferred_height:
+                ceiling = min(ceiling, self._preferred_height)
+            floor = min(380, ceiling)
+            final_height = min(max(ideal_height, floor), ceiling)
+            self.setMinimumHeight(floor)
+            self.resize(self._target_width, final_height)
+            self._anchor_to_center(self._parent_ref)
+            return
+
         self.content_widget.setFixedWidth(self._target_width)
         self.layout().update()
 
@@ -114,9 +158,6 @@ class BaseDialog(QDialog):
 
         min_allowed = self.minimumHeight()
         ideal_height = max(ideal_height, min_allowed)
-
-        screen_geo = QGuiApplication.primaryScreen().availableGeometry()
-        max_allowed_height = int(screen_geo.height() * 0.85)
 
         final_height = min(ideal_height, max_allowed_height)
 
@@ -292,7 +333,8 @@ class BaseDialog(QDialog):
 
     def add_button(self, text, callback, is_primary=False, is_danger=False):
         btn = QPushButton(text)
-        btn.setFixedSize(90, 32)
+        btn.setFixedHeight(32)
+        btn.setMinimumWidth(90)
         btn.setCursor(Qt.PointingHandCursor)
 
         if callback:
@@ -301,6 +343,9 @@ class BaseDialog(QDialog):
         b_type = "primary" if is_primary else ("danger" if is_danger else "default")
         self._tracked_buttons.append((btn, b_type))
         self._update_button_style(btn, b_type)
+        # 固定 90px 会把 "Copy summary" 这类长文案裁掉；宽度按实际文字给，
+        # 只在文字很短时回落到 90px。
+        btn.setMinimumWidth(max(90, btn.sizeHint().width() + 12))
 
         self.footer_layout.addWidget(btn)
         return btn

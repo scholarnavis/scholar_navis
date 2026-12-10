@@ -29,8 +29,9 @@ from src.core import safe_io
 
 logger = logging.getLogger(__name__)
 
-#: ``secrets.json`` 只允许属主读写
-_SECRETS_MODE = 0o600
+#: ``secrets.json`` 只允许属主读写。权限的期望值只在这里定义，配置自检直接引用，
+#: 避免"检查用的 0600"和"实际写入的 0600"各写一份后悄悄漂移。
+SECRETS_FILE_MODE = 0o600
 
 #: 密钥文件名（与 ``settings.json`` 同级）
 SECRETS_FILENAME = "secrets.json"
@@ -266,7 +267,7 @@ def save(config_dir: str, bundle: Dict[str, Any]) -> bool:
     """
     path = secrets_path(config_dir)
     try:
-        safe_io.atomic_write_json(path, bundle or {}, mode=_SECRETS_MODE)
+        safe_io.atomic_write_json(path, bundle or {}, mode=SECRETS_FILE_MODE)
         return True
     except (OSError, TypeError, ValueError) as e:
         logger.error(f"Failed to write secrets file '{path}': {e}")

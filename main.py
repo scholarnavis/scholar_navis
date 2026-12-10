@@ -487,6 +487,14 @@ if __name__ == "__main__":
         from src.core.workspace_gc import run_in_background
         run_in_background(global_logger)
 
+        # 与 GUI 启动页共用同一条刷新链：缓存过期时后台拉官方模型表（走用户在
+        # 设置里选的代理），失败或超时只记日志，本地表保持不变，不影响监听与请求。
+        import threading
+        from src.core.token_estimator import ensure_litellm_model_map_fresh
+        threading.Thread(
+            target=ensure_litellm_model_map_fresh, daemon=True,
+            name="litellm-model-map").start()
+
         global_logger.info("Bootstrapping MCP Servers for API mode...")
         MCPManager.get_instance().bootstrap_servers(force_all=True)
 

@@ -332,10 +332,18 @@ class ConfigManager:
             "chat_model_name": "",
             "chat_trans_llm_id": "",
             "chat_trans_model_name": "",
+            # 多模态（图片输入）模型：空串 = 跟随主模型，是否真的能读图由
+            # model_capabilities.resolve_vision_support 判定（未知则放行、实测纠正）。
+            # 选中某个 provider 后，具体模型名仍按 "<provider id>" 归属存在
+            # vision_model_name_<pid>，口径与 chat_model_name_<pid> 一致。
+            "vision_llm_id": "",
             "chat_use_academic_agent": True,
             "chat_use_external_tools": False,
             "agent_deep_mode": False,
             "chat_ribbon_state": "Pinned",
+            # 用户可编辑的系统提示词。空串 = 使用 src.core.prompt_rules 里的出厂版本
+            # （解析口径只在 resolve_system_prompt 一处，不要在调用方各写一份兜底）。
+            "system_prompt": "",
             # Rerank 精排参数：top_k 为精排后进入上下文的文档数；min_score 为分数阈值（0 关闭）
             "api_server_host": "127.0.0.1",
             "api_server_port": 8000,

@@ -1,7 +1,8 @@
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QTableWidget, QTableWidgetItem,
-                               QHeaderView, QAbstractItemView, QComboBox, QPushButton, QPlainTextEdit)
+                               QHeaderView, QAbstractItemView, QPushButton, QPlainTextEdit)
 from PySide6.QtCore import Qt, Signal
 from src.core.theme_manager import ThemeManager, strong_weight_css
+from src.ui.components.combo import BaseComboBox
 
 
 class ScrollInterceptTableWidget(QTableWidget):
@@ -50,11 +51,6 @@ class ParamEditorWidget(QWidget):
                 border: 1px solid {tm.color('border')}; 
                 padding: 4px; 
             }}
-            QComboBox {{ 
-                background: transparent; 
-                color: {tm.color('text_main')}; 
-                border: none; 
-            }}
             QPlainTextEdit {{ 
                 background: {tm.color('bg_main')}; 
                 color: {tm.color('text_main')}; 
@@ -78,7 +74,7 @@ class ParamEditorWidget(QWidget):
         self.table.setItem(row, 0, item_name)
 
         # Type
-        combo_type = QComboBox()
+        combo_type = BaseComboBox(flat=True)
         combo_type.addItems(["str", "int", "float", "bool", "json"])
         combo_type.setCurrentText(ptype)
         combo_type.currentTextChanged.connect(lambda _: self.sig_data_changed.emit())

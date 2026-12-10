@@ -8,7 +8,8 @@ import uuid
 from typing import Generator, List, Dict, Optional, Tuple
 
 import litellm
-from litellm import completion, image_generation
+from litellm import (completion, image_generation, video_content, video_generation,
+                     video_status)
 from litellm.exceptions import APIError, APIConnectionError, ContextWindowExceededError, RateLimitError, Timeout, \
     AuthenticationError, ServiceUnavailableError, BadRequestError, NotFoundError
 
@@ -19,6 +20,13 @@ from src.core.model_capabilities import (KNOWN_REQUEST_PARAMS, cached_max_output
 from src.core.think_tags import (THINK_CLOSE_TAG, THINK_OPEN_TAG,
                                  ThinkStreamSplitter, strip as strip_think_blocks)
 
+
+#: 视频生成是异步任务：提交后返回的只有 job id 与 status，内容要轮询到完成再下载。
+#: 这几个状态名是各 provider 的并集（Sora / Veo / 兼容网关用词不同）。
+_VIDEO_DONE_STATES = ("completed", "succeeded", "ready", "done")
+_VIDEO_FAILED_STATES = ("failed", "error", "cancelled", "canceled", "expired")
+_VIDEO_POLL_INTERVAL = 5.0
+_VIDEO_TIMEOUT = 900.0
 
 _translation_lock = threading.Lock()
 _TRANSLATION_CACHE = {}
@@ -965,18 +973,11 @@ class OpenAICompatibleLLM:
                         "content inspection. The app retried once with the retrieved context "
                         "removed; if this still fails, shorten the conversation or switch "
                         "provider.\n", "Content inspection rejected input.")
-            return (f"\n\n[API Request Error: HTTP 400]\n{getattr(e, 'message', str(e))}\n"
-                    "💡 Tip: This might happen if you sent an image to a text-only model, "
-                    "used an unsupported image format, or provided invalid parameters.\n",
-                    "Bad Request Error.")
+            return f"\n\n[API Request Error: HTTP 400]\n{getattr(e, 'message', str(e))}\n", "Bad Request Error."
         if isinstance(e, ServiceUnavailableError):
-            return (f"\n\n[API Request Error: HTTP 503]\nThe API service is currently overloaded or down. "
-                    f"Please try again later.\nDetails: {getattr(e, 'message', str(e))}\n",
-                    "Service Unavailable Error.")
+            return f"\n\n[API Request Error: HTTP 503]\n{getattr(e, 'message', str(e))}\n", "Service Unavailable Error."
         if isinstance(e, APIConnectionError):
-            return (f"\n\n[System Error: Connection Failed]\nFailed to connect to the API endpoint. "
-                    f"Please check your proxy settings or local network.\nDetails: {getattr(e, 'message', str(e))}\n",
-                    "API Connection Error.")
+            return f"\n\n[System Error: Connection Failed]\n{getattr(e, 'message', str(e))}\n", "API Connection Error."
         if isinstance(e, APIError):
             return f"\n\n[API Request Error: HTTP {e.status_code}]\n{e.message}\n", f"API Error ({e.status_code})."
         # 类层次不可靠：litellm 各版本里 InternalServerError 不一定落在上面任何一个
@@ -1093,14 +1094,14 @@ class OpenAICompatibleLLM:
                        note=f"failed: {type(e).__name__}")
             text, label = self._stream_error_map(e)
             if text is not None:
-                self.logger.error(f"{label}\n{_raw_error_text(e)}")
-                content_parts.append(text + _error_appendix(e))
+                self.logger.error(f"{label}\n{_raw_error_text(e, self.base_url)}")
+                content_parts.append(text + _error_appendix(e, self.base_url))
             elif self._is_cancelled or "closed" in str(e).lower() or "cancel" in str(e).lower():
                 content_parts.append("\n\n[⛔ Generation halted by user.]")
             else:
-                self.logger.error(f"Unexpected system error.\n{_raw_error_text(e)}", exc_info=True)
+                self.logger.error(f"Unexpected system error.\n{_raw_error_text(e, self.base_url)}", exc_info=True)
                 content_parts.append(
-                    f"\n\n[System Error: {type(e).__name__}: {e}]{_error_appendix(e)}\n")
+                    f"\n\n[System Error: {type(e).__name__}: {e}]{_error_appendix(e, self.base_url)}\n")
 
         final = _build_final()
         timer.done(usage=final.get("_usage"),
@@ -1161,4 +1162,83 @@ class OpenAICompatibleLLM:
             raise ValueError("Image generation returned no image data (neither url nor b64_json).")
         except Exception as e:
             self.logger.error(f"Image generation failed.\n{_raw_error_text(e)}", exc_info=True)
+            raise
+
+    def _video_provider(self) -> Optional[str]:
+        """视频轮询/下载要显式指定 provider：这两个接口没有 model 参数。"""
+        name = str(self.model_name or "")
+        if "/" in name:
+            return name.split("/", 1)[0]
+        return "openai" if self.base_url else None
+
+    def generate_video(self, prompt: str, seconds: int = 4, **kwargs) -> str:
+        """文生视频：提交任务 → 轮询状态 → 下载 → 落盘，返回 ``file://`` URI。
+
+        与 :meth:`generate_image` 不同，视频接口是**异步**的：``video_generation``
+        返回的 ``VideoObject`` 只有 ``id`` / ``status`` / ``progress``，没有 url 也
+        没有 b64；必须轮询 ``video_status`` 到完成，再用 ``video_content`` 取字节。
+
+        超时（``_VIDEO_TIMEOUT`` 秒）直接抛错，不返回空串：一次静默的"成功"会
+        让模型以为视频已生成，而用户在界面上什么都看不到。
+        """
+        if getattr(self, '_missing_api_key', False):
+            raise ValueError("API Key is missing. Please configure your API key.")
+
+        provider = self._video_provider()
+        self.logger.info("Generating video with prompt: %s...", prompt[:50])
+        try:
+            job = video_generation(
+                prompt=prompt,
+                model=self.model_name,
+                api_key=self.api_key,
+                api_base=self.base_url,
+                seconds=seconds,
+                custom_llm_provider=provider,
+                **kwargs,
+            )
+            video_id = str(getattr(job, "id", "") or "").strip()
+            if not video_id:
+                raise ValueError("Video generation returned no job id.")
+
+            state = str(getattr(job, "status", "") or "").lower()
+            deadline = time.monotonic() + _VIDEO_TIMEOUT
+            while state not in _VIDEO_DONE_STATES:
+                if state in _VIDEO_FAILED_STATES:
+                    raise ValueError(f"Video job {video_id} ended as '{state}'.")
+                if time.monotonic() >= deadline:
+                    raise ValueError(
+                        f"Video job {video_id} did not finish within "
+                        f"{int(_VIDEO_TIMEOUT)}s (last status: '{state or 'unknown'}').")
+                time.sleep(_VIDEO_POLL_INTERVAL)
+                status = video_status(
+                    video_id=video_id,
+                    api_key=self.api_key,
+                    api_base=self.base_url,
+                    custom_llm_provider=provider,
+                )
+                state = str(getattr(status, "status", "") or "").lower()
+
+            payload = video_content(
+                video_id=video_id,
+                api_key=self.api_key,
+                api_base=self.base_url,
+                custom_llm_provider=provider,
+            )
+            if not payload:
+                raise ValueError("Video content is empty.")
+
+            import hashlib
+            from src.core.output_paths import generated_video_dir
+
+            data = (bytes(payload) if isinstance(payload, (bytes, bytearray))
+                    else str(payload).encode())
+            file_name = f"scholar_navis_vid_{hashlib.md5(data).hexdigest()[:12]}.mp4"
+            local_path = os.path.join(generated_video_dir(), file_name)
+            if not os.path.exists(local_path):
+                with open(local_path, "wb") as fh:
+                    fh.write(data)
+            local_uri = local_path.replace("\\", "/")
+            return f"file:///{local_uri}" if not local_uri.startswith("/") else f"file://{local_uri}"
+        except Exception as e:
+            self.logger.error(f"Video generation failed.\n{_raw_error_text(e)}", exc_info=True)
             raise

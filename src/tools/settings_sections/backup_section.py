@@ -440,7 +440,6 @@ class BackupSectionMixin:
             f"color: {tm.color('text_muted')}; font-size: 11px;")
         self.lbl_backup_status.setStyleSheet(
             f"color: {tm.color('text_muted')}; font-size: 11px;")
-        self.combo_backup_source.setStyleSheet(self._get_input_style())
         self.table_backups.setStyleSheet(
             f"QTableWidget {{ background-color: {tm.color('bg_card')};"
             f" color: {tm.color('text_main')};"

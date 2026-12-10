@@ -193,6 +193,19 @@ class LanguageManager:
             return text
         return translated
 
+    def translate_if_present(self, text: str) -> str:
+        """仅当译表里确有条目时返回译文，否则静默回退原文（不告警）。
+
+        供历史归档错误或透传标题等可能含动态文本的场景使用。
+        """
+        if not text:
+            return text
+        if not self._loaded:
+            self.initialize()
+        if self._language == SOURCE_LANGUAGE:
+            return text
+        return self._table.get(text) or text
+
     def _warn_missing(self, text: str) -> None:
         """对未命中的键告警（按唯一键去重）。"""
         if text in self._missing_keys:
@@ -206,6 +219,11 @@ class LanguageManager:
 def tr(text: str) -> str:
     """界面文案翻译入口（等价于 :meth:`LanguageManager.translate`）。"""
     return LanguageManager.instance().translate(text)
+
+
+def tr_if_present(text: str) -> str:
+    """静默翻译入口：命中译表才替换，未命中不记缺失警告。"""
+    return LanguageManager.instance().translate_if_present(text)
 
 
 def current_language() -> str:

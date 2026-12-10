@@ -87,6 +87,7 @@ class LlmModelOpsMixin:
 
         real_model_name = self._extract_real_model_name(self.combo_llm_model.itemText(index).strip())
         self._load_model_params_to_ui(conf, real_model_name)
+        self._refresh_model_capabilities()
 
     # ---------- Model CRUD ----------
     def _add_llm_model(self):
@@ -190,6 +191,7 @@ class LlmModelOpsMixin:
         self._is_updating_model_ui = False
 
         self._load_model_params_to_ui(conf, curr_real)
+        self._refresh_model_capabilities()
 
     # ---------- Fetch / Test tasks ----------
     def _start_fetch_task(self):

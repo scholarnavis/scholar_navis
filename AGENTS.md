@@ -60,7 +60,7 @@ tests/               空目录
 | `__init__.py` | 把 `platform_env.app_root()` 固化为 `BASE_DIR`，是可写数据根目录的唯一来源 | `BASE_DIR` |
 | `platform_env.py` | 跨平台预检与原语唯一来源：Qt 缺库提示、WebEngine/NixOS 重启、可写根与只读资源根、无窗口标志 | `app_root`、`os_family`、`no_window_flags` |
 | `version.py` | 版本号与发布通道判定 | `__version__`、`is_newer_version` |
-| `output_paths.py` | 用户可见产物目录（R 图、生成图），带可写性探测与 /tmp 兜底 | `plot_output_dir`、`generated_image_dir` |
+| `output_paths.py` | 用户可见产物目录（R 图、生成图、生成视频），带可写性探测与 /tmp 兜底；视频单独成目录，避免与图片共用清理策略 | `plot_output_dir`、`generated_image_dir`、`generated_video_dir` |
 | `file_types.py` | 扩展名到文件类别的唯一清单，供引用路由、附件校验、查看器共用 | `IMAGE_EXTS` |
 | `image_utils.py` | 图片 MIME 推断、data URL 编码、单图体积上限 | `guess_mime`、`encode_data_url` |
 | `lang_detect.py` | 输入语种粗判，用于回答语言与翻译策略 | `detect_primary_language` |
@@ -79,12 +79,12 @@ tests/               空目录
 |---|---|---|
 | `config_manager.py` | 全局配置单例，托管 settings / mcp_servers / llm_config / external_models / webdav_sources 五份 JSON，负责内存含密钥、落盘拆明文的边界与环境变量注入 | `ConfigManager`、`apply_env_vars` |
 | `secrets_store.py` | 「哪些字段算密钥」的唯一事实来源，拆分与合并两侧都只在这里；四个分区 settings / llm / mcp / webdav | `split_settings`、`merge_settings`、`split_webdav`、`merge_webdav` |
-| `config_bundle.py` | 配置束的构造口径（本地导出与 WebDAV 上传共用），含技能压缩与有上限解压 | `build_bundle`、`decompress_limited` |
+| `config_bundle.py` | 配置束的构造口径（本地导出与 WebDAV 上传共用），含技能压缩与有上限解压；模型表作为远程元数据随包迁移（导入侧只接受更新版本）；另提供两段自检：`audit_roundtrip` 比对内存结构（导出包字段完整），`audit_disk_roundtrip` 在临时目录真写真读（覆盖原子写、密钥分文件、明文无密钥残留与 0600 权限） | `build_bundle`、`decompress_limited`、`audit_roundtrip`、`audit_disk_roundtrip` |
 | `webdav_backup.py` | WebDAV 协议客户端、远端备份命名与恢复暂存位置；密码只在内存使用 | `WebDAVClient`、`backup_file_name` |
 | `encryption_service.py` | 加解密，生产用途只剩口令型配置导入导出，其余为带删除条件的兼容层 | `SystemEncryptionService` |
 | `skill_store.py` | 外部技能源码读写口径，现行明文 `.py`，兼容只读 `.enc` | `read_skill_source` |
 | `security_analyzer.py` | AST 静态给技能脚本打分。注意：当前无任何 import 引用，实际生效的是 `ui/components/dialogs/mcp_skill_dialogs.py` 内的同名类，改动前先确认是否死代码 | `SkillSecurityAnalyzer` |
-| `feature_flags.py` | 界面功能开关唯一来源，关闭只隐藏入口不改管线 | `TOOLS_FILTER_CHAT_ENABLED` 等常量 |
+| `feature_flags.py` | 界面功能开关唯一来源，关闭只隐藏入口不改管线；`MCP_SERVER_TOOLS_ENABLED` 是例外，前后端同时拒绝外部 MCP 工具 | `TOOLS_FILTER_CHAT_ENABLED`、`MCP_SERVER_TOOLS_ENABLED` 等常量 |
 
 ### 3.3 LLM、模型能力与本地推理
 
@@ -92,10 +92,10 @@ tests/               空目录
 
 | 文件 | 作用 | 关键入口 |
 |---|---|---|
-| `llm_impl.py` | LLM 调用主实现，兼容 OpenAI 协议的流式与非流式、think 块分流、参数按能力裁剪、上下文溢出检测、翻译缓存、AI 生图。改动同时影响聊天、Agent、翻译、生图四条链路 | `OpenAICompatibleLLM`、`is_context_overflow_error` |
+| `llm_impl.py` | LLM 调用主实现，兼容 OpenAI 协议的流式与非流式、think 块分流、参数按能力裁剪、上下文溢出检测、翻译缓存、AI 生图与文生视频（视频为异步：提交→轮询→下载→落盘）。改动同时影响聊天、Agent、翻译、生图、视频五条链路 | `OpenAICompatibleLLM`、`is_context_overflow_error` |
 | `llm_errors.py` | 错误归一化为 `{title, body, details}` 并产出内联错误标记 | `friendly_payload`、`error_marker` |
-| `model_capabilities.py` | 上下文窗口、输出上限、不支持参数的唯一合成点，落盘 `config/model_capabilities.json`。调用方只查这里，不要自行推断 | `resolve_window`、`record_unsupported_param` |
-| `token_estimator.py` | token 估算与上下文预算推导，tiktoken 预热、CJK 启发式兜底 | `estimate_tokens`、`derive_context_budgets` |
+| `model_capabilities.py` | 上下文窗口、输出上限、不支持参数、视觉输入的唯一合成点，落盘 `config/model_capabilities.json`。调用方只查这里，不要自行推断；视觉能力只采信"用户声明 / 实测 / LiteLLM 的 True"，未知放行。`probe_provider_limits` 一次请求（Ollama `/api/show` 或 OpenAI 兼容 `/models`）同时取上下文与输出上限，字段有值才出现在返回 dict | `resolve_window`、`resolve_vision_support`、`probe_provider_limits`、`record_max_output_tokens`、`record_unsupported_param` |
+| `token_estimator.py` | token 估算与上下文预算推导；LiteLLM 模型元数据（上下文窗口、视觉、生图/视频条目）的完整表拉取、逐键合并、完整性校验与 v2 缓存，启动时后台刷新，网络失败只用本地表；版本 sidecar（时间戳/条目数/内容摘要）供设置页显示与配置束迁移，导入只接受更新版本。查表口径统一走 `_model_name_candidates`（原名 → 去 provider 前缀末段 → 归一化名）与 `_family_match`（末段归一化相等 → 同前缀 → 去分隔符整名相等），归一化只用于匹配、不改写配置（小写、`_`/`.` 归一为 `-`、去掉 `-latest`/`-preview`/`-stable` 与日期尾巴），命中后返回表里原始键、同族取最短键；`media_capabilities` 把条目归一成 6 项媒体能力（图像/视频/音频 × 输入/输出），新表用 `supported_modalities`/`supported_output_modalities` 描述输出模态，**没有** `supports_video_output` 字段；表里查不到时返回 `None`（未知 ≠ 不支持：界面显示"未知"，路由按"可能支持"先走主模型） | `estimate_tokens`、`derive_context_budgets`、`ensure_litellm_model_map_fresh`、`model_map_snapshot`、`apply_model_map_snapshot`、`litellm_model_entry`、`litellm_max_output`、`media_capabilities`、`MEDIA_CAPABILITY_KEYS` |
 
 ### 3.4 知识库、PDF 与全文
 
@@ -128,7 +128,7 @@ tests/               空目录
 | `evidence.py` | 会话级逐字证据库，snippet 经归一化后做子串校验，保证引用原文一致 | `EvidenceStore`、`is_usable_source_text` |
 | `evidence_gate.py` | 证据门禁，同一份 `unsupported_targets` 同时供给补来源轮与未核实标记 | `unsupported_targets`、`apply_evidence_gate` |
 | `provenance.py` | 追加式证据链记录，可选 JSONL 落盘 | `ProvenanceCollector`、`get_collector` |
-| `prompt_rules.py` | 跨处复用的提示词规则块唯一来源，其他提示词只能拼装这里的常量 | `LANGUAGE_AND_PUNCTUATION_RULE`、`CITATION_TOKEN_RULE` |
+| `prompt_rules.py` | 跨处复用的提示词规则块唯一来源，其他提示词只能拼装这里的常量；含用户可编辑系统提示词的出厂版本与解析/归一 | `DEFAULT_SYSTEM_PROMPT`、`resolve_system_prompt`、`normalize_system_prompt`、`CITATION_TOKEN_RULE` |
 | `references.py` | 参考文献注册表：编号分配、`ref://` token、页脚渲染、悬停卡数据 | `ReferenceRegistry`、`citation_token` |
 | `think_tags.py` | 思维链标记唯一解析口径，支持整段 strip 与流式 splitter | `ThinkStreamSplitter`、`strip` |
 | `tool_call_leak.py` | 文本形态工具调用的唯一处理口径，展示侧从严剥离、执行侧从宽提取 | `ToolCallStreamFilter` |
@@ -157,7 +157,7 @@ tests/               空目录
 | `locales.py` | 译文静态表，刻意不用数据文件以适配冻结包 | `TRANSLATIONS` |
 | `theme_manager.py` | 主题管理：QSS、图标、字体、Windows 标题栏深浅色 | `ThemeManager` |
 | `mcp_manager.py` | MCP 客户端管理，stdio/SSE 会话、工具清单、同步调用、状态广播 | `MCPManager`、`call_tool_sync` |
-| `skill_manager.py` | 技能注册中心，内置学术技能与外部导入技能，按类型注解生成 OpenAI schema | `SkillManager`、`register_skill` |
+| `skill_manager.py` | 技能注册中心，内置学术技能与外部导入技能，按类型注解生成 OpenAI schema。工具描述即模型每步都会收到的文本，只写调用契约（用途、参数、枚举、必填）；绘图样式与引用协议不在此复述，分别由系统提示词与 `prompt_rules` 单源提供 | `SkillManager`、`register_skill` |
 | `academic_agent.py` | 兼容层，把 `src/core/academic/` 的函数全部 re-export，保持旧导入路径可用 | 见 `src/core/academic/__init__.py` |
 
 ---
@@ -188,7 +188,8 @@ tests/               空目录
 
 | 文件 | 作用 | 关键入口 |
 |---|---|---|
-| `runtime.py` | Agent 主循环，驱动多轮工具调用、分派、引用收集、流式出图、上下文溢出降级。分派顺序为内置工具、本地 Skill、MCP | `AgentRuntime.run` |
+| `runtime.py` | Agent 主循环，驱动多轮工具调用、分派、引用收集、流式出图、文生视频、上下文溢出降级。分派顺序为内置工具、本地 Skill、MCP；媒体生成走 `_media_llm(capability)`：主模型在 LiteLLM 元数据里支持该能力就用主模型（保证产物接回主对话），否则用设置里的多模态 provider，未配置再回落主模型；调用出错时 `_generate_media` 换多模态模型重试一次 | `AgentRuntime.run` |
+| `tool_pool.py` | 一次请求的工具池组装：学术工具 → 导入 Skill → MCP（`MCP_SERVER_TOOLS_ENABLED` 硬闸）→ 恒驻工具 → 绘图兜底。`ChatGenerationTask` 与开发者页 Tool Pool 自检共用，顺序即模型看到的顺序，调整它属于行为改动 | `build_tool_pool`、`ToolPool` |
 | `planner.py` | 意图分析与语义聚焦提示，不裁剪工具 | `IntentPlanner.plan` |
 | `decomposer.py` | 深度模式拆分子任务 | `TaskDecomposer.decompose` |
 | `synthesizer.py` | 深度模式合成多路子任务结果并包装引用 | `Synthesizer.synthesize` |
@@ -217,7 +218,7 @@ tests/               空目录
 
 `chat_mixins/`：`send_flow.py` 派发查询并启动后台任务，`response_flow.py` 流式渲染与收尾，`bubbles.py` 气泡与滚动，`search.py` 会话内搜索，`bookmarks.py` 书签，`attachments.py` 附件与导出，`session.py` 自动保存与恢复。
 
-`settings_sections/`：`env_section.py` 环境与凭据，`llm_section.py` 与 `llm_model_ops.py` 模型配置，`mcp_section.py` MCP 与技能管理，`fulltext_section.py` 已关联论文 PDF（DOI ↔ 本地文件），`backup_section.py` WebDAV 备份源与远端备份的上传/恢复，`save_flow.py` 保存流程，`transfer.py` 配置导入导出（含 RSS 订阅；不含 `fulltext_links.json` 这类本机路径数据，也不含 `webdav_sources.json`）。
+`settings_sections/`：`env_section.py` 环境与凭据，`prompt_section.py` 用户可编辑的系统提示词（含重置为出厂默认），`llm_section.py` 与 `llm_model_ops.py` 模型配置，`mcp_section.py` MCP 与技能管理，`fulltext_section.py` 已关联论文 PDF（DOI ↔ 本地文件），`backup_section.py` WebDAV 备份源与远端备份的上传/恢复，`save_flow.py` 保存流程，`transfer.py` 配置导入导出（含 RSS 订阅；不含 `fulltext_links.json` 这类本机路径数据，也不含 `webdav_sources.json`）。
 
 新增面板：写一个继承 `BaseTool` 的类并实现 `get_ui_widget()`，然后在 `src/ui/main_window.py` 的 `tool_classes` 中加入三元组，并在 `icon_map` 补齐图标。
 
@@ -235,15 +236,15 @@ tests/               空目录
 `components/` 分组：
 
 - 聊天与消息渲染：`chat_bubble.py`（单条消息渲染与交互，含卡片标记抽取）、`text_formatter.py`（Markdown 到富文本的唯一渲染管线）、`chat_tabs.py`（对话标签栏，只发信号不认业务）、`card_registry.py`（卡片标记协议与快照恢复）、`pill_button.py`（追问建议）、`error_panel.py`（统一错误面板）
-- 输入与选择：`combo.py`、`kb_combo.py`、`model_selector.py`、`param_editor.py`、`HoverRevealLineEdit.py`、`copy_button.py`、`search.py`
-- 对话框：`dialog.py` 兼容层、`dialogs/` 子包（`base.py` 基类、`common.py` 通用框、`about_dialogs.py`、`backup_dialogs.py`、`feed_dialogs.py`、`kb_project_dialogs.py`、`mcp_skill_dialogs.py`、`r_env_dialogs.py`、`chat_typography_dialog.py`）。`dialogs/__init__.py` 用 PEP 562 惰性再导出，避免启动期拉起重依赖
+- 输入与选择：`combo.py`（`BaseComboBox`：`searchable=True` 让控件本身可编辑带光标；`popup_search=True` 只在弹层内放过滤框、控件保持不可编辑，两者互斥；`max_popup_height` 限制弹层高度；`flat=True` 给表格/工具栏内的下拉用，不画自边框底色。全仓下拉一律用它，不要再用原生 `QComboBox`。`showPopup` 统一为「贴控件下沿向下展开 + 从第一项开始 + 高度按**实际可见行数**（过滤后的行数）定，上限 `MAX_VISIBLE_ROWS`，超出走滚动条」，行数变化时（含弹层内搜索）同步重算高度：**`view` 与容器都要定高**（只压容器会把滚动条挤到容器外裁掉，表现是"项全在、不能滚"），高度按可见行**逐行累加**（优先 `visualRect` 的真实像素高，未布局才退回 `sizeHintForRow`，并留 2px 余量），要求可见项数不超上限时 `verticalScrollBar().maximum() == 0`，并给 view/viewport/弹层容器装 `eventFilter` 吞掉滚轮（只靠 `sb_max == 0` 不够，1px 余量也会让滚轮把内容顶出可视区），并在 `showPopup` 后的下一拍再校准一次（Qt 重排会覆盖首次设置）；滚动条只在装不下时出现，否则强制 `ScrollBarAlwaysOff`，不要画空转滚动条；同时把 Qt 自带的 `QComboBoxPrivateScroller`（弹层顶部/底部的上下三角箭头）压成零高并隐藏，它会挤占列表高度、点一下滚一屏——两项的列表不会被撑到十行高，Qt 的 `maxVisibleItems` 在自定义 view 下也压不住容器）、`kb_combo.py`、`model_selector.py`（`capability_summary_html` 渲染两行能力：输入一行、输出一行，`CAPABILITY_LABELS` 定顺序；对话界面传入回退模型名以标注"由谁负责"，设置页留空只陈述能力）、`param_editor.py`、`HoverRevealLineEdit.py`、`copy_button.py`、`search.py`
+- 对话框：`dialog.py` 兼容层、`dialogs/` 子包（`base.py` 基类：`resizable=True` 时内容进 `QScrollArea`，窗口可拖动缩放，初始高度由 `height=` 预算封顶（0 = 按内容，仍受屏高 85% 限制），内容超出交给滚动条；`add_button` 按 `sizeHint` 给按钮最小宽度，`common.py` 通用框、`about_dialogs.py`、`backup_dialogs.py`、`feed_dialogs.py`、`kb_project_dialogs.py`、`mcp_skill_dialogs.py`、`r_env_dialogs.py`、`chat_typography_dialog.py`）。`dialogs/__init__.py` 用 PEP 562 惰性再导出，避免启动期拉起重依赖
 - 文档查看：`pdf_viewer.py`、`text_viewer.py`、`document_search.py`、`mermaid_viewer.py`、`source_code_viewer.py`、`fulltext_request.py`、`image_viewer.py`、`file_dialogs.py`
 - 可视化与卡片：`plot_plan_card.py`、`r_plot_card.py`、`deep_plan_card.py`、`ask_user_card.py`
-- 通用：`toast.py`、`RotatingSpinner.py`、`bookmark_ui.py`、`developer_dialog.py`、`citation_popup.py`、`system_notify.py`（系统通知唯一入口，不抢焦点）
+- 通用：`toast.py`、`RotatingSpinner.py`、`bookmark_ui.py`、`developer_dialog.py`、`litellm_config_dialog.py`（开发者工装：按名称检索任意模型，分 Overview / Capabilities / Other metadata 三组摊开条目；媒体能力走 `media_capabilities` 推导，视频/音频输出由 `mode` 与 `*_modalities` 得出，只读）、`citation_popup.py`、`system_notify.py`（系统通知唯一入口，不抢焦点）
 
 三个高风险大文件的边界：
 
-- `developer_dialog.py` 是测试工装，不是产品 UI，由 About 页版本号连点 5 次进入。它直接 import 任务层做真实链路验证，任何 core 或 task 的接口改名都会在这里集中报错。
+- `developer_dialog.py` 是测试工装，不是产品 UI，由 About 页版本号连点 5 次进入。自检按钮按组登记（`_btn_groups`），列数在 `resizeEvent` 里按内容区实际宽度重算，上限由 `_button_grid(cols=)` 指定；对话框最小宽度只保证最宽单个按钮放得下，不要再用 `setFixedWidth` 锁宽。它直接 import 任务层做真实链路验证，任何 core 或 task 的接口改名都会在这里集中报错。`Tool Pool` 是纯内存自检（进 Run All，断言 MCP 闸门、恒驻工具、描述口径与 token 预算），`AI: Tool Selection` 会真实调用主模型核对工具路由（8 次小请求，独立按钮），`LiteLLM Model Config` 打开只读的模型检索窗口（表版本/条目数行 + 名称搜索候选 + 单模型完整能力条目），不写日志。输出区的复制与保存都经 `_log_bundle_text` 附带版本、平台与模型摘要，面板本身只显示日志。面板输出的落点只有 `_log` 一处：既写面板，也以 DEBUG 等级镜像到 `DeveloperMode` 日志（日志文件与系统日志面板）；每次点按钮都经 `_run_action` 先清空上一次输出
 - `chat_bubble.py` 只管一条消息怎么显示以及交互后发什么信号，不做存储、不发网络请求、不定义卡片协议，但建卡逻辑仍在其中。
 - `text_formatter.py` 是无状态排版管线，改动会同时影响聊天气泡、文本查看器、Markdown 导出三条链路。
 
@@ -267,7 +268,7 @@ tests/               空目录
 | 文件 | 作用 |
 |---|---|
 | `common_task.py` | 版本检查与模型完整性校验 |
-| `chat_tasks.py` | 对话主管线 `ChatGenerationTask`，覆盖附件装载、翻译策略、知识库检索与重排、深度研究、流式输出、引用定稿、证据链落盘；另有导出导入会话、图片下载、硬件状态任务 |
+| `chat_tasks.py` | 对话主管线 `ChatGenerationTask`，覆盖附件装载（含图片输入分流：主模型能读图直发、读不了由多模态模型转述、两者都没有则显式失败）、翻译策略、知识库检索与重排、深度研究、流式输出、引用定稿、证据链落盘；另有导出导入会话、图片下载、硬件状态任务 |
 | `config_task.py` | 配置导入导出；`ExportConfigTask` 同时是 WebDAV 上传的序列化实现 |
 | `backup_tasks.py` | WebDAV 备份清单、上传、下载恢复；上传任务继承 `ExportConfigTask` 以复用同一序列化口径 |
 | `dialog_task.py` | MCP 连接测试与对话框任务薄壳 |
@@ -306,9 +307,12 @@ tests/               空目录
 | 可写数据根目录 | `platform_env.app_root()` | 影响配置、日志、模型缓存、输出、工作区 |
 | 配置字段与密钥清单 | `config_manager` + `secrets_store` | 改字段名要同时改密钥键清单；新增密钥型配置必须同时在 `_EMPTY_BUNDLE` 加分区 |
 | 配置束的构成与序列化 | `config_bundle.build_bundle` | 本地导出与 WebDAV 上传共用；新增可迁移配置只能加在这里 |
-| 上下文窗口与参数支持 | `model_capabilities` | 业务侧一律只查，不自行推断 |
+| 上下文窗口与参数支持 | `model_capabilities` | 业务侧一律只查，不自行推断。设置页 Detect 的取值优先级为 `probe_provider_limits`（provider 元数据）> LiteLLM 表 > 留空，两项（context / max output）各自独立判定，任一来源命中即可回填 |
 | 扩展名分类 | `file_types.py` | 引用路由、附件校验、查看器三方共用 |
-| 提示词规则块 | `prompt_rules.py` | 其他提示词只能拼装常量 |
+| 提示词规则块 | `prompt_rules.py` | 其他提示词只能拼装常量；模型可见的系统提示词一律纯文本，不用 `#`、`**` 等 Markdown 标记 |
+| 模型每步可见的工具描述 | `skill_manager.core_tools`、`agent/runtime._ALWAYS_TOOLS` | 只写调用契约（用途、参数、枚举、必填）。绘图样式与可选值在系统提示词的 DATA VISUALIZATION 段，引用协议在 `CITATION_TOKEN_RULE`，不要在工具描述里复述 |
+| 工具是否进入模型工具池 | `agent/tool_pool.build_tool_pool`（组装与闸门）、`feature_flags.MCP_SERVER_TOOLS_ENABLED`（外部 MCP）、`use_external_tools`（本地 Skill） | 组装只在 `tool_pool` 一处做；MCP 硬闸关闭时，组装与分派两侧都要拦住，不能只靠界面隐藏。改动后跑开发者页 `Tool Pool` 自检 |
+| 系统提示词默认值与解析 | `prompt_rules.DEFAULT_SYSTEM_PROMPT` / `resolve_system_prompt` | `settings["system_prompt"]` 空串即跟随默认；主对话与深度模式合成两处注入都必须走 `resolve_system_prompt`，不得各自写兜底文本 |
 | 证据门禁规则 | `evidence_gate.unsupported_targets` | 补来源与未核实标记必须同一份 |
 | 引用编号与 token | `references.py` | 渲染、悬停卡、导出共用 |
 | 卡片标记协议 | `ui/components/card_registry.py` | 建卡逻辑在 `chat_bubble`，协议只在这里 |
@@ -332,7 +336,7 @@ tests/               空目录
 
 新增 UI 面板：继承 `BaseTool` 实现 `get_ui_widget()`，在 `main_window.tool_classes` 与 `icon_map` 登记。
 
-新增配置项：在 `config_manager` 加字段，若属密钥同步 `secrets_store`，界面入口加到 `settings_sections` 的对应 mixin。
+新增配置项：在 `config_manager` 的默认 settings 加字段（不追加默认值会让旧配置缺键），若属密钥同步 `secrets_store`，界面入口加到 `settings_sections` 的对应 mixin，并在 `_load_current_settings` 回填、`save_flow` 收集两侧同时接线；最后到开发者页点一次 `Config Round-Trip` 确认导出导入无损。settings 是整份导出的，新增字段无需改 `config_bundle`，真正会漏的是界面回填与保存。
 
 ---
 
@@ -341,12 +345,17 @@ tests/               空目录
 1. `security_analyzer.py` 无任何 import 引用，实际生效的是 UI 侧同名类，改动前先确认是否死代码。
 2. `common_task.py` 名不副实，不含基类；`s2_task.py` 不含任务类。都只是放在该目录下。
 3. `file_service.py` 与 `chat_tasks.py` 的附件解析重复，修改解析逻辑时要两处一起看，或先合并。
-4. `token_estimator` 与 `model_capabilities` 存在方向性依赖约束，不要反向 import。
-5. `dialogs/__init__.py` 与 `dialog.py` 是惰性再导出，静态分析找不到依赖，打包时必须显式收集子模块。
-6. `tests/` 为空，`docs/` 只有图片。不要为了找测试或文档去扫描这两个目录。
-7. 主界面已下线 `ImportTool`，但代码保留；多处硬编码侧边栏索引，0 是聊天、2 是设置。
-8. 侧边栏面板是懒加载的，`main_window` 不会 import 任务层，从窗口往下找任务链路会断在 `ChatTool`。
-9. 会话库升级是自动的：`create_database` 检测到旧版本会先把文件备份为 `<库>.bak_v<版本>` 再补列。回滚即用该备份覆盖回原文件；不要让迁移脚本绕过 `_MIGRATIONS`。
-10. 日志写盘是异步的（`QueueHandler` + 后台线程），崩溃路径或优雅退出前必须调用 `logger.flush_logs()`，否则最后一段日志会丢。
-11. 工具结果进入上下文有两道闸：单条按 `tool_result_chars` 截断，同轮多条按剩余 `tool_token_budget` 二次分配并降级为占位。新增工具时不要假设"返回多少就进多少"，把结果压到模型真正需要的字段。
-12. 附件正文注入量用 `attachment_parser.MAX_TOTAL_CHARS` 固定上限；解析阶段的上限（40 万字符）只服务检索，不等于注入量。
+4. `token_estimator` 与 `model_capabilities` 存在方向性依赖约束，不要反向 import；模型表刷新后由 `clear_static_vision_cache()` 显式清视觉缓存，不要依赖进程重启。
+5. LiteLLM 模型表只采信"完整表"：条目数低于本地表 60% 视为 CDN 截断并丢弃；合并必须逐键进行，`dict.update` 整条替换会抹掉上游缺失而本地已有的 `supports_vision` / `max_input_tokens`。缓存名为 `litellm_model_cost_v2.json`，版本信息在同目录 `litellm_model_cost_v2.meta.json`，改结构时要同步 `build_app.py` 的种子路径。配置束里的模型表只接受更新版本（`apply_model_map_snapshot`），不要改成无条件覆盖。
+6. `dialogs/__init__.py` 与 `dialog.py` 是惰性再导出，静态分析找不到依赖，打包时必须显式收集子模块。
+7. `tests/` 为空，`docs/` 只有图片。不要为了找测试或文档去扫描这两个目录。
+8. 主界面已下线 `ImportTool`，但代码保留；多处硬编码侧边栏索引，0 是聊天、2 是设置。
+9. 侧边栏面板是懒加载的，`main_window` 不会 import 任务层，从窗口往下找任务链路会断在 `ChatTool`。
+10. 会话库升级是自动的：`create_database` 检测到旧版本会先把文件备份为 `<库>.bak_v<版本>` 再补列。回滚即用该备份覆盖回原文件；不要让迁移脚本绕过 `_MIGRATIONS`。
+11. 日志写盘是异步的（`QueueHandler` + 后台线程），崩溃路径或优雅退出前必须调用 `logger.flush_logs()`，否则最后一段日志会丢。
+12. 工具结果进入上下文有两道闸：单条按 `tool_result_chars` 截断，同轮多条按剩余 `tool_token_budget` 二次分配并降级为占位。新增工具时不要假设"返回多少就进多少"，把结果压到模型真正需要的字段。
+13. 附件正文注入量用 `attachment_parser.MAX_TOTAL_CHARS` 固定上限；解析阶段的上限（40 万字符）只服务检索，不等于注入量。
+14. 开发者页的 `Config Round-Trip` 只验证"落盘 → 导出 → 导入 → 读回"的值无损，验证不了界面是否回填/保存。新增配置项后仍要手动确认设置页能显示与写回，否则检查全绿但界面丢值。
+15. 系统提示词里的 `### CONTEXT:` 不是排版，而是 `llm_impl` 裁剪上下文段的解析锚点（`marker = "### CONTEXT:"`）。其余段标题已改成纯文本，唯独这个不能动，改了就裁不掉旧上下文。
+16. 工具描述在 Agent 的每一步都会被重新发送，不是每轮一次。把长说明写进 `core_tools` 的代价要乘以步数；样式、引用协议这类跨工具共用的文本应放在系统提示词或 `prompt_rules`。
+17. 输入类控件的配色由 `ThemeManager.get_custom_qss()` 统一给出（`QLineEdit` / `QPlainTextEdit` / `QComboBox` 同一条规则）。控件自己 `setStyleSheet()` 会盖住全局规则，切主题时停旧配色（浅色界面里留个深色编辑框）；要单独配色就写进全局 QSS，或像 `BaseComboBox` 那样在 `theme_changed` 里重算。

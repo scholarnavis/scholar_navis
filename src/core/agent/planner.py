@@ -200,7 +200,7 @@ class IntentPlanner:
             return ""
         names = ", ".join(plan.focus_hint)
         return (
-            "### TOOL GUIDANCE (suggestion, not a restriction):\n"
+            "TOOL GUIDANCE (suggestion, not a restriction)\n"
             f"Based on the query intent ('{plan.intent}'), these tools are likely most relevant "
             f"and SHOULD be strongly considered: {names}.\n"
             "You still have access to ALL other enabled tools if they are genuinely needed. "

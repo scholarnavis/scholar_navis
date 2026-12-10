@@ -655,6 +655,8 @@ class ChatResponseFlowMixin:
                         "details": str(parsed.get("details", "") or
                                        f"{parsed.get('title', '')}\n{parsed.get('body', '')}"),
                     }
+                    if isinstance(parsed.get("i18n"), dict):
+                        data["i18n"] = parsed["i18n"]
             except ValueError:
                 data = None
         if data is None:

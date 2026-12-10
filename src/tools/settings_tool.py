@@ -29,7 +29,8 @@ from src.tools.base_tool import BaseTool
 from src.tools.settings_sections import (BackupSectionMixin, ConfigTransferMixin,
                                          EnvSectionMixin, FulltextSectionMixin,
                                          LlmModelOpsMixin, LlmSectionMixin,
-                                         McpSectionMixin, SaveFlowMixin)
+                                         McpSectionMixin, PromptSectionMixin,
+                                         SaveFlowMixin)
 from src.ui.components.toast import ToastManager
 
 logger = logging.getLogger(__name__)
@@ -70,8 +71,8 @@ class FloatingOverlayFilter(QObject):
 
 
 class SettingsTool(EnvSectionMixin, McpSectionMixin, LlmSectionMixin,
-                   LlmModelOpsMixin, ConfigTransferMixin, BackupSectionMixin,
-                   FulltextSectionMixin, SaveFlowMixin, BaseTool):
+                   LlmModelOpsMixin, PromptSectionMixin, ConfigTransferMixin,
+                   BackupSectionMixin, FulltextSectionMixin, SaveFlowMixin, BaseTool):
     # 由 UI 构建与硬件探测流程创建，仅作静态检查声明
     layout: QVBoxLayout
     btn_undo: QPushButton
@@ -172,6 +173,7 @@ class SettingsTool(EnvSectionMixin, McpSectionMixin, LlmSectionMixin,
             self.init_fulltext_section()
             self.init_system_section()
             self.init_network_section()
+            self.init_prompt_section()
             self.init_llm_section()
             self.init_api_keys_section()
             self.init_agent_tool_section()
@@ -214,6 +216,7 @@ class SettingsTool(EnvSectionMixin, McpSectionMixin, LlmSectionMixin,
         self.combo_theme.currentIndexChanged.connect(self._mark_unsaved)
         self.combo_log.currentIndexChanged.connect(self._mark_unsaved)
         self.combo_language.currentIndexChanged.connect(self._mark_unsaved)
+        self.input_system_prompt.textChanged.connect(self._mark_unsaved)
 
         # API Server listeners
 
@@ -223,10 +226,6 @@ class SettingsTool(EnvSectionMixin, McpSectionMixin, LlmSectionMixin,
         self.input_llm_key.textChanged.connect(self._mark_unsaved)
         self.combo_llm_preset.currentIndexChanged.connect(self._mark_unsaved)
         self.combo_llm_model.currentIndexChanged.connect(self._mark_unsaved)
-
-    def _get_input_style(self):
-        tm = ThemeManager()
-        return f"background: {tm.color('bg_input')}; color: {tm.color('text_main')}; border: 1px solid {tm.color('border')}; padding: 5px; border-radius: 4px;"
 
     def _update_all_styles(self):
         tm = ThemeManager()
@@ -251,13 +250,17 @@ class SettingsTool(EnvSectionMixin, McpSectionMixin, LlmSectionMixin,
             self._get_btn_style(btn_type="primary"))
         if hasattr(self, 'btn_test_api'): self.btn_test_api.setStyleSheet(self._get_btn_style(btn_type="primary"))
 
+        if hasattr(self, 'lbl_model_meta'):
+            self.lbl_model_meta.setStyleSheet(
+                f"color: {tm.color('text_muted')}; font-size: 11px;")
+
         if hasattr(self, 'btn_add_provider_param'): self.btn_add_provider_param.setStyleSheet(
             self._get_btn_style(btn_type="success"))
         if hasattr(self, 'btn_add_model_param'): self.btn_add_model_param.setStyleSheet(
             self._get_btn_style(btn_type="success"))
 
         # Default styling for the rest
-        for btn_name in ['btn_copy_params', 'btn_chat_typography']:
+        for btn_name in ['btn_copy_params', 'btn_chat_typography', 'btn_reset_system_prompt']:
             if hasattr(self, btn_name):
                 getattr(self, btn_name).setStyleSheet(self._get_btn_style())
 
@@ -403,6 +406,9 @@ class SettingsTool(EnvSectionMixin, McpSectionMixin, LlmSectionMixin,
         idx_lang = self.combo_language.findData(self.config.user_settings.get("language", AUTO))
         if idx_lang >= 0:
             self.combo_language.setCurrentIndex(idx_lang)
+
+        if hasattr(self, '_load_system_prompt_to_ui'):
+            self._load_system_prompt_to_ui()
 
         if hasattr(self, '_load_mcp_servers_to_ui'):
             self._load_mcp_servers_to_ui()

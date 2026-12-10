@@ -3,10 +3,60 @@ import logging
 from PySide6.QtWidgets import QWidget, QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout
 from PySide6.QtCore import Signal, Qt
 from src.core.config_manager import ConfigManager
-from src.core.token_estimator import litellm_context_window
+from src.core.i18n import tr
+from src.core.token_estimator import litellm_context_window, media_capabilities
 from src.ui.components.combo import BaseComboBox
 
 logger = logging.getLogger(__name__)
+
+#: 能力行的展示顺序与文案（与 LiteLLM 窗口、设置页共用同一套口径）。
+CAPABILITY_LABELS = (
+    ("image_input", "Image input"),
+    ("image_output", "Image output"),
+    ("video_input", "Video input"),
+    ("video_output", "Video output"),
+    ("audio_input", "Audio input"),
+    ("audio_output", "Audio output"),
+)
+
+
+def capability_summary_html(model_name: str, fallback_label: str = "") -> str:
+    """把模型的媒体能力渲染成两行：输入一行、输出一行。
+
+    ``fallback_label`` 非空时，不支持的能力后面追加"由 X 负责"——对话界面用它
+    说明媒体请求实际会落到哪个多模态模型；设置页留空，只陈述能力本身。
+
+    LiteLLM 表里查不到该模型时返回"未知"，不写成"不支持"：切换到一个新模型时
+    用户必须能看出"这是没数据"而不是"这模型什么都不能做"。
+    """
+    caps = media_capabilities(model_name)
+    if caps is None:
+        return tr("Unknown (LiteLLM has no entry for this model)")
+
+    muted = "#8a8a8a"
+    try:
+        from src.core.theme_manager import ThemeManager
+        muted = ThemeManager().color("text_muted")
+    except Exception:      # noqa: BLE001 - 主题不可用不影响文案
+        pass
+
+    def render(suffix: str) -> str:
+        cells = []
+        for key, label in CAPABILITY_LABELS:
+            if not key.endswith(suffix):
+                continue
+            name = tr(label)
+            if caps.get(key):
+                cells.append(f"{name} {tr('Supported')}")
+                continue
+            text = f"{name} {tr('Not supported')}"
+            if fallback_label:
+                text += tr(" (handled by {model})").format(model=fallback_label)
+            cells.append(f"<span style='color:{muted}'>{text}</span>")
+        title = tr("Input:") if suffix == "_input" else tr("Output:")
+        return f"{title} " + " · ".join(cells)
+
+    return render("_input") + "<br>" + render("_output")
 
 
 def format_context_size(tokens: int) -> str:
@@ -31,13 +81,10 @@ def format_context_size(tokens: int) -> str:
 class ModelSelectorWidget(QWidget):
     sig_model_changed = Signal()
 
-    def __init__(self, parent=None, label_text="Main Model:", config_key="active_llm_id", model_key="model_name",
-                 vision_key="vision_model_name", enable_vision=True):
+    def __init__(self, parent=None, label_text="Main Model:", config_key="active_llm_id", model_key="model_name"):
         super().__init__(parent)
         self.config_key = config_key
         self.model_key = model_key
-        self.vision_key = vision_key
-        self.enable_vision = enable_vision
         self.config_manager = ConfigManager()
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
 
@@ -54,32 +101,21 @@ class ModelSelectorWidget(QWidget):
         row1.addWidget(lbl_main)
 
         self.combo_provider = BaseComboBox(min_width=120, max_width=300)
-        # 模型动辄上百个：弹层限高 + 可输入过滤，避免下拉占满整屏。
+        # 模型动辄上百个：弹层限高 + 弹层内搜索。控件本身不可编辑，避免选中
+        # 文本、闪烁光标这类与"选一个模型"无关的交互。
         self.combo_model = BaseComboBox(min_width=180, max_width=2000,
-                                        searchable=True, max_popup_height=340)
+                                        popup_search=True, max_popup_height=340)
         row1.addWidget(self.combo_provider, 1)
         row1.addWidget(self.combo_model, 3)
         main_layout.addLayout(row1)
 
-        self.combo_vision = None
-        if self.enable_vision:
-            row2 = QHBoxLayout()
-            row2.setContentsMargins(0, 0, 0, 0)
-            row2.setSpacing(8)
-
-            lbl_vision = QLabel("Vision:")
-            lbl_vision.setFixedWidth(85)
-            lbl_vision.setToolTip("Select a vision model for image parsing (Optional. Useful if main model is text-only)")
-            row2.addWidget(lbl_vision)
-
-            self.combo_vision = BaseComboBox(min_width=180, max_width=2000,
-                                             searchable=True, max_popup_height=320)
-            row2.addWidget(self.combo_vision, 4)
-            main_layout.addLayout(row2)
-
-            self.combo_vision.currentIndexChanged.connect(self._on_vision_changed)
-            self.combo_vision.currentIndexChanged.connect(
-                lambda _: self._sync_combo_tooltip(self.combo_vision))
+        # 能力行：主模型对各媒体能力的支持情况；不支持时写明由哪个多模态模型接手，
+        # 让用户知道"发图/生视频"实际会走哪条路，而不是只看到一个灰色按钮。
+        self.lbl_capabilities = QLabel("")
+        self.lbl_capabilities.setTextFormat(Qt.RichText)
+        self.lbl_capabilities.setWordWrap(True)
+        self.lbl_capabilities.setStyleSheet("font-size: 11px;")
+        main_layout.addWidget(self.lbl_capabilities)
 
         self.combo_provider.currentIndexChanged.connect(self._on_provider_changed)
         self.combo_model.currentIndexChanged.connect(self._on_model_changed)
@@ -106,6 +142,39 @@ class ModelSelectorWidget(QWidget):
             self.load_llm_configs()
         except Exception as e:
             logger.debug("Reload model selector after metadata refresh failed: %s", e)
+
+    def _fallback_model_label(self) -> str:
+        """设置页指定的多模态模型名；跟随主模型 / 未配置时返回空串。"""
+        try:
+            pid = str(self.config_manager.user_settings.get("vision_llm_id") or "").strip()
+            if not pid:
+                return ""
+            conf = next((c for c in self.config_manager.load_llm_configs()
+                         if str(c.get("id") or "") == pid), None)
+            if not conf:
+                return ""
+            return str(self.config_manager.user_settings.get(f"vision_model_name_{pid}")
+                       or conf.get("model_name") or "").strip()
+        except Exception as e:      # noqa: BLE001 - 读配置失败只影响提示文案
+            logger.debug("Fallback model lookup failed: %s", e)
+            return ""
+
+    def _refresh_capabilities(self):
+        """按当前模型刷新能力行，并标出不支持项的接手模型。"""
+        if not hasattr(self, "lbl_capabilities"):
+            return
+        model = str(self.combo_model.currentData() or "").strip()
+        if not model:
+            self.lbl_capabilities.setText("")
+            return
+        fallback = self._fallback_model_label()
+        html = capability_summary_html(model, fallback)
+        caps = media_capabilities(model)
+        missing = caps is not None and any(
+            not caps.get(key) for key, _ in CAPABILITY_LABELS)
+        if missing and not fallback:
+            html += " · " + tr("No multimodal fallback configured.")
+        self.lbl_capabilities.setText(html)
 
     def load_llm_configs(self):
         self.combo_provider.blockSignals(True)
@@ -137,14 +206,8 @@ class ModelSelectorWidget(QWidget):
     def _on_provider_changed(self):
         cfg = self.combo_provider.currentData()
         self.combo_model.blockSignals(True)
-        has_vision = getattr(self, 'combo_vision', None) is not None
-        if has_vision:
-            self.combo_vision.blockSignals(True)
 
         self.combo_model.clear()
-        if has_vision:
-            self.combo_vision.clear()
-            self.combo_vision.addItem("Auto (Use Main Model)", "auto")
 
         if cfg:
             provider_id = cfg.get("id")
@@ -213,41 +276,16 @@ class ModelSelectorWidget(QWidget):
             if self.combo_model.count() > 0:
                 self.combo_model.setCurrentIndex(idx_to_select)
 
-            # 视觉模型也同样采用清洗后的列表
-            if has_vision:
-                memorized_vision = str(
-                    self.config_manager.user_settings.get(f"{self.vision_key}_{provider_id}", "auto")).strip()
-                for i, m_name in enumerate(models):
-                    ctx = litellm_context_window(m_name)
-                    ctx_label = format_context_size(ctx)
-                    label = f"{m_name} · {ctx_label or '?'}"
-                    self.combo_vision.addItem(label, m_name)
-                    self.combo_vision.setItemData(
-                        i + 1,
-                        (f"{label}\nContext window: {ctx:,} tokens (LiteLLM)"
-                         if ctx > 0 else
-                         f"{label}\nContext window: unknown (LiteLLM has no entry)"),
-                        Qt.ToolTipRole)
-                idx = self.combo_vision.findData(memorized_vision)
-                if idx >= 0:
-                    self.combo_vision.setCurrentIndex(idx)
-                else:
-                    self.combo_vision.setCurrentIndex(0)
-
             self.combo_model.setEnabled(True)
-            if has_vision: self.combo_vision.setEnabled(True)
         else:
             self.config_manager.user_settings[self.config_key] = ""
             self.combo_model.addItem("Disabled", "")
             self.combo_model.setEnabled(False)
-            if has_vision: self.combo_vision.setEnabled(False)
 
         self.config_manager.save_settings()
         self.combo_model.blockSignals(False)
-        if has_vision: self.combo_vision.blockSignals(False)
         self._sync_combo_tooltip(self.combo_model)
-        if has_vision:
-            self._sync_combo_tooltip(self.combo_vision)
+        self._refresh_capabilities()
         self.sig_model_changed.emit()
 
     def _on_model_changed(self):
@@ -276,30 +314,8 @@ class ModelSelectorWidget(QWidget):
             self.config_manager.user_settings[f"{self.model_key}_{provider_id}"] = clean_model
             self.config_manager.user_settings[self.model_key] = display_name
             self.config_manager.save_settings()
+        self._refresh_capabilities()
         self.sig_model_changed.emit()
-
-    def _on_vision_changed(self):
-        cfg = self.combo_provider.currentData()
-        if not cfg: return
-
-        provider_id = cfg.get("id")
-        vision_name = str(self.combo_vision.currentData() or "").strip()
-        if not vision_name:
-            matched = self.combo_vision.findText(
-                self.combo_vision.currentText(), Qt.MatchContains | Qt.MatchFixedString)
-            if matched < 0:
-                return
-            vision_name = str(self.combo_vision.itemData(matched) or "").strip()
-            if not vision_name:
-                return
-            self.combo_vision.setCurrentIndex(matched)
-            return
-
-        if provider_id:
-            self.config_manager.user_settings[f"{self.vision_key}_{provider_id}"] = vision_name
-            self.config_manager.user_settings[self.vision_key] = vision_name
-            self.config_manager.save_settings()
-
 
     def _save_to_file(self, current_cfg, key, value):
         file_configs = self.config_manager.load_llm_configs()
@@ -321,11 +337,5 @@ class ModelSelectorWidget(QWidget):
                 # 最终兜底防线
                 cfg_copy["model_name"] = str(clean_model).strip()
 
-            if getattr(self, 'combo_vision', None) is not None and self.enable_vision:
-                vision_val = self.combo_vision.currentData()
-                if vision_val and vision_val != "auto":
-                    cfg_copy["vision_model_name"] = str(vision_val).strip()
-                else:
-                    cfg_copy["vision_model_name"] = ""
             return cfg_copy
         return None

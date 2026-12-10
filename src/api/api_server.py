@@ -252,7 +252,8 @@ class SemanticFilterRequest(BaseModel):
     top_k: Optional[int] = Field(8, description="Maximum number of tools to return after ranking.")
     use_academic_agent: Optional[bool] = Field(True, description="Include internal academic agent tools.")
     academic_tags: Optional[List[str]] = Field(None, description="Pre-filter academic tools by tags.")
-    use_external_tools: Optional[bool] = Field(False, description="Include external MCPs and Skills.")
+    use_external_tools: Optional[bool] = Field(
+        False, description="Include user-imported local Skills. Remote MCP servers are disabled.")
     external_tool_names: Optional[List[str]] = Field(None, description="Pre-filter external tools by identifiers.")
 
 class SemanticFilterResponse(BaseModel):
@@ -817,7 +818,7 @@ def save_agent_filter(payload: AgentFilterPayload):
     response_model=SemanticFilterResponse,
     tags=["Agent & Tools"],
     summary="Semantic Agent tool filter",
-    description="Aggregates internal SKILL and external MCP/SKILL schemas based on dual-track toggles, and ranks them against user intent."
+    description="Aggregates internal SKILL and user-imported local Skill schemas based on dual-track toggles, and ranks them against user intent. Remote MCP servers are disabled."
 )
 def semantic_filter_agent_tools(payload: SemanticFilterRequest):
     from src.core.skill_manager import SkillManager
@@ -861,14 +862,20 @@ def semantic_filter_agent_tools(payload: SemanticFilterRequest):
             raw_tools.extend(ext_skills)
             logger.warning(f"-> Pulled {len(ext_skills)} External Skills.")
 
-        mcp_tools = mcp_mgr.get_all_tools_schema() or []
-        mcp_added_count = 0
-        for schema in mcp_tools:
-            server_name = schema.get("server", "Unknown Server")
-            if not ext_names or any(server_name in str(name) for name in ext_names):
-                raw_tools.append(schema)
-                mcp_added_count += 1
-        logger.warning(f"-> Pulled {mcp_added_count} MCP Tools based on names.")
+        # 远端 MCP 工具由 feature_flags.MCP_SERVER_TOOLS_ENABLED 硬闸控制，
+        # 与聊天管线保持同一口径：关闭时这里也不再返回它们的 schema。
+        from src.core.feature_flags import MCP_SERVER_TOOLS_ENABLED
+        if MCP_SERVER_TOOLS_ENABLED:
+            mcp_tools = mcp_mgr.get_all_tools_schema() or []
+            mcp_added_count = 0
+            for schema in mcp_tools:
+                server_name = schema.get("server", "Unknown Server")
+                if not ext_names or any(server_name in str(name) for name in ext_names):
+                    raw_tools.append(schema)
+                    mcp_added_count += 1
+            logger.warning(f"-> Pulled {mcp_added_count} MCP Tools based on names.")
+        else:
+            logger.warning("-> Remote MCP tools are disabled by feature flag; skipped.")
 
     # R 可视化是默认内置能力（非可勾选技能）：不受 use_acad / tag 门控，始终暴露
     plot_schema = skill_mgr.academic_schemas.get("plot_chart")

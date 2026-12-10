@@ -191,10 +191,10 @@ class ChatConversation(ChatSearchMixin, ChatSendFlowMixin, ChatResponseFlowMixin
         row1_layout = QHBoxLayout(self.ribbon_row)
         row1_layout.setContentsMargins(0, 0, 0, 0)
         row1_layout.setSpacing(8)
-        # enable_vision=True：允许为聊天单独配置 Vision 模型，当主模型不支持
-        # 图片时，可由该模型把附件图片转成文字描述（Auto 表示跟随主模型）。
+        # 图片一律原生挂载给主模型，不做本地能力预判：主模型不支持时由
+        # provider 返回错误，走统一错误面板。
         self.model_selector = ModelSelectorWidget(label_text=tr(" Main Model:"), config_key="chat_llm_id",
-                                                  model_key="chat_model_name", enable_vision=True)
+                                                  model_key="chat_model_name")
 
         self.collapsed_placeholder = QLabel(" ")
         self.collapsed_placeholder.setVisible(False)

@@ -7,11 +7,11 @@ import time
 import uuid
 from typing import List, Tuple
 
-from src.core import attachment_parser, safe_io
+from src.core import attachment_parser
 from src.core.config_manager import ConfigManager
 from src.core.core_task import BackgroundTask, TaskState
 from src.core.image_utils import IMAGE_EXTENSIONS, encode_data_url
-from src.core.llm_errors import friendly_payload, has_error_panel, strip_markers
+from src.core.llm_errors import STREAM_ERROR_PREFIXES, friendly_payload, has_error_panel, strip_markers
 from src.core.mcp_manager import MCPManager
 from src.core.references import (CITE_LINK_RE, FOOTER_RULE_HTML,
                                  PROVENANCE_HEADER_HTML, ReferenceItem,
@@ -20,7 +20,8 @@ from src.core.evidence import EvidenceStore, is_usable_source_text
 from src.core.evidence_gate import apply_evidence_gate, gate_finder
 from src.core.prompt_rules import (CITATION_TOKEN_RULE,
                                    LANGUAGE_AND_PUNCTUATION_RULE,
-                                   TOOL_EXECUTION_FAILURE_RULE)
+                                   TOOL_EXECUTION_FAILURE_RULE,
+                                   resolve_system_prompt)
 from src.core import plot_styles
 from src.core.think_tags import strip as strip_think_blocks
 from src.core.token_estimator import (estimate_message_tokens, estimate_tokens,
@@ -347,7 +348,7 @@ class ChatGenerationTask(BackgroundTask):
             return ""
         if getattr(self, "_skip_translation_roundtrip", True):
             return (
-                f"### OUTPUT LANGUAGE & TOOL QUERY LANGUAGE (MANDATORY):\n"
+                f"OUTPUT LANGUAGE AND TOOL QUERY LANGUAGE (MANDATORY)\n"
                 f"The user's question was written in {reply_lang} (it was NOT pre-translated). "
                 f"(1) You MUST compose your final answer in {reply_lang} (do NOT reply in English), "
                 f"using that language's native punctuation. (2) When you call tools/retrieval that "
@@ -358,7 +359,7 @@ class ChatGenerationTask(BackgroundTask):
                 f"unchanged.\n"
             )
         return (
-            f"### OUTPUT LANGUAGE (MANDATORY):\n"
+            f"OUTPUT LANGUAGE (MANDATORY)\n"
             f"The user's query was automatically translated to English for tool "
             f"retrieval, but the user originally wrote in {reply_lang}. You MUST compose "
             f"your final answer in {reply_lang} (do NOT reply in English), and use that "
@@ -370,7 +371,6 @@ class ChatGenerationTask(BackgroundTask):
         super().cancel()
         if hasattr(self, 'main_llm') and self.main_llm: self.main_llm.cancel()
         if hasattr(self, 'trans_llm') and self.trans_llm: self.trans_llm.cancel()
-        if hasattr(self, 'vision_llm') and self.vision_llm: self.vision_llm.cancel()
 
     def _main_model_facts(self):
         """主模型能力事实：``(模型名, base_url, 用户声明的窗口)``，预算推导的唯一入口。
@@ -389,6 +389,160 @@ class ChatGenerationTask(BackgroundTask):
         else:
             name = str(cfg.get("model_name") or "").strip()
         return name, str(cfg.get("base_url") or ""), cfg.get("context_window")
+
+    #: 图片转述用的提示词。要求"抄录而不是概括"：坐标轴标签、数值、公式一旦被
+    #: 概括就无法从文本恢复，而主模型后续要据此回答并调用工具。
+    _VISION_TRANSCRIBE_PROMPT = (
+        "Describe this image for a text-only model that cannot see it. "
+        "Be literal and complete: transcribe all visible text, axis labels, legends, "
+        "numbers, table cells and formulas exactly; describe the chart type, series "
+        "and notable trends. Do not summarise away details and do not speculate. "
+        "Answer in the user's language."
+    )
+
+    def _vision_provider(self):
+        """用户在设置里选择的多模态 provider 配置；未选择返回 None。"""
+        config = getattr(self, "config", None)
+        if config is None:
+            return None
+        pid = str(config.user_settings.get("vision_llm_id") or "").strip()
+        if not pid:
+            return None
+        for conf in config.load_llm_configs():
+            if str(conf.get("id") or "") == pid:
+                return conf
+        return None
+
+    @staticmethod
+    def _vision_model_name(config, conf) -> str:
+        pid = str(conf.get("id") or "")
+        chosen = config.user_settings.get(f"vision_model_name_{pid}") if config else ""
+        return str(chosen or conf.get("model_name") or "").strip()
+
+    @staticmethod
+    def _image_data_url(img) -> str:
+        """附件图片统一成 data URL；与原生挂载共用同一套规整逻辑。"""
+        data = img.get("base64_url") or img.get("content")
+        if not data:
+            return ""
+        text = str(data)
+        if text.startswith("data:image"):
+            return text
+        ext = str(img.get("path", ".jpeg")).split(".")[-1]
+        return f"data:image/{ext};base64,{text}"
+
+    def _transcribe_images(self, vision_conf, vision_model, images) -> str:
+        """用多模态模型把图片转成文字；主模型只看转述结果。"""
+        from src.core.llm_impl import OpenAICompatibleLLM
+
+        cfg = dict(vision_conf)
+        cfg["model_name"] = vision_model
+        cfg["tools"] = []
+        llm = OpenAICompatibleLLM(cfg)
+        content = [{"type": "text", "text": self._VISION_TRANSCRIBE_PROMPT}]
+        for img in images:
+            data_url = self._image_data_url(img)
+            if data_url:
+                content.append({"type": "image_url", "image_url": {"url": data_url}})
+        result = llm.chat([{"role": "user", "content": content}])
+        return str((result or {}).get("content") or "").strip()
+
+    def _mount_images(self, llm_content, images) -> bool:
+        """把附件图片挂到本轮 user 消息上；主模型读不了图时改由多模态模型转述。
+
+        判定走 :mod:`src.core.model_capabilities` 的统一口径（用户声明 > 实测 >
+        litellm 只采信 True > 未知放行）。三种结果三种处理：
+
+        * 支持 / 未知：原生挂载交给 provider 裁决，400 会被回写成"不支持"；
+        * 明确不支持且已选多模态模型：先转文字描述，主模型只看描述；
+        * 明确不支持且未选多模态模型：显式失败并指路设置页。静默丢掉图片会让
+          模型对着空气回答，比报错更糟。
+
+        返回 False 表示本轮应中止。
+        """
+        from src.core import model_capabilities as caps
+
+        name, base_url, _ = self._main_model_facts()
+        declared = (self.main_config or {}).get("vision_mode")
+        supported, source = caps.resolve_vision_support(name, base_url, explicit=declared)
+
+        vision_conf = self._vision_provider()
+        vision_model = (self._vision_model_name(self.config, vision_conf)
+                        if vision_conf else "")
+
+        # 选了独立 provider 才叫"可用"：若多模态选择指回主模型的同一个 provider
+        # 与同一个模型，转述等于把图片再发给一个已记录为读不了图的模型，必然失败。
+        usable_vision = bool(vision_conf and vision_model) and not (
+            str(vision_conf.get("id") or "") == str((self.main_config or {}).get("id") or "")
+            and vision_model == name)
+
+        if supported is False:
+            if not usable_vision:
+                _body_481 = (
+                    "The current model cannot accept image input, and no multimodal "
+                    "model is selected.\n\nHow to fix:\n"
+                    "1. Open Global Settings > LLM;\n"
+                    "2. Pick a provider under 'Multimodal Model' (or set 'Image Input' "
+                    "to 'Supports images' if this model can read images);\n"
+                    "3. Save, then send the question again."
+                )
+                self._emit_error(json.dumps(friendly_payload(
+                    "Model Cannot Read Images",
+                    _body_481,
+                    details=f"model={name or 'unknown'} vision_support={source}",
+                    title_key="Model Cannot Read Images",
+                    body_key=_body_481,
+                ), ensure_ascii=False))
+                self.send_log(
+                    "WARNING",
+                    f"Images dropped: {name or 'main model'} is recorded as not supporting "
+                    "image input and no multimodal model is configured.")
+                return False
+
+            self.send_log(
+                "INFO",
+                f"Main model [{name}] is recorded as text-only; transcribing "
+                f"{len(images)} image(s) with [{vision_model}].")
+            try:
+                transcript = self._transcribe_images(vision_conf, vision_model, images)
+            except Exception as e:      # noqa: BLE001 - 转述失败要给出可执行的下一步
+                self.logger.error("Image transcription failed: %s", e, exc_info=True)
+                _tpl_505 = (
+                    "The multimodal model {model} could not read the attached "
+                    "image(s).\n\nHow to fix:\n"
+                    "1. Check that its provider has a valid API key and a vision-capable "
+                    "model;\n2. Pick a different model under 'Multimodal Model';\n"
+                    "3. Send the question again."
+                )
+                self._emit_error(json.dumps(friendly_payload(
+                    "Image Reading Failed",
+                    _tpl_505.format(model=vision_model),
+                    details=f"model={vision_model}: {type(e).__name__}: {e}",
+                    title_key="Image Reading Failed",
+                    body_key=_tpl_505,
+                    body_args={"model": vision_model},
+                ), ensure_ascii=False))
+                return False
+
+            if transcript:
+                llm_content.append({
+                    "type": "text",
+                    "text": ("[Image transcript produced by the selected multimodal "
+                             f"model {vision_model}]\n{transcript}"),
+                })
+                caps.record_vision_support(
+                    str(vision_conf.get("base_url") or ""), vision_model, True)
+            return True
+
+        self.logger.info(
+            f"Mounting {len(images)} image(s) natively for model [{name}] "
+            f"(vision_support={source}); provider decides.")
+        for img in images:
+            data_url = self._image_data_url(img)
+            if data_url:
+                llm_content.append({"type": "image_url",
+                                    "image_url": {"url": data_url}})
+        return True
 
     def _init_llms(self):
         from src.core.llm_impl import OpenAICompatibleLLM
@@ -592,7 +746,6 @@ class ChatGenerationTask(BackgroundTask):
 
         self.main_llm = None
         self.trans_llm = None
-        self.vision_llm = None
 
         self._init_llms()
         # 没有主模型就没有任何东西会产出正文：这条必须**显式失败**。
@@ -602,20 +755,25 @@ class ChatGenerationTask(BackgroundTask):
         if self.main_llm is None:
             self.logger.error("No main LLM configured for this turn (main_config=%s).",
                               bool(self.main_config))
+            _body_747 = (
+                "This turn cannot start because no main model is available.\n\n"
+                "How to fix:\n"
+                "1. Open Global Settings and pick a provider with a valid API key;\n"
+                "2. Make sure the selected provider has a model name;\n"
+                "3. Save, then send the question again."
+            )
             self._emit_error(json.dumps(friendly_payload(
                 "No Model Configured",
-                ("This turn cannot start because no main model is available.\n\n"
-                 "How to fix:\n"
-                 "1. Open Global Settings and pick a provider with a valid API key;\n"
-                 "2. Make sure the selected provider has a model name;\n"
-                 "3. Save, then send the question again."),
+                _body_747,
                 details=f"main_config={'set' if self.main_config else 'empty'}",
+                title_key="No Model Configured",
+                body_key=_body_747,
             ), ensure_ascii=False))
             return
         # 新一轮生成开始：复位各 LLM 实例的取消标志（若实例复用）。
         # 放在任务入口而非 AgentRuntime.run 内，避免 deep 模式多子 Agent 共享
         # 同一 LLM 时，并发 reset 与用户取消产生竞态。
-        for llm in (self.main_llm, self.trans_llm, self.vision_llm):
+        for llm in (self.main_llm, self.trans_llm):
             if llm is not None and hasattr(llm, "reset"):
                 try:
                     llm.reset()
@@ -666,7 +824,20 @@ class ChatGenerationTask(BackgroundTask):
                 search_query = get_cached_translation(original_user_query, "to_en", self.trans_llm, **trans_kwargs)
                 self._emit_translated(search_query)
             except Exception as e:
-                self._emit_error(f"Translation model request failed. Details: {e}")
+                _tpl_811 = (
+                    "The translation model failed while translating your query.\n\n"
+                    "How to fix:\n"
+                    "1. Verify the Translation Model API key, Base URL, and model name in "
+                    "Global Settings > LLM;\n"
+                    "2. Or uncheck separate translation so the main model handles the query directly."
+                )
+                self._emit_error(json.dumps(friendly_payload(
+                    "Translation Failed",
+                    _tpl_811,
+                    details=f"{type(e).__name__}: {e}",
+                    title_key="Translation Failed",
+                    body_key=_tpl_811,
+                ), ensure_ascii=False))
         elif self.requires_translation and self._skip_translation_roundtrip:
             # 不单开翻译模型往返：search_query 保持用户原文，由主模型首轮自行理解
             # 非英文 query；调用仅英文检索/工具时由它内部英文化（见系统提示指令）。
@@ -688,22 +859,17 @@ class ChatGenerationTask(BackgroundTask):
         skill_mgr = SkillManager.get_instance()
         planner = IntentPlanner(SkillRegistry(skill_mgr).build())
 
-        raw_tools = []
-        if self.use_academic_agent:
-            raw_academic = skill_mgr.get_academic_schemas(self.academic_tags)
-            if raw_academic:
-                raw_tools.extend(raw_academic)
-        if self.use_external_tools:
-            ext_skills = skill_mgr.get_external_schemas(self.external_tool_names)
-            if ext_skills:
-                raw_tools.extend(ext_skills)
-            for schema in mcp_mgr.tool_schemas.values():
-                server_name = schema.get("server", "Unknown Server")
-                if not self.external_tool_names or server_name in self.external_tool_names:
-                    raw_tools.append({
-                        "type": schema.get("type", "function"),
-                        "function": schema.get("function", {})
-                    })
+        # 工具池与 MCP 硬闸都在 tool_pool 内实现，开发者页的 Tool Pool 自检走同一个
+        # 函数，避免自检自己拼一份池、测的却不是生产路径。
+        from src.core.agent.tool_pool import build_tool_pool
+
+        pool = build_tool_pool(
+            skill_mgr, mcp_mgr,
+            use_academic=self.use_academic_agent,
+            academic_tags=self.academic_tags,
+            use_external=self.use_external_tools,
+            external_names=self.external_tool_names,
+        )
 
         # Phase 2: 自动文献证据（全局库）优先；没有命中再回退到用户手选的 KB。
         # 纯追问（“中文回答我啊/继续/详细一点”）沿用历史文献，不发起新检索；
@@ -763,100 +929,8 @@ class ChatGenerationTask(BackgroundTask):
                 )
 
         if images:
-            vision_model_name = str(self.main_config.get("vision_model_name", "") or "").strip()
-            main_model_name = self.main_config.get("model_name", "")
-
-            need_pre_caption = False
-            active_vision_model = None
-
-            if vision_model_name and vision_model_name.lower() != "auto":
-                # 用户显式配置了 Vision 模型：先用它做图生文，保证任何主模型
-                # （含纯文本模型）都能理解图片内容。
-                need_pre_caption = True
-                active_vision_model = vision_model_name
-            else:
-                # 一律原生挂载，能力校验交给 provider：OpenAI 兼容 API 没有
-                # 能力查询接口，本地按模型名预判会误拦本可识图的模型
-                # （Web 端 / CodeBuddy 等产品从不做此类预判）。若模型不支持
-                # 图片或图片格式，API 返回 400，由统一错误面板反馈
-                # （见 llm_errors 映射），provider 原始响应完整写入日志。
-                self.logger.info(
-                    f"Mounting {len(images)} image(s) natively for model [{main_model_name}]; "
-                    "capability will be validated by the provider (no local pre-filtering).")
-
-            if need_pre_caption:
-                self._emit_token(
-                    "<div class='status-msg' style='color:#05B8CC; margin-bottom:4px;'>Extracting image contexts via vision model...</div>\n\n")
-                try:
-                    vision_cfg = self.main_config.copy()
-                    vision_cfg["model_name"] = active_vision_model
-                    vision_cfg.pop("tools", None)
-                    self.vision_llm = OpenAICompatibleLLM(vision_cfg)
-
-                    image_descriptions = []
-                    for img in images:
-                        if self.is_cancelled(): break
-
-                        img_data = img.get("base64_url") or img.get("content")
-                        if not img_data.startswith("data:image"):
-                            ext = str(img.get("path", ".jpeg")).split('.')[-1]
-                            img_data = f"data:image/{ext};base64,{img_data}"
-
-                        # 图生文结果磁盘缓存：同一图片在后续轮次重复出现时
-                        # （历史附件每轮都会重载）直接命中缓存，避免重复
-                        # 调用视觉模型产生不必要开销。
-                        desc_content = self._load_caption_cache(img)
-                        if desc_content is None:
-                            vision_prompt = [{"role": "user", "content": [
-                                {"type": "text",
-                                 "text": "Please deeply analyze this image, extract all text (OCR), describe the charts/data, and detail its core contents. Output in pure text."},
-                                {"type": "image_url", "image_url": {"url": img_data}}
-                            ]}]
-
-                            desc_res = self.vision_llm.chat(vision_prompt)
-                            desc_content = desc_res.get('content', '') if isinstance(desc_res, dict) else str(desc_res)
-                            self._save_caption_cache(img, desc_content)
-
-                        image_descriptions.append(
-                            f"[Image: {img.get('name', 'Unknown')}] Description:\n{desc_content}")
-
-                    if image_descriptions:
-                        llm_content.append({"type": "text",
-                                            "text": "The user uploaded images. Here are their detailed textual descriptions analyzed by the vision model:\n" + "\n".join(
-                                                image_descriptions)})
-                except Exception as e:
-                    # 视觉模型解析失败（如所选模型同样不支持图片/Key 无效）：
-                    # 友好终止本轮对话，而不是静默丢弃图片导致答案与图片无关。
-                    import traceback
-                    self.logger.error(
-                        f"Vision pre-captioning failed.\n{type(e).__name__}: {e}\n{traceback.format_exc()}")
-                    self._emit_error(json.dumps(friendly_payload(
-                        "Image Parsing Failed",
-                        (
-                            "The vision model failed to read the attached image(s), so this round "
-                            "was safely terminated to avoid an answer that ignores your images.\n\n"
-                            "How to fix:\n"
-                            "1. Verify the configured Vision model supports image input;\n"
-                            "2. Or switch the Main Model to a multimodal model and set Vision to "
-                            "'Auto (Use Main Model)';\n"
-                            "3. Or remove the image attachments and retry with plain text."
-                        ),
-                        details=f"{type(e).__name__}: {e}",
-                    ), ensure_ascii=False))
-                    return
-                finally:
-                    self.vision_llm = None
-            else:
-                for img in images:
-                    img_data = img.get("base64_url") or img.get("content")
-                    if img_data:
-                        if not img_data.startswith("data:image"):
-                            ext = str(img.get("path", ".jpeg")).split('.')[-1]
-                            img_data = f"data:image/{ext};base64,{img_data}"
-                        llm_content.append({
-                            "type": "image_url",
-                            "image_url": {"url": img_data}
-                        })
+            if not self._mount_images(llm_content, images):
+                return
 
         llm_content.append({"type": "text", "text": f"User Query:\n{search_query}"})
         self._emit_token("[CLEAR_SEARCH]")
@@ -870,58 +944,31 @@ class ChatGenerationTask(BackgroundTask):
         # The Planner NEVER strips tools with keyword matching. All user-enabled tools are
         # exposed and the FIRST agent call lets the main model pick natively. No separate
         # "semantic-focus" LLM pre-pass is run (removed for latency); no guidance reminder.
-        combined_tools = list(raw_tools)
+        combined_tools = list(pool.schemas)
         focus_reminder = ""
-        if raw_tools:
+        if pool.raw_count:
             self.send_log(
                 "INFO",
-                f"Enabled tool pool: {len(raw_tools)} tools (Skills + MCP). "
+                f"Enabled tool pool: {pool.raw_count} tools (academic {len(pool.academic)}, "
+                f"imported {len(pool.skills)}, MCP {len(pool.mcp)}). "
                 "Exposing all of them for native LLM function calling...",
             )
             self._emit_token("[CLEAR_SEARCH]")
-            final_tool_names = [t.get("function", {}).get("name", "Unknown") for t in combined_tools]
             self.send_log(
                 "INFO",
-                f"Exposing {len(final_tool_names)} tools for LLM selection: {', '.join(final_tool_names)}",
+                f"Exposing {len(combined_tools)} tools for LLM selection: "
+                f"{', '.join(pool.names)}",
             )
-        else:
-            combined_tools = []
-
-        # Always expose the image generator and chart modifier so drawing requests
-        # are never blocked and previously drawn charts can be re-rendered.
-        from src.core.agent.runtime import _ALWAYS_TOOLS
-        combined_tools.append(dict(_ALWAYS_TOOLS)["generate_image"])
-        combined_tools.append(dict(_ALWAYS_TOOLS)["modify_chart"])
-        combined_tools.append(dict(_ALWAYS_TOOLS)["propose_plot_plan"])
-        # 通用 human-in-the-loop 澄清工具：歧义影响科学正确性或高成本操作前，
-        # 由模型主动提问并等待用户作答（下一轮以用户消息回灌）。
-        combined_tools.append(dict(_ALWAYS_TOOLS)["ask_user"])
-        # 追问建议改为结构化产出（工具调用），不再依赖模型输出固定文本 + 正则解析
-        combined_tools.append(dict(_ALWAYS_TOOLS)["suggest_follow_ups"])
-        # 参考文献改为结构化产出：模型只提交条目，编号与文献列表由程序生成
-        combined_tools.append(dict(_ALWAYS_TOOLS)["cite_references"])
-        # 付费墙全文：只有摘要、而结论依赖正文时，向用户要一次 PDF（同轮会合等待，
-        # 拿到后由抽取子代理给要点），比让模型凭摘要硬答可靠。
-        combined_tools.append(dict(_ALWAYS_TOOLS)["request_fulltext"])
-
-        # R 可视化属于**默认能力**：不再作为可勾选的独立技能，也不受技能标签筛选
-        # 影响——始终把 plot_chart 交给模型，由它自行判断本次是否需要画图。
-        from src.core.skill_manager import SkillManager
-
-        plot_schema = SkillManager.get_instance().academic_schemas.get("plot_chart")
-        if plot_schema and not any(
-                (t.get("function") or {}).get("name") == "plot_chart" for t in combined_tools):
-            combined_tools.append(plot_schema)
 
         if combined_tools:
             self._emit_token("<mcp_process>⚙️ Query intent analyzed — the model selects tools natively...</mcp_process>")
-            tool_names = [t.get("function", {}).get("name", "Unknown") for t in combined_tools]
+            tool_names = list(pool.names)
             # 当绘图工具可用时，追加一条强约束，避免 reasoning 模型把 chart 参数
             # 以纯文本形式“泄漏”到最终答案里，而不是真正调用 plot_chart。
             plot_guard = ""
             if any(name == "plot_chart" for name in tool_names):
                 plot_guard = (
-                    "\n### DATA VISUALIZATION (plot_chart / propose_plot_plan):\n"
+                    "\nDATA VISUALIZATION (plot_chart / propose_plot_plan)\n"
                     "Chart rendering is a built-in capability that is always available — judge for yourself "
                     "whether a figure serves the request (bubble, bar, scatter, volcano, heatmap, "
                     "GO enrichment, etc.). When you do decide to draw one, you MUST render it by calling the "
@@ -933,9 +980,10 @@ class ChatGenerationTask(BackgroundTask):
                     "DEFAULT FIGURE STYLE — this is a BASELINE, not a constraint: whenever the user "
                     "requests a specific chart type, palette, theme, layout or annotation, follow the "
                     "user's requirement instead and pass it through style / palette / theme.\n"
-                    # 样式细则只在系统提示里保留一份：工具描述里再抄一遍，
-                    # 等于每次请求（最多 12 步）都把同一段说明重复发送两三次。
+                    # 样式细则与可选值只在系统提示里保留一份：工具描述每步都会重发，
+                    # 同一段说明抄进去等于一次请求重复发送两三次。
                     f"{plot_styles.describe_defaults()}\n"
+                    f"{plot_styles.describe_overrides()}\n"
                     "ENRICHMENT DOTPLOT REFERENCE LAYOUT (KEGG / GO / GSEA / Reactome bubble plots): "
                     "chart_type='bubble', x=Gene Ratio plotted HORIZONTALLY at the bottom, y=Pathway/Term "
                     "name on the left ordered by Gene Ratio DESCENDING (largest ratio on TOP), size=Gene "
@@ -947,7 +995,7 @@ class ChatGenerationTask(BackgroundTask):
                     "```json {\"name\": \"plot_chart\", \"arguments\": {\"chart_type\": \"bubble\", \"data\": \"[...]\", \"x\": \"...\", \"y\": \"...\"}} ```\n"
                 )
             dynamic_tool_prompt = (
-                f"### CRITICAL TOOL UTILIZATION RULE:\n"
+                f"TOOL UTILIZATION RULE:\n"
                 f"You have the following tools available for this query: {', '.join(tool_names)}.\n"
                 f"Read the user's prompt carefully and USE the native function-calling API to invoke the "
                 f"tool(s) you need. If the user asks for multi-dimensional data (e.g., metadata AND protein "
@@ -961,16 +1009,20 @@ class ChatGenerationTask(BackgroundTask):
         system_prompt = (
             f"You are a Senior Research Scientist specializing in {domain}. "
             "Your goal is to provide high-density, evidence-based academic responses.\n\n"
+            # 回答原则（语言 / 禁止杜撰 / 全文优先 / 存疑先问）由用户可编辑的系统提示词
+            # 提供，出厂版本见 src.core.prompt_rules；空值在这里解析为默认，解析只在
+            # resolve_system_prompt 一处，本文件不再重复写同一批原则。
+            f"{resolve_system_prompt(self.config.user_settings.get('system_prompt'))}\n\n"
             f"{self._reply_lang_instruction()}\n"
             f"{dynamic_tool_prompt}\n\n"
-            "### TOOL USE PROTOCOL (STRICT):\n"
+            "TOOL USE PROTOCOL (STRICT)\n"
             "1. LITERATURE RETRIEVAL (CRITICAL): Whenever the question needs published evidence, you MUST invoke search_academic_literature BEFORE answering — never answer from memory and NEVER fabricate citations, DOIs or author lists. Search BROADLY: run SEVERAL differently-worded English queries (synonyms, field jargon, method or author names) instead of one, keep source='auto' so OpenAlex / Crossref / PubMed / Semantic Scholar are all covered (PNAS, Nature, Science, Cell class journals are indexed there — do NOT narrow 'source' unless the user asks for one database), and raise max_results when the topic is wide. Then follow the trail with traverse_citation_graph on the key paper to catch landmark work that keyword search misses.\n"
             "2. If the provided Context is insufficient, invoke tools IMMEDIATELY.\n"
             "3. SILENT EXECUTION: Never output your reasoning process for choosing a tool. YOU MUST USE THE NATIVE TOOL CALLING API FORMAT.\n"
             "4. FALLBACK TOOL CALLING (CRITICAL FOR REASONING MODELS): If your native function calling API is disabled (e.g., DeepSeek-R1), you MUST invoke tools manually by outputting exactly this JSON block in your response text: ```json {\"name\": \"tool_name\", \"arguments\": {\"arg\": \"value\"}} ```\n"
             "5. CROSS-DOMAIN FLEXIBILITY (CRITICAL): If the user's request matches the capability of ANY available tool (e.g., checking train tickets, weather, web search), you MUST use that tool to assist them, EVEN IF the request is not related to academic research.\n"
             "6. DIAGRAMS: use mermaid code blocks ONLY for non-data diagrams (flowcharts, architecture, relationships). Data-driven charts/plots (bubble, bar, scatter, volcano, heatmap, enrichment) must ALWAYS be rendered via the dedicated charting tool (plot_chart), never as plain text or a mermaid diagram.\n\n"
-            "### CLARIFYING QUESTIONS (ask_user TOOL):\n"
+            "CLARIFYING QUESTIONS (ask_user TOOL)\n"
             "You can pause and ask the user ONE clarifying question with clickable options via the ask_user tool. "
             "Write the question and 2-6 concrete options in the user's language. NEVER ask when the request is "
             "already clear — proceed directly instead.\n"
@@ -981,7 +1033,7 @@ class ChatGenerationTask(BackgroundTask):
             "work around the ambiguity.\n"
             "Also ask before any costly or hard-to-reverse operation. After calling ask_user the runtime pauses "
             "the run automatically; the user's answer arrives as the next user message.\n"
-            "### FULL TEXT (fetch_paper_fulltext TOOL — CONDITIONAL MUST):\n"
+            "FULL TEXT (fetch_paper_fulltext TOOL — CONDITIONAL MUST)\n"
             "You MUST call fetch_paper_fulltext with the paper's DOI BEFORE writing any claim that depends "
             "on method steps, sample sizes, statistics, thresholds, figure-level details or verbatim "
             "wording — an abstract cannot provide those, so an abstract-only answer for such a claim counts "
@@ -994,7 +1046,7 @@ class ChatGenerationTask(BackgroundTask):
             "as the first. In either case, when a claim needs the body, do NOT stop at the abstract: go to "
             "PAYWALLED FULL TEXT below and offer the user the manual route. Copy supporting snippets from "
             "the body VERBATIM. NEVER invent body content.\n\n"
-            "### PAYWALLED FULL TEXT (request_fulltext TOOL — MUST OFFER):\n"
+            "PAYWALLED FULL TEXT (request_fulltext TOOL — MUST OFFER)\n"
             "Open-access lookup only covers free copies. When a body fetch returns NO readable body (either "
             "conclusion) AND a claim you must support depends on the body (methods, sample sizes, statistics, "
             "thresholds, figure-level wording), you MUST call request_fulltext with that paper's DOI/title "
@@ -1012,14 +1064,16 @@ class ChatGenerationTask(BackgroundTask):
             "keep the abstract-only conclusion and say plainly that the full text could not be obtained in "
             "this run. Never explain a missing body as a paywall unless the tool reported "
             "'no_open_access_copy' — with 'incomplete_sources_failed' the cause is unknown.\n\n"
-            "### RESPONSE GUIDELINES & CITATION PROTOCOL:\n"
+            "RESPONSE GUIDELINES AND CITATION PROTOCOL\n"
             f"1. IN-TEXT CITATIONS (STRICT): {CITATION_TOKEN_RULE} Attach the token inline IMMEDIATELY after the claim it supports, and NEVER claim a fact without an inline citation.\n"
             f"2. FORMAL BIBLIOGRAPHY (MANDATORY — use the cite_references TOOL): For every source you cite that carries no 'citation_token' and no pre-assigned number, you MUST register it by calling cite_references ONCE, passing its bibliographic fields (title, authors, year, journal, doi, url, and the supporting 'snippet'); the tool returns a 'citation_token' for each entry — paste that token at the claim it supports. Sources that already carry a token or a number (knowledge-base '--- [Document n] ---' entries, tool results with '{AgentRuntime.TOOL_CITE_TOKEN_FIELD}') are already registered by the app — reuse THAT token/number and do NOT register them again. The 'snippet' MUST be a VERBATIM excerpt copied character-for-character from a tool result or from the provided Context (the paper's abstract or body text) — NEVER paraphrase, summarize, or write it from memory; the app verifies it against captured sources and replaces or drops non-verbatim passages. Every number is assigned by the app: do NOT invent, shift or renumber one, and never fall back to an ASCII alias such as [lariguet2004].\n"
             "3. NEVER WRITE A REFERENCES SECTION YOURSELF: do NOT output a 'References' / 'Bibliography' heading or a manually numbered citation list in your answer text. The app generates that list from your cite_references call; writing one yourself duplicates it and can contradict it.\n\n"
-            "4. ZERO HALLUCINATION (CRITICAL): You MUST NOT fabricate, extrapolate, or infer information that is not explicitly present in the provided Context or Tool Results. If the provided data is insufficient to address the query, you MUST explicitly state: 'The provided context does not contain sufficient information to address this inquiry.' Under no circumstances should internal training data be utilized to circumvent contextual gaps.\n\n"
+            # 禁止杜撰原本是这里的第 4 条（ZERO HALLUCINATION）。它属于回答原则而非
+            # 工具契约，已移入 src.core.prompt_rules.DEFAULT_SYSTEM_PROMPT 第 2 条，
+            # 让用户在设置页能看到并调整；此处不再重复，避免同一约束两处措辞漂移。
             f"{TOOL_EXECUTION_FAILURE_RULE}\n\n"
             f"{LANGUAGE_AND_PUNCTUATION_RULE}\n\n"
-            "### FOLLOW-UP SUGGESTIONS (MANDATORY):\n"
+            "FOLLOW-UP SUGGESTIONS (MANDATORY)\n"
             "At the very end of your response — after ALL other content — you MUST call the "
             "suggest_follow_ups tool with exactly 6 follow-up questions, each carrying the tag of "
             "the angle it explores:\n"
@@ -1191,7 +1245,7 @@ class ChatGenerationTask(BackgroundTask):
             for token in self.main_llm.stream_chat(rag_messages):
                 if self.is_cancelled():
                     break
-                if "[API Request Error" in token or "[System Error" in token or "[Context Exceeded Error]" in token or "[Rate Limit Error]" in token or "[Timeout Error]" in token:
+                if any(p in token for p in STREAM_ERROR_PREFIXES):
                     error_buffer += token
                     continue
                 self.full_response_cache += token
@@ -1299,86 +1353,6 @@ class ChatGenerationTask(BackgroundTask):
         self._emit_provenance()
 
         return self.full_response_cache
-
-    def _caption_cache_path(self, img_info: dict) -> str:
-        """根据图片源路径与修改时间生成图生文缓存的 JSON 路径。
-
-        缓存放应用数据目录而非系统临时目录：临时目录会被随系统清理，一旦清掉，
-        每张历史图片都要重新调用视觉模型，既慢又费额度。过期清理由
-        :mod:`src.core.attachment_parser` 的缓存清扫统一负责。
-        """
-        import hashlib
-
-        cache_dir = attachment_parser.caption_cache_dir()
-        os.makedirs(cache_dir, exist_ok=True)
-        src = img_info.get("image_path") or img_info.get("path", "")
-        try:
-            stat = os.stat(src)
-            key = f"{src}_{stat.st_mtime_ns}_{stat.st_size}"
-        except OSError:
-            key = src
-        return os.path.join(cache_dir, f"imgcap_{hashlib.md5(key.encode()).hexdigest()}.json")
-
-    def _load_caption_cache(self, img_info: dict):
-        """命中返回缓存描述文本，未命中返回 None。"""
-        try:
-            cache_file = self._caption_cache_path(img_info)
-            if os.path.exists(cache_file):
-                with open(cache_file, 'r', encoding='utf-8') as cf:
-                    data = json.load(cf)
-                if data.get("desc"):
-                    self.send_log("INFO", f"Caption cache hit for image: {img_info.get('name', '')}")
-                    return data["desc"]
-        except (OSError, ValueError) as e:
-            self.logger.warning(f"Caption cache read failed: {e}")
-        return None
-
-    def _save_caption_cache(self, img_info: dict, desc: str):
-        """持久化图生文结果。失败静默降级（不影响主流程）。
-
-        用原子写：直接 ``open('w')`` 在中途被杀时留下半截 JSON，下一次读取失败
-        就会白白重新调用一次视觉模型。
-        """
-        if not desc:
-            return
-        try:
-            safe_io.atomic_write_json(
-                self._caption_cache_path(img_info),
-                {"name": img_info.get("name", ""), "desc": desc})
-        except (OSError, TypeError, ValueError) as e:
-            self.logger.warning(f"Caption cache write failed: {e}")
-
-    @staticmethod
-    def _looks_vision_capable(model_name: str) -> bool:
-        """根据模型名称启发式判断是否具备视觉（多模态）能力。
-
-        关键词覆盖主流多模态模型系列；已知纯文本家族（DeepSeek 等）
-        显式排除。
-
-        注意：图片现已一律原生挂载、由 provider 裁决（见 _execute 的
-        images 分支），本方法不再用于发送前拦截，仅保留给
-        developer_dialog 的能力矩阵自检与诊断用途。
-        """
-        name = (model_name or "").lower()
-        if not name:
-            return False
-
-        vision_keywords = [
-            'image', 'vision', '-vl', 'vl-', 'llava', 'pixtral', 'internvl',
-            'minicpm-v', 'molmo', 'qvq',
-            'gpt-4o', 'gpt-4-turbo', 'gpt-4.1', 'gpt-5', 'o1', 'o3', 'o4-mini',
-            'gemini-1.5', 'gemini-2.0', 'gemini-2.5', 'gemma-3',
-            'claude-3', 'claude-4', 'claude-sonnet', 'claude-opus', 'claude-haiku',
-            'qwen-vl', 'glm-4v', 'glm-4.5v', 'glm-4.6', 'doubao', 'hunyuan-vision',
-            'step-1v', 'yi-vision', 'grok-vision', 'grok-4',
-            'llama-3.2', 'llama-4', 'phi-3-vision', 'phi-4-multimodal',
-        ]
-        if any(kw in name for kw in vision_keywords):
-            # 已知不支持图片的家族显式排除
-            if 'deepseek' in name or 'ernie' in name:
-                return False
-            return True
-        return False
 
     @staticmethod
     def _friendly_error_payload(title: str, body: str, details: str = "") -> str:
@@ -1713,6 +1687,10 @@ class ChatGenerationTask(BackgroundTask):
         final_text = synthesizer.synthesize(
             search_query, merged,
             output_lang=getattr(self, "reply_lang", "English"),
+            # 合成也是用户可见的一轮：注入同一份系统提示词，避免深度模式与普通
+            # 对话的回答原则不一致。
+            system_prompt=resolve_system_prompt(
+                self.config.user_settings.get("system_prompt")),
         )
 
         # 合成阶段同样消耗 token：synthesizer 走 main_llm 的流式接口，provider 不

@@ -7,9 +7,10 @@ from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import QColor, QGuiApplication
 from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWidgets import (QMainWindow, QToolBar, QCheckBox,
-                               QComboBox, QSplitter)
+                               QSplitter)
 
 from src.core.theme_manager import ThemeManager, apply_native_titlebar_theme, strong_weight_css
+from src.ui.components.combo import BaseComboBox
 from src.ui.components.toast import ToastManager
 # 🌟 引入你的自定义 Dialog
 from src.ui.components.dialog import StandardDialog
@@ -255,20 +256,6 @@ class MermaidViewer(QMainWindow):
             tb.setStyleSheet(tb_style)
 
         # 3. 工具栏内的下拉框 / 复选框（原硬编码深色，浅色主题下成为暗块）
-        combo_style = f"""
-            QComboBox {{ color: {tm.color('text_main')}; background: {tm.color('bg_input')};
-                         border: 1px solid {tm.color('border')}; border-radius: 4px;
-                         padding: 2px 8px; font-family: {tm.font_family()}; }}
-            QComboBox:hover {{ border-color: {tm.color('accent')}; }}
-            QComboBox QAbstractItemView {{ color: {tm.color('text_main')};
-                         background: {tm.color('bg_card')};
-                         border: 1px solid {tm.color('border')};
-                         selection-background-color: {tm.color('accent')};
-                         selection-color: {tm.color('bg_main')}; }}
-        """
-        combo = getattr(self, 'scale_combo', None)
-        if combo is not None:
-            combo.setStyleSheet(combo_style)
         chk = getattr(self, 'chk_crop', None)
         if chk is not None:
             chk.setStyleSheet(
@@ -322,7 +309,7 @@ class MermaidViewer(QMainWindow):
 
         # 导出设置：倍率（清晰度）与自动裁剪空白。配色统一由 _apply_theme
         # 注入（原硬编码深色底在浅色主题下与周围工具栏割裂）。
-        self.scale_combo = QComboBox()
+        self.scale_combo = BaseComboBox()
         self.scale_combo.addItems(["1x", "2x", "3x", "4x"])
         self.scale_combo.setToolTip("Raster export scale (SVG export is always lossless)")
         tb.addWidget(self.scale_combo)

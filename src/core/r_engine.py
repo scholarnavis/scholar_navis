@@ -74,29 +74,93 @@ def platform_family() -> str:
         return "unknown"
 
 
-def r_install_hint() -> str:
-    """按平台给出"安装 R 运行时"的可执行建议（纯文本，可多行）。"""
+def _r_install_hint_spec() -> dict:
+    """按平台生成可本地化的 R 安装建议结构（供英文渲染与 UI 多语言共用）。"""
     family = platform_family()
     if family == "nix":
-        return (
-            "  NixOS: nix-shell -p R   (or add pkgs.R to environment.systemPackages)\n"
-            "  For plotting you additionally need the R packages — see the R.withPackages "
-            "command in the package guidance."
-        )
+        return {
+            "key": (
+                "  NixOS: nix-shell -p R   (or add pkgs.R to environment.systemPackages)\n"
+                "  For plotting you additionally need the R packages — see the R.withPackages "
+                "command in the package guidance."
+            ),
+        }
     if family == "win":
-        return (
-            "  Windows: winget install RProject.R   "
-            f"(or download the installer from {R_DOWNLOAD_URL}bin/windows/base/)"
-        )
+        return {
+            "key": (
+                "  Windows: winget install RProject.R   "
+                "(or download the installer from {url}bin/windows/base/)"
+            ),
+            "args": {"url": R_DOWNLOAD_URL},
+        }
     if family == "mac":
-        return "  macOS: brew install r"
+        return {"key": "  macOS: brew install r"}
     hints = {
         "apt": "  Debian/Ubuntu: sudo apt install -y r-base",
         "dnf": "  Fedora/RHEL: sudo dnf install -y R",
         "pacman": "  Arch: sudo pacman -S --needed r",
         "apk": "  Alpine: sudo apk add R",
     }
-    return hints.get(family, f"  Download and install R from {R_DOWNLOAD_URL}")
+    if family in hints:
+        return {"key": hints[family]}
+    return {
+        "key": "  Download and install R from {url}",
+        "args": {"url": R_DOWNLOAD_URL},
+    }
+
+
+def _render_spec(spec: dict) -> str:
+    key = spec["key"]
+    args = spec.get("args") or {}
+    return key.format(**args) if args else key
+
+
+def r_install_hint() -> str:
+    """按平台给出"安装 R 运行时"的可执行建议（纯文本，可多行）。"""
+    return _render_spec(_r_install_hint_spec())
+
+
+def _package_install_guidance_spec(missing: Sequence[str]) -> Optional[dict]:
+    pkgs = [str(p).strip() for p in missing if str(p).strip()]
+    if not pkgs:
+        return None
+
+    from src.core import r_env
+
+    family = platform_family()
+    lib_dir = str(r_env.library_dir())
+    if family == "nix":
+        nix_expr = " ".join(f"ps.{p}" for p in pkgs)
+        return {
+            "key": (
+                "How to fix:\n"
+                "  Settings > R Environment > Install missing packages\n"
+                "  Packages are installed into the private library: {lib_dir}\n"
+                "  Your system R stays untouched; R_LIBS_USER points at that library, so the "
+                "packages are used without changing the system environment.\n\n"
+                "The R interpreter on PATH here lives in a read-only store, so running "
+                "install.packages() by hand cannot work; the in-app install writes to the "
+                "private library instead.\n"
+                "Alternative: nix-shell -p 'R.withPackages (ps: with ps; [ {nix_expr} ])'\n\n"
+                "If this machine has no usable R runtime at all: Settings > R Environment > "
+                "Download private R runtime installs a prebuilt runtime that needs no compiler."
+            ),
+            "args": {"lib_dir": lib_dir, "nix_expr": nix_expr},
+        }
+    return {
+        "key": (
+            "How to fix:\n"
+            "  Settings > R Environment > Install missing packages\n"
+            "  Packages are installed into the private library: {lib_dir}\n"
+            "  Your system R stays untouched; R_LIBS_USER points at that library, so the "
+            "packages are used without changing the system environment.\n\n"
+            "Alternative: install your distribution's packaged R libraries "
+            "(apt: r-cran-*, dnf: R-*, pacman: r-*).\n\n"
+            "If this machine has no usable R runtime at all: Settings > R Environment > "
+            "Download private R runtime installs a prebuilt runtime that needs no compiler."
+        ),
+        "args": {"lib_dir": lib_dir},
+    }
 
 
 def package_install_guidance(missing: Sequence[str]) -> str:
@@ -111,43 +175,8 @@ def package_install_guidance(missing: Sequence[str]) -> str:
     :param missing: 缺失的包名列表。
     :return: 纯文本指引（调用方自行决定按行渲染）。
     """
-    pkgs = [str(p).strip() for p in missing if str(p).strip()]
-    if not pkgs:
-        return ""
-
-    from src.core import r_env
-
-    family = platform_family()
-    lines = [
-        "How to fix:",
-        "  Settings > R Environment > Install missing packages",
-        f"  Packages are installed into the private library: {r_env.library_dir()}",
-        "  Your system R stays untouched; R_LIBS_USER points at that library, so the "
-        "packages are used without changing the system environment.",
-    ]
-
-    if family == "nix":
-        nix_expr = " ".join(f"ps.{p}" for p in pkgs)
-        lines += [
-            "",
-            "The R interpreter on PATH here lives in a read-only store, so running "
-            "install.packages() by hand cannot work; the in-app install writes to the "
-            "private library instead.",
-            f"Alternative: nix-shell -p 'R.withPackages (ps: with ps; [ {nix_expr} ])'",
-        ]
-    else:
-        lines += [
-            "",
-            "Alternative: install your distribution's packaged R libraries "
-            "(apt: r-cran-*, dnf: R-*, pacman: r-*).",
-        ]
-
-    lines += [
-        "",
-        "If this machine has no usable R runtime at all: Settings > R Environment > "
-        "Download private R runtime installs a prebuilt runtime that needs no compiler.",
-    ]
-    return "\n".join(lines)
+    spec = _package_install_guidance_spec(missing)
+    return _render_spec(spec) if spec else ""
 
 
 def plot_failure_missing_packages(error_text: str) -> list:
@@ -178,14 +207,22 @@ def plot_failure_payload(error_text: str = "",
     info = engine.detect()
 
     if not info.get("available"):
-        body = (
+        hint_spec = _r_install_hint_spec()
+        tpl = (
             "Visualization needs an R runtime, and none was found on this machine.\n\n"
             "How to fix:\n"
-            f"{r_install_hint()}\n"
+            "{install_hint}\n"
             "Then set the Rscript path under Settings > R Environment, or add it to PATH."
         )
-        return friendly_payload("R Runtime Not Found", body,
-                                details=detail or engine.install_guidance())
+        body = tpl.format(install_hint=_render_spec(hint_spec))
+        return friendly_payload(
+            "R Runtime Not Found",
+            body,
+            details=detail or engine.install_guidance(),
+            title_key="R Runtime Not Found",
+            body_key=tpl,
+            body_args={"install_hint": hint_spec},
+        )
 
     if packages is None:
         try:
@@ -207,22 +244,45 @@ def plot_failure_payload(error_text: str = "",
                      | set(plot_failure_missing_packages(detail)))
 
     if missing:
-        body = (
+        pkg_str = ", ".join(missing)
+        pkg_spec = _package_install_guidance_spec(missing) or ""
+        tpl = (
             "The figure was not rendered: R is installed, but these plotting packages "
             "are missing:\n"
-            f"  {', '.join(missing)}\n\n"
-            f"{package_install_guidance(missing)}"
+            "  {missing}\n\n"
+            "{pkg_guidance}"
         )
-        return friendly_payload("R Plotting Packages Missing", body, details=detail)
+        body = tpl.format(
+            missing=pkg_str,
+            pkg_guidance=_render_spec(pkg_spec) if isinstance(pkg_spec, dict) else pkg_spec,
+        )
+        return friendly_payload(
+            "R Plotting Packages Missing",
+            body,
+            details=detail,
+            title_key="R Plotting Packages Missing",
+            body_key=tpl,
+            body_args={"missing": pkg_str, "pkg_guidance": pkg_spec},
+        )
 
-    body = (
+    tpl_fail = (
         "R could not render this figure. Typical causes: an optional package for this "
         "chart type is absent, a column/type mismatch in the data, a timeout, or an "
         "error in the generated plot spec.\n\n"
-        f"R: {info.get('version', 'unknown')} ({info.get('executable', '')})\n"
+        "R: {version} ({executable})\n"
         "See Technical Details for R's own error output."
     )
-    return friendly_payload("Chart Rendering Failed", body, details=detail)
+    ver = str(info.get("version", "unknown"))
+    exe = str(info.get("executable", ""))
+    body = tpl_fail.format(version=ver, executable=exe)
+    return friendly_payload(
+        "Chart Rendering Failed",
+        body,
+        details=detail,
+        title_key="Chart Rendering Failed",
+        body_key=tpl_fail,
+        body_args={"version": ver, "executable": exe},
+    )
 
 
 class REngine:

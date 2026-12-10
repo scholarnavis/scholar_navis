@@ -213,6 +213,8 @@ class SaveFlowMixin:
             "s2_api_key": new_s2_key,
             "s2_rate_limit": s2_rate_text,
             "github_token": new_github_token,
+            # 归一化后落盘：与出厂默认一致时存空串（跟随默认），见 prompt_rules。
+            "system_prompt": self._collect_system_prompt(),
         })
 
         for old_key in ["external_mcp_enabled", "network_mcps", "network_mcp_enabled", "custom_network_models"]:

@@ -20,6 +20,7 @@ from PySide6.QtGui import QFontDatabase
 from PySide6.QtWidgets import (QLabel, QPlainTextEdit, QPushButton,
                                QSizePolicy, QVBoxLayout, QWidget)
 
+from src.core.i18n import tr, tr_if_present
 from src.core.theme_manager import ThemeManager, strong_weight_css
 
 logger = logging.getLogger(__name__)
@@ -33,6 +34,30 @@ def _rgba(hex_color: str, alpha: float) -> str:
     g = int(hex_color[2:4], 16)
     b = int(hex_color[4:6], 16)
     return f"rgba({r}, {g}, {b}, {alpha})"
+
+
+def _render_i18n_text(key: str, args: dict | None, fallback: str) -> str:
+    """用译表渲染结构化文本模板；失败或缺占位符时回退英文基准串。"""
+    if not key:
+        return fallback
+    resolved = {}
+    for k, v in (args or {}).items():
+        if isinstance(v, dict) and "key" in v:
+            resolved[k] = _render_i18n_text(v["key"], v.get("args"), v.get("fallback", ""))
+        elif isinstance(v, list):
+            resolved[k] = "\n".join(
+                _render_i18n_text(item["key"], item.get("args"), item.get("fallback", ""))
+                if isinstance(item, dict) and "key" in item else str(item)
+                for item in v
+            )
+        else:
+            resolved[k] = str(v)
+    tpl = tr(key)
+    try:
+        rendered = tpl.format(**resolved) if resolved else tpl
+    except Exception:
+        return fallback or tpl
+    return rendered.strip()
 
 
 class ErrorPanelWidget(QWidget):
@@ -90,16 +115,30 @@ class ErrorPanelWidget(QWidget):
         if not isinstance(payload, dict):
             payload = {"title": "Generation Error", "body": str(payload)}
 
-        self.lbl_title.setText(f"⚠ {payload.get('title', 'Generation Error')}")
+        raw_title = str(payload.get("title", "Generation Error") or "Generation Error")
+        raw_body = str(payload.get("body", "") or "")
+        i18n_spec = payload.get("i18n") if isinstance(payload.get("i18n"), dict) else {}
 
-        body = str(payload.get('body', '') or '')
-        self.lbl_body.setText(body)
-        self.lbl_body.setVisible(bool(body))
+        title_key = i18n_spec.get("title_key")
+        if title_key:
+            display_title = _render_i18n_text(title_key, i18n_spec.get("title_args"), raw_title)
+        else:
+            display_title = tr_if_present(raw_title)
+
+        body_key = i18n_spec.get("body_key")
+        if body_key:
+            display_body = _render_i18n_text(body_key, i18n_spec.get("body_args"), raw_body)
+        else:
+            display_body = tr_if_present(raw_body)
+
+        self.lbl_title.setText(f"⚠ {display_title}")
+        self.lbl_body.setText(display_body)
+        self.lbl_body.setVisible(bool(display_body))
 
         details = str(payload.get('details', '') or '').strip()
         self.txt_details.setPlainText(details)
         self.btn_details.setVisible(bool(details))
-        self._key = f"{payload.get('title', '')}|{details[:128]}"
+        self._key = f"{raw_title}|{details[:128]}"
         self.set_expanded(False)
 
     # ------------------------------------------------------------------ #
@@ -130,7 +169,7 @@ class ErrorPanelWidget(QWidget):
         has_details = bool(self.txt_details.toPlainText().strip())
         self.txt_details.setVisible(self._expanded and has_details)
         self.btn_details.setText(
-            "▾ Hide Technical Details" if self._expanded else "▸ Show Technical Details")
+            tr("▾ Hide Technical Details") if self._expanded else tr("▸ Show Technical Details"))
 
     def toggle_details(self):
         self.set_expanded(not self._expanded)

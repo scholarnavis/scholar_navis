@@ -25,14 +25,26 @@ tiktoken 按需从 ``openaipublic.blob.core.windows.net`` 下载，其内部实�
    估算函数在就绪前直接走启发式，导入期与首次调用都不会等待网络。
 
 置 ``SCHOLAR_NAVIS_DISABLE_TIKTOKEN=1`` 可完全关闭 tiktoken（只用启发式）。
+
+LiteLLM 模型元数据（上下文窗口 / 视觉 / 生图 / 视频）
+---------------------------------------------------
+litellm 随包的表会滞后，本模块负责拉取官方**完整**表并逐键并入
+``litellm.model_cost``：启动时后台刷新（缓存 7 天），失败或拿到的表明显不完整
+时保持本地表不变。生图、视频、embedding 模型没有 ``max_input_tokens``，但
+``mode`` / ``supports_vision`` 是多模态能力的来源，因此不再按窗口过滤条目。
+缓存文件为 ``scholar_workspace/litellm_model_cost_v2.json``，打包种子同名，
+见 ``build_app.py``。
 """
+import datetime
+import hashlib
 import json
 import logging
 import os
+import re
 import threading
 import time
 from functools import lru_cache
-from typing import Any, Dict
+from typing import Any, Dict, Optional, Tuple
 
 # LiteLLM 导入期会尝试拉远程 cost map（无超时/网络差时卡 10s+）。模型窗口
 # 数据必须离线可用，默认强制走随包携带的本地 backup；最新表由后台刷新合并。
@@ -287,10 +299,183 @@ _LITELLM_MODEL_MAP_URLS = (
     "https://cdn.jsdelivr.net/gh/BerriAI/litellm@main/"
     "model_prices_and_context_window.json",
 )
+#: 缓存文件名带版本号：v1 只保留了带 ``max_input_tokens`` 的条目，生图、视频与
+#: 视觉能力条目被过滤掉了。换名让旧缓存自然失效，首次启动会重新拉一份完整表。
 _LITELLM_MODEL_MAP_CACHE = os.path.join(
-    BASE_DIR, "scholar_workspace", "litellm_model_cost.json")
+    BASE_DIR, "scholar_workspace", "litellm_model_cost_v2.json")
+#: 表的版本信息单独落一个 sidecar：表本身要保持 LiteLLM 原格式（纯 ``名称 → 条目``），
+#: 混进元数据键会让 ``model_cost`` 多出无法识别"模型"，也会破坏打包种子。
+_LITELLM_MODEL_MAP_META = os.path.join(
+    BASE_DIR, "scholar_workspace", "litellm_model_cost_v2.meta.json")
 _MODEL_MAP_LOADED = False
 _MODEL_MAP_LOCK = threading.Lock()
+
+#: 远程表条目数下限。CDN 截断或代理返回半包时仍是合法 JSON，只能靠规模判断；
+#: 低于这个数量视为"没拿全"，宁可继续用本地表，也不要用残表覆盖。
+_MODEL_MAP_MIN_ENTRIES = 500
+
+
+def _invalidate_litellm_indexes() -> None:
+    """新模型名要能被 ``get_model_info`` 找到：清掉 LiteLLM 的小写索引缓存。"""
+    try:
+        import litellm
+        invalidate = getattr(litellm.utils, "_invalidate_model_cost_lowercase_map", None)
+        if callable(invalidate):
+            invalidate()
+    except Exception as e:      # noqa: BLE001 - 私有接口变动不应影响主流程
+        logger.debug("LiteLLM model cost index invalidation skipped: %s", e)
+
+
+def _merge_litellm_model_cost(entries: Dict[str, Any]) -> int:
+    """把远程条目**逐键**并入 ``litellm.model_cost``，返回变更的字段数。
+
+    不用 ``dict.update`` 整条替换：上游表偶尔缺字段（``supports_vision``、
+    ``max_input_tokens``、``mode``），整条替换会把本地更完整的值抹掉，下一轮
+    预算推导与视觉判定就退化了。只覆盖远程明确给出的键。
+    """
+    try:
+        import litellm
+    except ImportError as e:
+        logger.debug("LiteLLM unavailable, skip model map merge: %s", e)
+        return 0
+
+    changed = 0
+    for name, entry in entries.items():
+        if not isinstance(entry, dict):
+            continue
+        current = litellm.model_cost.get(name)
+        if not isinstance(current, dict):
+            litellm.model_cost[name] = dict(entry)
+            changed += 1
+            continue
+        for key, value in entry.items():
+            if current.get(key) != value:
+                current[key] = value
+                changed += 1
+    if changed:
+        _invalidate_litellm_indexes()
+    return changed
+
+
+def _looks_complete(entries: Dict[str, Any]) -> bool:
+    """远程表是否完整到可以覆盖本地。
+
+    除绝对下限外再与本地表规模对比：本地表通常 7000+ 条，残表只有几百条，
+    比例判断能挡住"CDN 返回截断内容"这种最难察觉的失败。
+    """
+    if len(entries) < _MODEL_MAP_MIN_ENTRIES:
+        return False
+    try:
+        import litellm
+        baseline = len(litellm.model_cost)
+    except Exception:           # noqa: BLE001 - 拿不到本地规模就只信绝对下限
+        baseline = 0
+    if baseline and len(entries) < int(baseline * 0.6):
+        return False
+    return True
+
+
+#: 模型表元数据的 schema 版本。结构变化时递增，导入方据此判断兼容性。
+_MODEL_MAP_META_SCHEMA = 2
+
+
+def _now_iso() -> str:
+    """带时区偏移的 ISO 时间戳：跨机器比较新旧时不依赖本地时区。"""
+    return datetime.datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+def _file_mtime_iso(path: str) -> str:
+    """文件修改时间转本地 ISO；读不到时间就返回空串，由调用方回落到当前时间。"""
+    try:
+        stamp = datetime.datetime.fromtimestamp(os.path.getmtime(path)).astimezone()
+    except OSError:
+        return ""
+    return stamp.isoformat(timespec="seconds")
+
+
+def _parse_iso_epoch(value: Any) -> float:
+    """ISO 时间戳转 epoch；缺失或格式不认识返回 0（视为最旧）。"""
+    if not isinstance(value, str) or not value.strip():
+        return 0.0
+    text = value.strip().replace("Z", "+00:00")
+    try:
+        return datetime.datetime.fromisoformat(text).timestamp()
+    except ValueError:
+        return 0.0
+
+
+def _model_map_digest(models: Dict[str, Any]) -> str:
+    """表内容的稳定摘要（前 16 位），作为没有官方版本号时的等价版本。"""
+    payload = json.dumps(models, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()[:16]
+
+
+def _build_model_map_meta(models: Dict[str, Any], fetched_at: str = "") -> Dict[str, Any]:
+    return {
+        "schema": _MODEL_MAP_META_SCHEMA,
+        "fetched_at": fetched_at or _now_iso(),
+        "entry_count": len(models),
+        "digest": _model_map_digest(models),
+    }
+
+
+def _write_model_map_cache(models: Dict[str, Any]) -> bool:
+    """原子写模型表缓存；失败只记日志，调用方继续用内存里的表。"""
+    try:
+        os.makedirs(os.path.dirname(_LITELLM_MODEL_MAP_CACHE), exist_ok=True)
+        tmp = _LITELLM_MODEL_MAP_CACHE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(models, f)
+        os.replace(tmp, _LITELLM_MODEL_MAP_CACHE)
+        return True
+    except OSError as e:
+        logger.warning("Cache LiteLLM model map failed: %s", e)
+        return False
+
+
+def _write_model_map_meta(meta: Dict[str, Any]) -> None:
+    try:
+        os.makedirs(os.path.dirname(_LITELLM_MODEL_MAP_META), exist_ok=True)
+        tmp = _LITELLM_MODEL_MAP_META + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(meta, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, _LITELLM_MODEL_MAP_META)
+    except OSError as e:
+        logger.warning("Cache LiteLLM model map metadata failed: %s", e)
+
+
+def read_model_map_meta() -> Dict[str, Any]:
+    """当前模型表的版本信息（时间戳、条目数、内容摘要）。
+
+    读取顺序：sidecar → 由缓存文件合成并补写 sidecar。两者都没有返回空 dict，
+    界面据此显示"尚未缓存"。合成时算一次摘要，之后都命中 sidecar。
+    """
+    try:
+        with open(_LITELLM_MODEL_MAP_META, "r", encoding="utf-8") as f:
+            meta = json.load(f)
+        if isinstance(meta, dict) and meta.get("fetched_at"):
+            return meta
+    except (OSError, ValueError):
+        pass
+    try:
+        with open(_LITELLM_MODEL_MAP_CACHE, "r", encoding="utf-8") as f:
+            models = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(models, dict) or len(models) < _MODEL_MAP_MIN_ENTRIES:
+        return {}
+    meta = _build_model_map_meta(models, _file_mtime_iso(_LITELLM_MODEL_MAP_CACHE))
+    _write_model_map_meta(meta)
+    return meta
+
+
+def _clear_vision_static_cache() -> None:
+    """模型表更新后丢弃视觉能力的进程内静态缓存。"""
+    try:
+        from src.core.model_capabilities import clear_static_vision_cache
+        clear_static_vision_cache()
+    except Exception as e:      # noqa: BLE001 - 能力模块不可用不影响刷新
+        logger.debug("Vision static cache reset skipped: %s", e)
 
 
 def _seed_model_map_path() -> str:
@@ -301,11 +486,15 @@ def _seed_model_map_path() -> str:
     """
     try:
         from src.core.platform_env import app_resource_root
-        path = os.path.join(app_resource_root(), "scholar_workspace",
-                            "litellm_model_cost.json")
-        if os.path.abspath(path) == os.path.abspath(_LITELLM_MODEL_MAP_CACHE):
-            return ""
-        return path
+        root = os.path.join(app_resource_root(), "scholar_workspace")
+        # v2 是完整表（含生图/视频/视觉）；旧名的 v1 只含带窗口的条目，仅作兼容兜底。
+        for name in ("litellm_model_cost_v2.json", "litellm_model_cost.json"):
+            path = os.path.join(root, name)
+            if os.path.abspath(path) == os.path.abspath(_LITELLM_MODEL_MAP_CACHE):
+                continue
+            if os.path.isfile(path):
+                return path
+        return ""
     except Exception:
         return ""
 
@@ -333,12 +522,20 @@ def _load_cached_litellm_model_map() -> bool:
                     continue
                 with open(path, "r", encoding="utf-8") as f:
                     data = json.load(f)
-                if not isinstance(data, dict) or not data:
+                if not isinstance(data, dict) or len(data) < _MODEL_MAP_MIN_ENTRIES:
                     continue
-                import litellm
-                litellm.model_cost.update(data)
-                logger.info("Loaded LiteLLM model map from %s: %d entries",
-                            "bundled seed" if path == seed else "cache", len(data))
+                changed = _merge_litellm_model_cost(data)
+                if path == _LITELLM_MODEL_MAP_CACHE:
+                    # 旧包可能只有表没有 sidecar：补齐版本信息，供界面与配置束导出使用。
+                    if not os.path.isfile(_LITELLM_MODEL_MAP_META):
+                        _write_model_map_meta(_build_model_map_meta(data, _file_mtime_iso(path)))
+                else:
+                    # 种子表第一次被使用时落成本地缓存：只读资源根不能写，而导出配置束
+                    # 需要一份可写的表；下次启动也能直接命中缓存。
+                    _write_model_map_cache(data)
+                    _write_model_map_meta(_build_model_map_meta(data, _file_mtime_iso(path)))
+                logger.info("Loaded LiteLLM model map from %s: %d entries, %d changes",
+                            "bundled seed" if path == seed else "cache", len(data), changed)
                 return True
             except (OSError, ValueError):
                 continue
@@ -364,11 +561,17 @@ def ensure_litellm_model_map_fresh(max_age_days: int = 7) -> int:
 
 
 def fetch_litellm_model_map(timeout: int = 20) -> Dict[str, Any]:
-    """从官方源/大陆可用 CDN 拉取 model map；返回带输入窗口的条目。
+    """从官方源/大陆可用 CDN 拉取 model map；返回**完整**表。
+
+    不再只保留带 ``max_input_tokens`` 的条目：生图、视频、embedding 模型没有
+    上下文窗口，但它们的 ``mode`` / ``supports_vision`` 正是多模态能力的来源，
+    过滤掉等于把生图与视觉能力的更新关在门外。只剔除值不是 dict 的元数据键。
 
     ``timeout`` 是**整次回退链的总预算**，不是每个 URL 给一份：官方源
     超时会消耗预算，后面的 jsDelivr 只能用剩余时间，避免 4 个源串行拖到
     一分钟。单个源再限制为最多 8 秒，防止一个半开连接吃光全部预算。
+    任一源返回的表若条目数明显偏小（CDN 截断、代理半包），视为没拿全并继续
+    尝试下一个源；全部失败返回空 dict，调用方保持本地表不变。
     """
     try:
         from src.core.network_worker import create_robust_session
@@ -390,12 +593,15 @@ def fetch_litellm_model_map(timeout: int = 20) -> Dict[str, Any]:
             data = res.json()
             if not isinstance(data, dict) or not data:
                 continue
-            useful = {k: v for k, v in data.items()
-                      if isinstance(v, dict) and v.get("max_input_tokens")}
-            if useful:
-                logger.info("Fetched LiteLLM model map from %s: %d entries",
-                            url.split("/")[2], len(useful))
-                return useful
+            entries = {k: v for k, v in data.items() if isinstance(v, dict)}
+            if not _looks_complete(entries):
+                logger.warning(
+                    "LiteLLM model map from %s rejected (truncated or incomplete: %d entries).",
+                    url.split("/")[2], len(entries))
+                continue
+            logger.info("Fetched LiteLLM model map from %s: %d entries",
+                        url.split("/")[2], len(entries))
+            return entries
         except Exception as e:
             logger.debug("LiteLLM model map source failed (%s): %s",
                          url.split("/")[2], e)
@@ -405,31 +611,173 @@ def fetch_litellm_model_map(timeout: int = 20) -> Dict[str, Any]:
 def refresh_litellm_model_map(timeout: int = 20) -> int:
     """拉取 LiteLLM 官方 model_prices_and_context_window.json 并合并。
 
-    本地 LiteLLM 备份可能滞后（例如不包含 GPT-6 的 provider 变体）；这个
-    函数用应用自己的网络栈拉最新表，成功后写缓存并清空静态窗口缓存。
-    ``timeout`` 为整次回退链的总预算（默认 20 秒）。返回合并的条目数（失败 0）。
+    本地 LiteLLM 备份可能滞后（例如不包含新的多模态或生图模型）；这个函数用
+    应用自己的网络栈（因此走用户在设置里选的代理）拉最新表，成功后逐键合并、
+    写缓存，并清空上下文窗口与视觉能力的进程内缓存。
+
+    网络失败、超时、表不完整时只记日志并返回 0，本地表保持不变；调用方
+    （启动页、设置页按钮、打包脚本）不需要处理失败分支。``timeout`` 是整次
+    回退链的总预算。返回合并的条目数（失败 0）。
     """
-    useful = fetch_litellm_model_map(timeout=timeout)
-    if not useful:
-        logger.warning("Refresh LiteLLM model map failed: no source reachable.")
+    entries = fetch_litellm_model_map(timeout=timeout)
+    if not entries:
+        logger.warning("Refresh LiteLLM model map failed: no complete source reachable.")
         return 0
     try:
-        import litellm
-        litellm.model_cost.update(useful)
-        try:
-            os.makedirs(os.path.dirname(_LITELLM_MODEL_MAP_CACHE), exist_ok=True)
-            tmp = _LITELLM_MODEL_MAP_CACHE + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(useful, f)
-            os.replace(tmp, _LITELLM_MODEL_MAP_CACHE)
-        except OSError as e:
-            logger.warning("Cache LiteLLM model map failed: %s", e)
-        _static_context_window.cache_clear()
-        logger.info("Refreshed LiteLLM model map: %d entries", len(useful))
-        return len(useful)
+        with _MODEL_MAP_LOCK:
+            changed = _merge_litellm_model_cost(entries)
+            if _write_model_map_cache(entries):
+                _write_model_map_meta(_build_model_map_meta(entries))
+            _static_context_window.cache_clear()
+            _clear_vision_static_cache()
+        logger.info("Refreshed LiteLLM model map: %d entries, %d fields changed.",
+                    len(entries), changed)
+        return len(entries)
     except Exception as e:
         logger.warning("Refresh LiteLLM model map failed: %s", e)
         return 0
+
+
+def model_map_snapshot() -> Dict[str, Any]:
+    """配置束里的模型表载荷：``{"meta": ..., "models": ...}``，无缓存返回空 dict。
+
+    读取的是**磁盘上的缓存表**而不是进程内 ``litellm.model_cost``：后者已经与
+    随包内置表合并过，导出后会变成"本机 litellm 版本的快照"，而不是一份官方表。
+    """
+    try:
+        with open(_LITELLM_MODEL_MAP_CACHE, "r", encoding="utf-8") as f:
+            models = json.load(f)
+    except (OSError, ValueError) as e:
+        logger.debug("Model map snapshot unavailable: %s", e)
+        return {}
+    if not isinstance(models, dict) or len(models) < _MODEL_MAP_MIN_ENTRIES:
+        return {}
+    meta = read_model_map_meta()
+    if not meta.get("entry_count"):
+        meta["entry_count"] = len(models)
+    if not meta.get("digest"):
+        meta["digest"] = _model_map_digest(models)
+    return {"meta": meta, "models": models}
+
+
+def apply_model_map_snapshot(snapshot: Any) -> tuple:
+    """应用配置束里的模型表，返回 ``(status, detail)``。
+
+    ``status`` 取 ``applied`` / ``skipped`` / ``invalid``。只接受**比本地更新**的
+    版本：配置包可能来自旧机器或旧备份，用旧表覆盖当前表会让已经识别出的新模型
+    退回未知。新旧按 ``(fetched_at, entry_count)`` 比较；时间戳缺失一律拒绝，因为
+    无法判断新旧时本地表更可信。
+    """
+    if not isinstance(snapshot, dict):
+        return "invalid", "payload is not an object"
+    models = snapshot.get("models")
+    meta = snapshot.get("meta")
+    if not isinstance(models, dict) or not isinstance(meta, dict):
+        return "invalid", "missing models or meta"
+    if len(models) < _MODEL_MAP_MIN_ENTRIES:
+        return "invalid", f"only {len(models)} entries"
+    incoming_at = _parse_iso_epoch(meta.get("fetched_at"))
+    if incoming_at <= 0:
+        return "invalid", "no usable timestamp"
+    incoming_count = int(meta.get("entry_count") or len(models))
+
+    with _MODEL_MAP_LOCK:
+        local = read_model_map_meta()
+        local_at = _parse_iso_epoch(local.get("fetched_at"))
+        local_count = int(local.get("entry_count") or 0)
+        if local_at and (incoming_at, incoming_count) <= (local_at, local_count):
+            return "skipped", "local table is not older"
+
+        changed = _merge_litellm_model_cost(models)
+        _write_model_map_cache(models)
+        applied = dict(meta)
+        applied["schema"] = _MODEL_MAP_META_SCHEMA
+        applied["entry_count"] = len(models)
+        applied.setdefault("digest", _model_map_digest(models))
+        _write_model_map_meta(applied)
+        _static_context_window.cache_clear()
+        _clear_vision_static_cache()
+
+    logger.info("Imported LiteLLM model map: %d entries, %d fields changed.",
+                len(models), changed)
+    return "applied", f"{len(models)} entries, {changed} fields"
+
+
+#: 表示"同一模型的不同发布变体"的后缀；查表时去掉它们再看同族。
+_VARIANT_SUFFIXES = ("-latest", "-preview", "-stable")
+
+#: 日期尾巴：-0731、-20260501、-2026-05-01。查表时去掉。
+_DATE_TAIL_RE = re.compile(r"(?:-\d{8}|-\d{4}-\d{2}-\d{2}|-\d{4})$")
+
+
+def _normalize_model_key(name: str) -> str:
+    """把模型名归一到可比较的形式：小写、分隔符统一、去掉发布后缀与日期尾巴。
+
+    只用于**查表**，不用于写回配置：``deepseek-flash``、``DeepSeek/DeepSeek.Flash``、
+    ``deepseek-flash-latest`` 在元数据里指同一族，用户填的名字与表里的键经常只差
+    这几处，不做归一化就会当成"未知模型"。
+    """
+    text = (name or "").strip().lower()
+    if not text:
+        return ""
+    text = text.replace("_", "-").replace(".", "-").replace(" ", "-")
+    while True:
+        trimmed = text
+        for suffix in _VARIANT_SUFFIXES:
+            if trimmed.endswith(suffix) and len(trimmed) > len(suffix):
+                trimmed = trimmed[: -len(suffix)]
+        trimmed = _DATE_TAIL_RE.sub("", trimmed)
+        if not trimmed or trimmed == text:
+            break
+        text = trimmed
+    return text
+
+
+def _model_name_candidates(model_name: str) -> list:
+    """模型名的查表候选，按"精确 → 去 provider 前缀 → 归一化"排序。
+
+    末两项是兜底：LiteLLM 里同一个模型常同时存在 ``deepseek/deepseek-flash`` 与
+    ``deepseek-flash-latest``，用户配置里写的往往是裸名。归一化只在匹配时用，
+    命中后返回的仍是表里的原始键。
+    """
+    name = (model_name or "").strip().lower()
+    if not name:
+        return []
+    candidates = [name]
+
+    def push(value: str) -> None:
+        if value and value not in candidates:
+            candidates.append(value)
+
+    if "/" in name:
+        push(name.rsplit("/", 1)[-1])
+    push(_normalize_model_key(name))
+    if "/" in name:
+        provider, tail = name.rsplit("/", 1)
+        push(f"{provider}/{_normalize_model_key(tail)}")
+    return candidates
+
+
+def _family_match(candidates, key: str) -> bool:
+    """表键是否与候选同族。
+
+    判据从严到宽：末段归一化后完全相等 → 同前缀（xxx / xxx-xxx）→ 去掉分隔符后
+    完全相等（``gpt-4o`` 与 ``gpt4o``）。最后一条只认"整名一致"，不做包含匹配，
+    避免把 ``gpt-4`` 误配到 ``gpt-4-something-else`` 之外的无关模型。
+    """
+    last = _normalize_model_key(str(key).rsplit("/", 1)[-1])
+    if not last:
+        return False
+    squashed_last = last.replace("-", "")
+    for candidate in candidates:
+        target = _normalize_model_key(candidate).rsplit("/", 1)[-1]
+        if not target:
+            continue
+        if last == target or last.startswith(target + "-"):
+            return True
+        if squashed_last == target.replace("-", ""):
+            return True
+    return False
 
 
 @lru_cache(maxsize=1024)
@@ -440,15 +788,10 @@ def _static_context_window(model_name, resolve_aliases: bool = True) -> int:
     处理别名。仍未知返回 **0**（UI 显示 Unknown）；内部预算的安全默认值由
     :func:`src.core.model_capabilities.resolve_window` 单独处理。
     """
-    name = (model_name or "").strip().lower()
-    if not name:
+    candidates = _model_name_candidates(model_name)
+    if not candidates:
         return 0
     _load_cached_litellm_model_map()
-    candidates = [name]
-    if "/" in name:
-        stripped = name.rsplit("/", 1)[-1]
-        if stripped and stripped not in candidates:
-            candidates.append(stripped)
 
     litellm_value = _litellm_context_window(candidates, resolve_aliases=False)
     if litellm_value > 0:
@@ -462,9 +805,7 @@ def _static_context_window(model_name, resolve_aliases: bool = True) -> int:
         for key, info in litellm.model_cost.items():
             if not isinstance(info, dict):
                 continue
-            last = str(key).rsplit("/", 1)[-1].lower()
-            if not any(last == c or last.startswith(c + "-")
-                       or last.startswith(c + ".") for c in candidates):
+            if not _family_match(candidates, key):
                 continue
             try:
                 value = int(info.get("max_input_tokens") or 0)
@@ -491,6 +832,106 @@ def litellm_context_window(model_name: str, resolve_aliases: bool = False) -> in
     （保留用户声明/provider 实测/安全默认）。
     """
     return _static_context_window(model_name, resolve_aliases)
+
+
+def litellm_model_entry(model_name: str) -> Tuple[str, Dict[str, Any]]:
+    """模型在 LiteLLM 合并表里的原始条目，返回 ``(命中键, 条目)``。
+
+    查表顺序与上下文窗口一致：原名 → 去 provider 前缀 → 同族变体。找不到返回
+    ``("", {})``。调用方（设置页探测、开发者配置视图）据此展示原始能力字段。
+    """
+    candidates = _model_name_candidates(model_name)
+    if not candidates:
+        return "", {}
+    _load_cached_litellm_model_map()
+    try:
+        import litellm
+    except ImportError:
+        return "", {}
+
+    for candidate in candidates:
+        entry = litellm.model_cost.get(candidate)
+        if isinstance(entry, dict) and entry:
+            return str(candidate), entry
+
+    best_key = ""
+    best_entry: Dict[str, Any] = {}
+    for key, entry in litellm.model_cost.items():
+        if not isinstance(entry, dict) or not entry:
+            continue
+        if not _family_match(candidates, key):
+            continue
+        if not best_key or len(str(key)) < len(best_key):
+            best_key, best_entry = str(key), entry
+    return best_key, best_entry
+
+
+def litellm_max_output(model_name: str) -> int:
+    """模型在 LiteLLM 表里的最大输出 token；未知返回 0（不猜）。"""
+    _key, entry = litellm_model_entry(model_name)
+    if not entry:
+        return 0
+    for field in ("max_output_tokens", "max_tokens"):
+        try:
+            value = int(entry.get(field) or 0)
+        except (TypeError, ValueError):
+            value = 0
+        if value > 0:
+            return value
+    return 0
+
+
+#: 媒体能力键（也是界面展示顺序）：输入/输出的图像、视频、音频。
+MEDIA_CAPABILITY_KEYS = ("image_input", "image_output", "video_input",
+                         "video_output", "audio_input", "audio_output")
+
+
+def media_capabilities(model_name: str) -> Optional[Dict[str, bool]]:
+    """从 LiteLLM 条目推导 6 项媒体能力，供界面展示与媒体路由共用。
+
+    LiteLLM 表里新旧两套字段都要认：
+
+    * 新版 ``supported_modalities`` / ``supported_output_modalities``——视频与
+      音频输出主要靠这两个列表描述，**没有** ``supports_video_output`` 字段；
+    * 旧版布尔 ``supports_vision`` / ``supports_video_input`` / ``supports_audio_*``；
+    * 主用途 ``mode``（``image_generation`` / ``image_edit`` / ``video_generation`` /
+      ``audio_speech`` / ``audio_transcription``）。
+
+    表里查不到该模型时返回 ``None``：**"查不到"不等于"不支持"**。界面要分开显示
+    （未知 ≠ 不支持），路由侧按"未声明就可能支持"处理——先用主模型，真调用失败
+    再由 ``AgentRuntime._generate_media`` 换模型重试。
+    """
+    _key, entry = litellm_model_entry(model_name)
+    if not entry:
+        return None
+
+    def modalities(field: str) -> set:
+        raw = entry.get(field)
+        if isinstance(raw, (list, tuple, set)):
+            return {str(item).strip().lower() for item in raw if str(item).strip()}
+        return set()
+
+    inputs = modalities("supported_modalities")
+    outputs = modalities("supported_output_modalities")
+    mode = str(entry.get("mode") or "").strip().lower()
+
+    def flag(field: str) -> bool:
+        return entry.get(field) is True
+
+    return {
+        "image_input": flag("supports_vision") or "image" in inputs,
+        "image_output": (mode in ("image_generation", "image_edit")
+                         or "image" in outputs),
+        "video_input": flag("supports_video_input") or "video" in inputs,
+        "video_output": mode == "video_generation" or "video" in outputs,
+        # TTS 条目的 supported_modalities 里也带 "audio"（参考音色等），但主用途是
+        # 文本 → 音频，把它显示成"能识别音频"会误导；只有显式声明或转录模型才算。
+        "audio_input": (flag("supports_audio_input")
+                        or mode == "audio_transcription"
+                        or ("audio" in inputs and mode != "audio_speech")),
+        "audio_output": (flag("supports_audio_output")
+                         or mode == "audio_speech" or "audio" in outputs),
+    }
 
 
 def derive_context_budgets(context_window: int) -> dict:

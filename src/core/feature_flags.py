@@ -21,6 +21,17 @@ EXTERNAL_TOOLS_SETTINGS_SECTION_ENABLED = False
 #: 不决定工具过滤入口的存亡（见下一个开关）。
 EXTERNAL_TOOLS_CHAT_TOGGLE_ENABLED = False
 
+#: MCP 服务端工具是否允许进入模型工具池。
+#:
+#: 关闭时**后端**也拒绝：``ChatGenerationTask`` 不再把 ``MCPManager`` 收集到的
+#: schema 放进 ``raw_tools``，无论调用方是界面还是 HTTP API。与上面两个只管界面
+#: 入口的开关不同，这个开关是硬闸——API 请求里 ``use_external_tools=true`` 也
+#: 不会让外部 MCP 工具出现在模型面前。
+#:
+#: 用户导入的本地 Skill 脚本不受影响：那是本机进程内执行、经过安全分析的代码，
+#: 与"连接外部 MCP 服务器"是两件事，故仍由 ``use_external_tools`` 单独控制。
+MCP_SERVER_TOOLS_ENABLED = False
+
 #: 聊天输入区的工具过滤多选下拉（勾选本轮要用的内置学术工具）。
 #:
 #: 与 :data:`EXTERNAL_TOOLS_CHAT_TOGGLE_ENABLED` 解耦：内置学术工具是零延迟的

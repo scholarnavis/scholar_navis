@@ -12,16 +12,14 @@ Two test categories:
       chat (visible to the user, never sent to the LLM), while the actual
       prompt drives the real agent pipeline (tool selection -> execution ->
       provenance -> plot rendering).
-    * Functional tests — run in-process against the core modules directly
-      (R detection, skill gating, syntax/import sanity, file-type knowledge,
-      text-viewer render dispatch, overlay-scrollbar visibility, attachment
-      wiring, bubble typography + glued-list repair, reference integrity and
-      title italics, history-replay chunking). No AI involved. Checks that only
-      need pure functions never create a window and never touch user data.
-      Two checks deliberately stay OUT of Run All because they need the real
-      world: the live literature-trust check (network + DOI resolution) and the
-      paywalled full-text handover (a human downloads the PDF into the picker
-      window, which the task thread waits on).
+    * Functional tests — run in-process as 7 merged offline suites (R & Bioenv,
+      Literature & Refs, Storage & Config, Tools & Media, Attachments & Reader,
+      HITL & Cards, Chat UI & Restore). No AI involved. Checks that only
+      need pure functions run concurrently in a thread pool while UI probe checks
+      run on the Qt main thread, never touching user data. Specialized checks
+      (Render Preview, Citation Click-Through, live Literature Trust, AI Tool
+      Selection, Full Text Fetch, Bioenv Install, LiteLLM Config) stay out of
+      Run All because they inject into Chat, use live network/AI, or inspect UI.
 
 Design principles:
     * High cohesion: one test = one focused method; no cross-deps.
@@ -34,17 +32,20 @@ Design principles:
 
 from __future__ import annotations
 
-import ast
 import base64
+import datetime
 import hashlib
 import json
 import logging
 import os
+import platform
 import re
+import sys
 import tempfile
 import threading
 import time
 
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import quote
 
@@ -52,8 +53,10 @@ from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (
     QCheckBox,
+    QFileDialog,
     QGridLayout,
     QLabel,
+    QMenu,
     QPushButton,
     QRadioButton,
 )
@@ -64,6 +67,12 @@ from src.ui.components.dialog import BaseDialog
 from src.ui.components.source_code_viewer import SourceCodeViewer
 
 logger = logging.getLogger("UI.DeveloperDialog")
+
+#: 面板输出的日志通道：开发者模式的每一行同时写进日志文件与系统日志面板。
+#: 固定 DEBUG 等级，且显式设定自身等级——否则用户把全局日志等级设为 INFO 后，
+#: 这些行会被丢弃，事后复盘时面板已清空、日志里也找不到。
+_dev_log = logging.getLogger("DeveloperMode")
+_dev_log.setLevel(logging.DEBUG)
 
 # AI tests: each entry pairs a display-only note (shown to the user, NOT sent
 # to the LLM) with the actual prompt (sent to the LLM to drive real tool use).
@@ -130,13 +139,13 @@ AI_TESTS = {
             "takeaways and cite every claim with the references."
         ),
     },
-    "image_upload_vision": {
+    "image_attachment": {
         "note": (
-            "Developer test: exercising the <b>image attachment + vision</b> path. "
+            "Developer test: exercising the <b>image attachment</b> path. "
             "A synthetic PNG is attached and sent with the prompt. Expected: the "
-            "image is mounted natively (vision-capable model) or routed through the "
-            "vision model (image-to-text), then a text answer describing the image. "
-            "If the backend rejects image input, a friendly error panel should appear."
+            "image is mounted natively to the main model, then a text answer "
+            "describing the image. If the backend rejects image input, the unified "
+            "friendly error panel should appear."
         ),
         "prompt": (
             "Please analyze the attached image and describe its key contents, "
@@ -507,8 +516,14 @@ PREVIEW_DEMO_TOML = (
 
 #: "Literature Trust" 按钮的两态文案。**唯一定义处**：创建、后台运行中、收尾三处
 #: 都引用它，避免按钮文字与运行状态说明各写一份而漂移。
+RUNALL_BTN_IDLE = "Run All"
+RUNALL_BTN_RUNNING = "Run All (running…)"
+RBIO_BTN_IDLE = "R & Bioenv"
+RBIO_BTN_RUNNING = "R & Bioenv (running…)"
 LITTRUST_BTN_IDLE = "Literature Trust (live)"
 LITTRUST_BTN_RUNNING = "Literature Trust (running…)"
+TOOLSEL_BTN_IDLE = "AI: Tool Selection"
+TOOLSEL_BTN_RUNNING = "Tool Selection (running…)"
 
 #: 取全文自检里交给抽取子代理的问题。样例文章各不相同，问法必须与具体论文无关。
 DEV_FULLTEXT_QUESTION = (
@@ -537,6 +552,12 @@ class _DevLogStream(QObject):
     sig_line = Signal(str, str)
     #: 后台自检结束（无论成功或异常），用于恢复按钮状态
     sig_finished = Signal()
+    #: 工具选择自检结束。与 ``sig_finished`` 分开，两条自检各自恢复自己的按钮
+    sig_toolsel_finished = Signal()
+    #: Run All 并发批处理结束
+    sig_runall_finished = Signal()
+    #: R & Bioenv 并发专测结束
+    sig_rbio_finished = Signal()
 
 
 class DeveloperDialog(BaseDialog):
@@ -544,23 +565,38 @@ class DeveloperDialog(BaseDialog):
 
     def __init__(self, main_window=None, parent=None):
         # ``main_window`` routes AI tests into the real Chat panel.
-        super().__init__(parent or main_window, title="Developer Mode", width=760)
+        # 初始高度预算 620：自检按钮多，按内容理想高度会把窗口顶到屏高 85%，
+        # 剩下的内容交给滚动区，用户需要时再拖大。
+        super().__init__(parent or main_window, title="Developer Mode", width=760,
+                         resizable=True, height=620)
         self.main_window = main_window
 
         self.setWindowTitle("Developer Mode")
         self.setObjectName("DeveloperDialog")
 
-        #: 按钮组登记：(按钮列表, 列数)。对话框宽度由它们的真实文字宽度反推
-        #: （见 _fit_width_to_buttons），保证按钮文字永远不被截断。
+        #: 按钮组登记：``{"buttons", "grid", "max_cols", "cols"}``。每组的实际
+        #: 列数按当前可用宽度重算（见 :meth:`_relayout_button_groups`），窗口变窄
+        #: 时自动减少列数，而不是把按钮压到文字宽度以下或裁掉右侧内容。
         self._btn_groups: list = []
 
+        #: 线程局部日志缓冲：并发批处理中的后台任务把日志写入各自缓冲，再按套件顺序回放
+        self._tls = threading.local()
+        #: Run All 并发监视线程
+        self._runall_thread: threading.Thread | None = None
+        #: R & Bioenv 并发检查线程
+        self._rbio_thread: threading.Thread | None = None
         #: 联网自检的后台线程与它的回传通道（见 _test_literature_source_trust）
         self._littrust_thread: threading.Thread | None = None
         #: 生信前缀安装线程（见 _test_bioenv_prefix）
         self._bioenv_install_thread: threading.Thread | None = None
+        #: 工具选择自检线程（见 _test_tool_selection）：会真实调用模型，故不在 Run All 内
+        self._toolsel_thread: threading.Thread | None = None
         self._dev_stream = _DevLogStream(self)
         self._dev_stream.sig_line.connect(self._log)
         self._dev_stream.sig_finished.connect(self._on_littrust_finished)
+        self._dev_stream.sig_toolsel_finished.connect(self._on_toolsel_finished)
+        self._dev_stream.sig_runall_finished.connect(self._on_runall_finished)
+        self._dev_stream.sig_rbio_finished.connect(self._on_rbio_finished)
 
         # --- Title ---
         self.title_lbl = QLabel("Developer Mode")
@@ -583,7 +619,7 @@ class DeveloperDialog(BaseDialog):
         self.btn_ai_plot = self._make_btn("AI: Plot (bubble)", lambda: self._ai_test("plot_bubble"))
         self.btn_ai_prov = self._make_btn("AI: Provenance", lambda: self._ai_test("provenance_chain"))
         self.btn_ai_lit = self._make_btn("AI: Literature (Breadth)", lambda: self._ai_test("literature_breadth"))
-        self.btn_ai_img = self._make_btn("AI: Image Vision", lambda: self._ai_test("image_upload_vision"))
+        self.btn_ai_img = self._make_btn("AI: Image Attachment", lambda: self._ai_test("image_attachment"))
         # 第二行：human-in-the-loop（ask_user / deep plan 卡）与非图片附件、
         # 参考文献编号链路（真实检索 + 编号一致性核对）
         self.btn_ai_ask = self._make_btn("AI: Ask-User (HITL)",
@@ -606,56 +642,33 @@ class DeveloperDialog(BaseDialog):
 
         # --- Functional tests ---
         self.content_layout.addWidget(self._section_label("Functional Tests"))
-        # 离线纯函数 / 接口断言：不启动引擎、不创建窗口、不碰用户数据
-        self.btn_all = self._make_btn("Run All", self._run_all)
-        self.btn_r = self._make_btn("R Engine", self._test_r_engine)
-        self.btn_prov = self._make_btn("Provenance (module)", self._test_provenance)
-        self.btn_skill = self._make_btn("Skill Gate", self._test_skill_gate)
-        self.btn_syntax = self._make_btn("Syntax/Import", self._test_syntax)
-        self.btn_lit = self._make_btn("Literature Merge", self._test_literature_merge)
-        self.btn_img = self._make_btn("Image Pipeline", self._test_image_pipeline)
-        # 交互卡与对话区状态。Deep Plan Card 不依赖 AI / 网络，点击立即完成
-        # "组件行为 + 气泡渲染链路"全量自检；History Restore 覆盖分片回灌 + 快照闸口。
-        self.btn_deep_card = self._make_btn("Deep Plan Card", self._test_deep_plan_card)
-        self.btn_hitl = self._make_btn("HITL Pipeline", self._test_hitl_pipeline)
+        # 7 个合并离线套件（Run All 并发执行：纯 Python / 子进程进线程池，UI 探针留主线程）
+        self.btn_all = self._make_btn(RUNALL_BTN_IDLE, self._run_all)
+        self.btn_r_bio = self._make_btn(RBIO_BTN_IDLE, self._test_r_and_bioenv)
+        self.btn_lit_refs = self._make_btn("Literature & Refs", self._test_literature_and_refs)
+        self.btn_storage_cfg = self._make_btn("Storage & Config", self._test_storage_and_config)
+        self.btn_tools_media = self._make_btn("Tools & Media", self._test_tools_and_media)
+        self.btn_attach_reader = self._make_btn("Attachments & Reader",
+                                                self._test_attachments_and_reader)
+        self.btn_hitl = self._make_btn("HITL & Cards", self._test_hitl_and_cards)
+        self.btn_chat_ui = self._make_btn("Chat UI & Restore", self._test_chat_ui_and_restore)
+        # 独立专测 / 工具视图：含面板注入、联网检索、真实 LLM 路由、人工交付 PDF、
+        # 百兆前缀下载或模型表查看，故意保持独立、不进 Run All。
         self.btn_render = self._make_btn("Render Preview", self._test_render_preview)
-        self.btn_restore = self._make_btn("History Restore", self._test_history_restore)
-        # 附件与阅读链路自检（可上传类型 / 文本查看器渲染分派 / 滚动条可见性 /
-        # 附件芯片接线 / 排版 / 引用编号与反捏造审计 / 引文点击）
-        self.btn_filetypes = self._make_btn("File Types", self._test_file_types)
-        self.btn_textviewer = self._make_btn("Text Viewer", self._test_text_viewer_render)
-        self.btn_scrollbar = self._make_btn("Scrollbar Theme", self._test_scrollbar_theme)
-        self.btn_attachwire = self._make_btn("Attachment Wiring", self._test_attachment_wiring)
-        self.btn_typography = self._make_btn("Chat Typography", self._test_chat_typography)
-        self.btn_refnum = self._make_btn("Reference Numbering", self._test_reference_citations)
-        self.btn_refint = self._make_btn("Reference Integrity", self._test_reference_integrity)
-        self.btn_storage = self._make_btn("Storage Round-Trip", self._test_storage_roundtrip)
         self.btn_citeclick = self._make_btn("Citation Click-Through", self._test_citation_click)
-        # 引用可信性。Integrity 为离线反捏造审计（进 Run All）；Literature Trust 会
-        # 发起**真实检索 + DOI 解析**，故独立成按钮、不进 Run All，避免默认自检占用
-        # 网络与配额，且它必须跑在后台线程（见 _test_literature_source_trust）。
         self.btn_littrust = self._make_btn(LITTRUST_BTN_IDLE,
                                            self._test_literature_source_trust)
-        self.btn_uiinter = self._make_btn("UI Copy / Drag-Scroll",
-                                          self._test_ui_copy_scroll)
-        # 付费墙取全文。样例优先取本机 RSS 缓存里的付费墙文章，没有订阅时回退到随包
-        # 分发的内置样例（见 src.core.fulltext_samples），因此分发后也能测。链路要人工
-        # 去浏览器下载 PDF 并交回窗口，所以它独立成按钮、不进 Run All。
+        self.btn_toolsel = self._make_btn(TOOLSEL_BTN_IDLE, self._test_tool_selection)
         self.btn_fulltext = self._make_btn("Full Text Fetch", self._test_fulltext_fetch)
-        # 生信工具层。离线自检进 Run All；安装前缀会联网下载数百 MB，独立成按钮
-        # 且在后台线程里跑，避免把对话框卡住数分钟。
-        self.btn_bioenv = self._make_btn("Bioinformatics", self._test_bioenv)
         self.btn_bioenv_install = self._make_btn("Bioenv Install (network)",
                                                  self._test_bioenv_prefix)
+        self.btn_litellm_cfg = self._make_btn("LiteLLM Model Config",
+                                              self._show_litellm_model_config)
         self.content_layout.addLayout(self._button_grid(
-            (self.btn_all, self.btn_r, self.btn_prov, self.btn_skill,
-             self.btn_syntax, self.btn_lit, self.btn_img,
-             self.btn_deep_card, self.btn_hitl, self.btn_render, self.btn_restore,
-             self.btn_filetypes, self.btn_textviewer, self.btn_scrollbar,
-             self.btn_attachwire, self.btn_typography, self.btn_refnum,
-             self.btn_refint, self.btn_storage, self.btn_citeclick,
-             self.btn_littrust, self.btn_uiinter, self.btn_fulltext,
-             self.btn_bioenv, self.btn_bioenv_install),
+            (self.btn_all, self.btn_r_bio, self.btn_lit_refs, self.btn_storage_cfg,
+             self.btn_tools_media, self.btn_attach_reader, self.btn_hitl, self.btn_chat_ui,
+             self.btn_render, self.btn_citeclick, self.btn_littrust, self.btn_toolsel,
+             self.btn_fulltext, self.btn_bioenv_install, self.btn_litellm_cfg),
             cols=4))
 
         # --- Output area（专属源码/日志输出控件：固定最大高度 + 独立滚动条、
@@ -666,6 +679,11 @@ class DeveloperDialog(BaseDialog):
             collapsed=False,
             max_height=420,
         )
+        # 复制与落盘都带环境摘要：贴日志求助时最先被追问的是版本、平台与模型。
+        # 摘要只出现在复制/保存的文本里，面板本身保持纯日志。
+        self.txt_output.set_copy_provider(self._log_bundle_text)
+        self.txt_output.add_tool_button("Save", self._save_log)
+        self._install_log_context_menu()
         self.content_layout.addWidget(self.txt_output, 1)
 
         # 按按钮的真实文字宽度定宽：BaseDialog 是固定宽度对话框，宽度不够时 Qt 只能
@@ -712,70 +730,162 @@ class DeveloperDialog(BaseDialog):
         for lbl in self._section_labels:
             lbl.setStyleSheet(section_style)
 
+        # 主题会改字体度量，按钮宽度随之变化：按当前可用宽度重新分配列数。
+        if getattr(self, "_btn_groups", None):
+            self._relayout_button_groups()
+
     def _make_btn(self, text, handler) -> QPushButton:
         """自检按钮：**最小宽度 = 文字宽度**（+ 余量），因此任何一行都不会切字。
 
         QPushButton 的 sizeHint 已经含样式表的内边距与边框，取它作最小宽度即可；
         额外加的 8px 是给字体渲染差异与主题切换后的内边距变化留的余量。
+        点击一律经 :meth:`_run_action`：先清空上一次运行的输出，再看本次结果。
         """
         btn = QPushButton(text)
         btn.setCursor(Qt.PointingHandCursor)
-        btn.clicked.connect(handler)
+        btn.clicked.connect(lambda _checked=False, h=handler: self._run_action(h))
         btn.setMinimumWidth(btn.sizeHint().width() + 8)
         return btn
 
+    def _run_action(self, handler):
+        """所有调试按钮的唯一入口：清掉上一次运行的输出后执行本次动作。
+
+        这样每次运行只看到本次产生的信息，不需要每个自检方法自己记得清屏。
+        """
+        self._clear()
+        handler()
+
     def _button_grid(self, buttons, cols: int) -> QGridLayout:
-        """把按钮排成"每行 ``cols`` 个"的网格，并登记宽度需求。
+        """把按钮排成网格，``cols`` 是**上限**，实际列数随可用宽度收缩。
 
         为什么不用单行 ``QHBoxLayout``：一行塞 7~8 个按钮时 Qt 会把每个按钮压缩到
-        低于文字宽度（截断成 "Citation Click-Thro"），而网格 + 按钮最小宽度让每一行
-        自己折行，文字始终完整。
+        低于文字宽度（截断成 "Citation Click-Thro"）。网格 + 按钮最小宽度保证每行
+        折行，窗口变窄时由 :meth:`_relayout_button_groups` 自动减少列数。
         """
         buttons = list(buttons)
         grid = QGridLayout()
         grid.setSpacing(8)
+        group = {
+            "buttons": buttons,
+            "grid": grid,
+            "max_cols": max(1, int(cols)),
+            "cols": 0,
+        }
+        self._btn_groups.append(group)
+        self._relayout_grid(group, group["max_cols"])
+        return grid
+
+    @staticmethod
+    def _button_cell_width(buttons) -> int:
+        """一组按钮所需的单列宽度：取最宽按钮的最小宽度。"""
+        return max(
+            (max(btn.minimumWidth(), btn.sizeHint().width()) for btn in buttons),
+            default=0)
+
+    def _relayout_grid(self, group, cols: int) -> None:
+        """按 ``cols`` 重排一组按钮；列数未变时直接返回，避免重复布局。"""
+        if group["cols"] == cols:
+            return
+        buttons, grid = group["buttons"], group["grid"]
+        for btn in buttons:
+            grid.removeWidget(btn)
+        # 清掉上一次可能设置过的末列弹性，再按新列数重新留白。
+        for column in range(max(group["max_cols"], cols) + 1):
+            grid.setColumnStretch(column, 0)
         for index, btn in enumerate(buttons):
             grid.addWidget(btn, index // cols, index % cols)
         # 末列右侧留一列弹性：按钮保持自然宽度并左对齐，不被拉伸成大间距
         grid.setColumnStretch(cols, 1)
-        self._btn_groups.append((buttons, cols))
-        return grid
+        group["cols"] = cols
 
-    def _fit_width_to_buttons(self):
-        """按各按钮组的真实文字宽度决定对话框宽度（不超过屏幕的 90%）。
+    def _cols_that_fit(self, buttons, avail: int, max_cols: int) -> int:
+        """从列数上限往下试，返回第一组能在 ``avail`` 内排完的列数。
 
-        ``BaseDialog`` 用 ``setFixedWidth`` 锁定宽度，内容最小宽度超出时 Qt 只能裁剪
-        （历史症状：按钮文字被切掉）。这里按"每列最宽按钮之和 + 间距 + 内容边距"算出
-        所需宽度，取最大值与当前目标宽度的较大者——因此既不会裁字，也不会无谓变宽。
+        不能按"最宽按钮 × 列数"估：同一行的按钮宽度差异很大（``AI: Reference
+        Numbering (real search)`` 远宽于 ``AI: Provenance``），那样会把明明放得下
+        4 列的一组压成 2 列。这里按真实列宽（该列最宽按钮）累加后判定。
         """
-        needed = 0
-        for buttons, cols in self._btn_groups:
+        gap = 8
+        for cols in range(min(max_cols, len(buttons)), 0, -1):
             col_w = [0] * cols
             for index, btn in enumerate(buttons):
-                # 取"布局绝不会压到的下限"：minimumWidth（_make_btn 已设为文字宽度
-                # + 余量），缺省时退回 sizeHint。用 sizeHint 会在按钮被显式加宽
-                # （如字体变大后重设最小宽度）时低估需求。
-                col_w[index % cols] = max(col_w[index % cols],
-                                          btn.minimumWidth(), btn.sizeHint().width())
-            needed = max(needed, sum(col_w) + 8 * max(0, cols - 1))
-        if not needed:
-            return
+                width = max(btn.minimumWidth(), btn.sizeHint().width())
+                col_w[index % cols] = max(col_w[index % cols], width)
+            total = sum(col_w) + gap * (cols - 1)
+            if total <= avail:
+                return cols
+        return 1
 
-        # content_layout 左右各 24px 边距 + 少量余量（滚动条占位、字体渲染差异）
-        target = int(needed) + 48 + 16
+    def _relayout_button_groups(self) -> None:
+        """按内容区当前宽度决定每组列数：不小于 1，不大于登记的上限。"""
+        if not self._btn_groups:
+            return
+        margin = self.content_layout.contentsMargins()
+        avail = max(120, self.content_widget.width() - margin.left() - margin.right())
+        for group in self._btn_groups:
+            buttons = group["buttons"]
+            if not buttons:
+                continue
+            cols = self._cols_that_fit(buttons, avail, group["max_cols"])
+            if cols != group["cols"]:
+                logger.debug("Button group relayout: %d buttons -> %d columns "
+                             "(available %dpx).", len(buttons), cols, avail)
+            self._relayout_grid(group, cols)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        # 构造期 resize 也可能触发：此时按钮组尚未登记，直接跳过。
+        if getattr(self, "_btn_groups", None):
+            self._relayout_button_groups()
+
+    def _fit_width_to_buttons(self):
+        """把最小宽度抬到"最宽单个按钮 + 内容边距"，不再锁死窗口总宽。
+
+        历史实现按"每列最宽按钮之和"算总宽并 ``setFixedWidth``：既让窗口默认就
+        很宽，又因为固定宽度导致用户无法拖动改变。列数自适应之后，最窄约束只需
+        保证单个按钮放得下；初始宽度保持构造时给的 760。
+        """
+        widest = 0
+        for group in self._btn_groups:
+            widest = max(widest, self._button_cell_width(group["buttons"]))
+        if not widest:
+            return
+        margin = self.content_layout.contentsMargins()
+        needed = widest + margin.left() + margin.right() + 16
         screen = QGuiApplication.primaryScreen()
         if screen is not None:
-            target = min(target, int(screen.availableGeometry().width() * 0.9))
-        target = max(int(self._target_width), target)
-        if target != self._target_width:
-            logger.debug("Developer dialog width widened to %dpx (button groups=%d).",
-                         target, len(self._btn_groups))
-            self._target_width = target
-            self.setFixedWidth(target)
+            needed = min(needed, int(screen.availableGeometry().width() * 0.9))
+        if needed > self.minimumWidth():
+            logger.debug("Developer dialog minimum width raised to %dpx.", needed)
+            self.setMinimumWidth(needed)
+            self._target_width = max(int(self._target_width), needed)
 
     def _log(self, msg: str, level: str = "INFO"):
+        """面板与日志的双写出口：面板是即时视图，日志是可留存的副本。
+
+        后台线程若运行在 :meth:`_run_buffered` 内，先落入当前线程的本地缓冲，
+        收尾后再经 :meth:`_emit_dev_log` 按套件顺序回放到主线程，既避免并发交错，
+        也不让工作线程触碰任何 Qt 控件。
+        """
+        buf = getattr(self._tls, "log_buffer", None)
+        if buf is not None:
+            buf.append((msg, level))
+            return
         prefix = {"INFO": "[ ]", "OK": "[OK]", "FAIL": "[FAIL]", "WARN": "[!!]"}.get(level, "[ ]")
         self.txt_output.append(f"{prefix} {msg}")
+        _dev_log.debug("[%s] %s", level, msg)
+
+    def _run_buffered(self, fn) -> list[tuple[str, str]]:
+        """在工作线程中执行 ``fn()`` 并隔离捕获其 ``_log`` 输出。"""
+        buf: list[tuple[str, str]] = []
+        self._tls.log_buffer = buf
+        try:
+            fn()
+        except Exception as e:
+            buf.append((f"{getattr(fn, '__name__', 'test')} crashed: {type(e).__name__}: {e}", "FAIL"))
+        finally:
+            self._tls.log_buffer = None
+        return buf
 
     def _emit_dev_log(self, msg: str, level: str = "INFO"):
         """后台线程写日志的**唯一**入口：只发信号，绝不直接碰控件。
@@ -790,6 +900,84 @@ class DeveloperDialog(BaseDialog):
 
     def _clear(self):
         self.txt_output.clear()
+
+    # ------------------------------------------------------------------ #
+    #  Copy / save the output
+    # ------------------------------------------------------------------ #
+    def _log_bundle_text(self) -> str:
+        """面板日志 + 环境摘要，供复制与落盘共用。
+
+        贴日志求助时最先被追问的是版本、平台与所用模型，这里补一次。摘要不进
+        面板，避免日志自己污染自己。
+        """
+        from src.core.version import __version__
+
+        model = "-"
+        try:
+            from src.core.config_manager import ConfigManager
+            cfg = self._resolve_main_llm_config(ConfigManager()) or {}
+            model = f"{cfg.get('name') or '-'} / {cfg.get('model_name') or '-'}"
+        except Exception as e:      # 配置读不出来也必须能复制日志
+            logger.debug("Log bundle: model config unavailable (%s)", e)
+
+        header = "\n".join((
+            f"Scholar Navis {__version__}",
+            f"generated {datetime.datetime.now().astimezone().isoformat(timespec='seconds')}",
+            f"platform {platform.platform()}",
+            f"python {platform.python_version()}",
+            f"model {model}",
+            "-" * 64,
+            "",
+        ))
+        return f"{header}\n{self.txt_output.code()}"
+
+    def _save_log(self):
+        """把带摘要的完整输出写到用户选定的文件。"""
+        from src.core import BASE_DIR
+
+        default = (Path(BASE_DIR) / "logs"
+                   / f"developer_{datetime.datetime.now():%Y%m%d_%H%M%S}.txt")
+        target, _ = QFileDialog.getSaveFileName(
+            self, "Save Developer Output", str(default),
+            "Text (*.txt);;All files (*)")
+        if not target:
+            return
+        try:
+            path = Path(target)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(self._log_bundle_text(), encoding="utf-8")
+        except OSError as e:
+            self._log(f"Save failed: {type(e).__name__}: {e}", "FAIL")
+            return
+        self._log(f"Saved to {path}", "OK")
+
+    def _install_log_context_menu(self):
+        """日志区右键菜单：只读控件默认菜单缺少全选与清空，长日志不好操作。"""
+        editor = self.txt_output.editor()
+        editor.setContextMenuPolicy(Qt.CustomContextMenu)
+        editor.customContextMenuRequested.connect(self._show_log_menu)
+
+    def _show_log_menu(self, pos):
+        editor = self.txt_output.editor()
+        menu = QMenu(editor)
+        act_copy = menu.addAction("Copy selection")
+        act_copy.setEnabled(editor.textCursor().hasSelection())
+        act_all = menu.addAction("Copy all with environment info")
+        act_select = menu.addAction("Select all")
+        menu.addSeparator()
+        act_save = menu.addAction("Save to file...")
+        act_clear = menu.addAction("Clear")
+        chosen = menu.exec(editor.mapToGlobal(pos))
+        if chosen is act_copy:
+            editor.copy()
+        elif chosen is act_all:
+            self.txt_output.copy_all()
+        elif chosen is act_select:
+            editor.selectAll()
+        elif chosen is act_save:
+            self._save_log()
+        elif chosen is act_clear:
+            self._clear()
 
     # ------------------------------------------------------------------ #
     #  AI tests (route to real Chat panel)
@@ -968,7 +1156,7 @@ class DeveloperDialog(BaseDialog):
     # ------------------------------------------------------------------ #
     #  Functional tests
     # ------------------------------------------------------------------ #
-    def _test_reference_citations(self, clear: bool = True):
+    def _test_reference_citations(self):
         """引用编号自检：生成期全部隐藏 + 收尾按出现顺序定稿为 1..K。
 
         这条链路的硬约束有两条，必须同时成立：
@@ -980,8 +1168,6 @@ class DeveloperDialog(BaseDialog):
         断言因此覆盖：内部号与 token 的形态、隐藏函数对四种写法的处理、定稿时的
         排序 / 改写 / 未登记编号抹除 / 思考块处理，以及最终列表编号与条目一致。
         """
-        if clear:
-            self._clear()
         self._log("--- Reference Numbering (hidden while streaming, 1..K by appearance) ---",
                   "INFO")
         try:
@@ -1096,7 +1282,7 @@ class DeveloperDialog(BaseDialog):
         except Exception as e:
             self._log(f"Reference numbering test failed: {e}", "FAIL")
 
-    def _test_reference_integrity(self, clear: bool = True):
+    def _test_reference_integrity(self):
         """反捏造审计（离线）：参考文献列表里的每一条都必须有出处。
 
         列表条目只可能来于"工具受理过的来源"，逐条钉死其不可捏造性：
@@ -1109,8 +1295,6 @@ class DeveloperDialog(BaseDialog):
 
         联网核查（DOI 解析、标题年份比对）见 Literature Trust (live)。
         """
-        if clear:
-            self._clear()
         self._log("--- Reference Integrity (anti-fabrication) ---", "INFO")
         fails = []
         try:
@@ -1255,7 +1439,7 @@ class DeveloperDialog(BaseDialog):
 
             # 6c) 工具调用步骤的"我先检索…"属于过程：收尾要折进过程面板，不能冒充正文。
             from src.core.agent.runtime import _fold_narration
-            folded = _fold_narration("前言\nI'll gather evidence.\n\n## 结论\nPKS1[1]。",
+            folded = _fold_narration("前言\nI'll gather evidence.\n\n## 结论\n蓝光激活 phot1 并调控 PKS1 定位 [1]。",
                                      ["I'll gather evidence."])
             if "<mcp_process>I'll gather evidence.</mcp_process>" not in folded:
                 fails.append("tool-step narration must be folded into the process panel")
@@ -1366,7 +1550,7 @@ class DeveloperDialog(BaseDialog):
                   "Literature Trust (live) can disprove it over the network.", "WARN")
         self._log("Reference integrity test PASSED.", "OK")
 
-    def _test_storage_roundtrip(self, clear: bool = True):
+    def _test_storage_roundtrip(self):
         """存储往返自检：历史库与导出归档都必须原样带回引用、书签、组件与标签。
 
         这是"参考文献不能在历史 / 导入导出里丢"的机器可验证版本，覆盖三层：
@@ -1383,8 +1567,6 @@ class DeveloperDialog(BaseDialog):
         测试全程使用临时目录（临时改写各模块的 ``BASE_DIR``），结束后恢复：
         自检不许在用户的真实工作区里留下数据库或资产副本。
         """
-        if clear:
-            self._clear()
         self._log("--- Storage Round-Trip (history DB / archive / legacy) ---", "INFO")
         fails = []
         temp_root = tempfile.mkdtemp(prefix="scholar_navis_storage_")
@@ -1554,7 +1736,7 @@ class DeveloperDialog(BaseDialog):
             fails.append("history: messages survived clear_tab")
         return fails
 
-    def _test_citation_click(self, clear: bool = True):
+    def _test_citation_click(self):
         """引文点击链路测试：离线断言 + 注入真实 Chat 面板供手动点击。
 
         Part A（离线）逐段钉住"引用能点、点了有内容、换机器也有内容"这条链路：
@@ -1572,8 +1754,6 @@ class DeveloperDialog(BaseDialog):
         Part B（可视）把带引用的假对话注入 Chat 面板，由用户实际悬停 / 点击。与
         Render Preview 同理**不进 Run All**：它会切换主窗口页面，批量跑时是意外副作用。
         """
-        if clear:
-            self._clear()
         self._log("--- Citation Click-Through (inline [n] / hover card / detail panel) ---",
                   "INFO")
         fails = []
@@ -1696,7 +1876,7 @@ class DeveloperDialog(BaseDialog):
         except Exception as e:
             self._log(f"Failed to inject the citation demo: {e}", "FAIL")
 
-    def _test_ui_copy_scroll(self, clear: bool = True):
+    def _test_ui_copy_scroll(self):
         """UI 交互自检：图表文字可复制、悬停卡未核实标记、超宽块拖选自动滚动。
 
         这三项都是"不点就不知道坏没坏"的交互，用真实控件在自检里跑一遍：
@@ -1708,8 +1888,6 @@ class DeveloperDialog(BaseDialog):
         图表实际取文字要靠 WebEngine 完成页面加载，等 5 秒；超时只记 WARN（无头或
         受限环境可能起不来 WebEngine），不影响其余断言。
         """
-        if clear:
-            self._clear()
         self._log("--- UI Interactions (copy / drag-scroll / unverified mark) ---", "INFO")
         import time as _time
 
@@ -1867,7 +2045,7 @@ class DeveloperDialog(BaseDialog):
         self._log("Mermaid labels are selectable and 'Copy Text' fills the clipboard.", "OK")
         self._log("UI interaction test PASSED.", "OK")
 
-    def _test_history_restore(self, clear: bool = True):
+    def _test_history_restore(self):
         """历史回灌自检：分片推进契约 + 加载遮罩 + 快照写入闸口。
 
         起因：恢复上次对话曾整段同步跑在 UI 线程（逐条重建气泡、渲染正文），期间事件
@@ -1886,8 +2064,6 @@ class DeveloperDialog(BaseDialog):
         第 1、3 项是纯 Python 断言；第 2 项用真实控件探针（``WA_DontShowOnScreen``，
         不弹窗）。整轮只读：第 3 项把落盘函数临时换成记录器，绝不写用户数据。
         """
-        if clear:
-            self._clear()
         self._log("--- History Restore (chunked replay / loading overlay / snapshot gate) ---",
                   "INFO")
         fails = []
@@ -2028,7 +2204,7 @@ class DeveloperDialog(BaseDialog):
                   f"History restore FAILED: {', '.join(fails)}",
                   "OK" if not fails else "FAIL")
 
-    def _test_literature_source_trust(self, clear: bool = True):
+    def _test_literature_source_trust(self):
         """文献检索可信性检查（**联网**）：真实检索 -> 逐条核查 -> 核查表格。
 
         本方法只负责"起线程 + 交代活儿"，核查在
@@ -2052,8 +2228,6 @@ class DeveloperDialog(BaseDialog):
         if self._littrust_thread is not None and self._littrust_thread.is_alive():
             self._log("Literature Trust is already running; wait for it to finish.", "WARN")
             return
-        if clear:
-            self._clear()
         self._log("--- Literature Source Trust (live retrieval) ---", "INFO")
         self._log("Running on a background thread — the window stays responsive.", "INFO")
         self.btn_littrust.setEnabled(False)
@@ -2202,57 +2376,69 @@ class DeveloperDialog(BaseDialog):
             return "warn", f"HTTP {code}"
 
         self._emit_dev_log("", "INFO")
+        self._emit_dev_log(
+            f"Verifying {len(records)} source(s) concurrently (DOI + URL)...", "INFO")
         self._emit_dev_log(_col("#", 3) + _col("ID", 5) + _col("年", 6) + _col("DOI/URL", 34)
                            + _col("结论", 8) + "说明", "INFO")
-        summary = {"ok": 0, "warn": 0, "suspect": 0}
+
+        # 预先单线程完成注册表查表，再把所有 DOI / URL 请求并发打出去
+        prepared = []
         for i, (rec, ann) in enumerate(zip(records, annotated), 1):
-            title = str(rec.get("title") or "")
-            year = str(rec.get("year") or rec.get("publication_year") or "").strip()
-            doi = str(rec.get("doi") or "")
-            url = str(rec.get("url") or "")
             ref_id = ann.get("_mcp_cite_id")
-            notes, verdict = [], "ok"
-            # 长回答：每条记录检查前先报进度（后台线程里最慢的就是这两次网络往返）
-            self._emit_dev_log(f"Checking {i}/{len(records)}: {title[:72] or '(no title)'}",
-                               "INFO")
-
-            def _worse(level):
-                nonlocal verdict
-                rank = {"ok": 0, "warn": 1, "suspect": 2}
-                if rank[level] > rank[verdict]:
-                    verdict = level
-
-            if not title:
-                _worse("suspect"); notes.append("无标题")
-            if not (len(year) == 4 and year.isdigit() and 1500 <= int(year) <= 2100):
-                _worse("warn"); notes.append(f"年份异常({year or '空'})")
-            if not doi and not url:
-                _worse("warn"); notes.append("无 DOI/URL")
-
-            # 编号与来源一对一对齐
             item = reg.lookup(int(ref_id)) if isinstance(ref_id, int) else None
-            if item is None:
-                _worse("suspect"); notes.append("未注入引用编号")
-            elif not (_title_agrees(item.title, title) or (url and item.url == url)):
-                _worse("suspect"); notes.append("编号落回的来源与检索条目不一致")
+            prepared.append((i, rec, ref_id, item))
 
-            doi_level, doi_note = _check_doi(doi, title, year)
-            _worse({"ok": "ok", "missing": "suspect", "mismatch": "suspect",
-                    "no-doi": "warn", "error": "warn"}[doi_level])
-            notes.append(doi_note)
+        summary = {"ok": 0, "warn": 0, "suspect": 0}
+        with ThreadPoolExecutor(max_workers=min(8, max(1, len(prepared) * 2))) as pool:
+            pending = []
+            for i, rec, ref_id, item in prepared:
+                title = str(rec.get("title") or "")
+                year = str(rec.get("year") or rec.get("publication_year") or "").strip()
+                doi = str(rec.get("doi") or "")
+                url = str(rec.get("url") or "")
+                target_url = url or (item.url if item else "")
+                f_doi = pool.submit(_check_doi, doi, title, year)
+                f_url = pool.submit(_check_url, target_url)
+                pending.append((i, title, year, doi, url, ref_id, item, f_doi, f_url))
 
-            _target_url = url or (item.url if item else "")
-            url_level, url_note = _check_url(_target_url)
-            _worse({"ok": "ok", "warn": "warn", "no-url": "warn", "error": "warn"}[url_level])
-            if url_note:
-                notes.append(url_note)
+            for i, title, year, doi, url, ref_id, item, f_doi, f_url in pending:
+                notes, verdict = [], "ok"
 
-            summary[verdict] += 1
-            self._emit_dev_log(
-                _col(i, 3) + _col(ref_id if ref_id is not None else "-", 5)
-                + _col(year, 6) + _col(doi or url or "-", 34)
-                + _col(verdict.upper(), 8) + "; ".join(notes),
-                "OK" if verdict == "ok" else ("WARN" if verdict == "warn" else "FAIL"))
+                def _worse(level):
+                    nonlocal verdict
+                    rank = {"ok": 0, "warn": 1, "suspect": 2}
+                    if rank[level] > rank[verdict]:
+                        verdict = level
+
+                if not title:
+                    _worse("suspect"); notes.append("无标题")
+                if not (len(year) == 4 and year.isdigit() and 1500 <= int(year) <= 2100):
+                    _worse("warn"); notes.append(f"年份异常({year or '空'})")
+                if not doi and not url:
+                    _worse("warn"); notes.append("无 DOI/URL")
+
+                # 编号与来源一对一对齐
+                if item is None:
+                    _worse("suspect"); notes.append("未注入引用编号")
+                elif not (_title_agrees(item.title, title) or (url and item.url == url)):
+                    _worse("suspect"); notes.append("编号落回的来源与检索条目不一致")
+
+                doi_level, doi_note = f_doi.result()
+                _worse({"ok": "ok", "missing": "suspect", "mismatch": "suspect",
+                        "no-doi": "warn", "error": "warn"}[doi_level])
+                notes.append(doi_note)
+
+                url_level, url_note = f_url.result()
+                _worse({"ok": "ok", "warn": "warn", "no-url": "warn", "error": "warn"}[url_level])
+                if url_note:
+                    notes.append(url_note)
+
+                summary[verdict] += 1
+                self._emit_dev_log(
+                    _col(i, 3) + _col(ref_id if ref_id is not None else "-", 5)
+                    + _col(year, 6) + _col(doi or url or "-", 34)
+                    + _col(verdict.upper(), 8) + "; ".join(notes),
+                    "OK" if verdict == "ok" else ("WARN" if verdict == "warn" else "FAIL"))
 
         self._emit_dev_log("", "INFO")
         self._emit_dev_log(f"Checked {len(records)} record(s): "
@@ -2274,7 +2460,7 @@ class DeveloperDialog(BaseDialog):
     # ------------------------------------------------------------------ #
     #  Full text fetch (paywalled paper; needs a manual PDF download)
     # ------------------------------------------------------------------ #
-    def _test_fulltext_fetch(self, clear: bool = True):
+    def _test_fulltext_fetch(self):
         """付费墙"获取全文"端到端自检（要人工下载 PDF，故不进 Run All）。
 
         链路与生产**完全同一条**：``AgentRuntime._handle_request_fulltext`` 调用注入的
@@ -2286,8 +2472,6 @@ class DeveloperDialog(BaseDialog):
         子代理的提示词与库里的原文是否正确"。真实模型跑完整链路请用 AI 测试里的
         "AI: Full Text Fetch (paywall)"。
         """
-        if clear:
-            self._clear()
         self._log("--- Full Text Fetch (paywalled sample) ---", "INFO")
 
         samples, origin = resolve_samples(limit=5)
@@ -2516,43 +2700,608 @@ class DeveloperDialog(BaseDialog):
         return checks
 
     def _run_all(self):
-        self._clear()
-        self._log("=== Run All Functional Tests ===", "INFO")
-        self._test_syntax(clear=False)
-        # 纯函数 / 接口断言先跑：不启动引擎、不创建窗口，代价最低
-        self._test_file_types(clear=False)
-        self._test_text_viewer_render(clear=False)
-        self._test_scrollbar_theme(clear=False)
-        self._test_attachment_wiring(clear=False)
-        self._test_chat_typography(clear=False)
-        self._test_skill_gate(clear=False)
-        self._test_r_engine(clear=False)
-        # 生信工具层：清单/解析/分类/help 前置/端到端，离线可跑
-        self._test_bioenv(clear=False)
-        self._test_provenance(clear=False)
-        self._test_literature_merge(clear=False)
-        self._test_reference_citations(clear=False)
-        # 反捏造审计：纯函数断言，离线可跑，必须进默认自检
-        self._test_reference_integrity(clear=False)
-        # 存储往返：历史库 / 归档 / 旧容器兼容，全部在临时目录里跑
-        self._test_storage_roundtrip(clear=False)
-        # UI 交互自检：图表复制、悬停卡标记、超宽块拖选自动滚动
-        self._test_ui_copy_scroll(clear=False)
-        # 历史回灌：分片推进契约、加载遮罩、快照闸口（纯断言 + 控件探针，离线）
-        self._test_history_restore(clear=False)
-        self._test_image_pipeline(clear=False)
-        self._test_deep_plan_card(clear=False)
-        self._test_hitl_pipeline(clear=False)
-        self._log("=== All functional tests finished ===", "INFO")
+        """并发执行全部 7 组离线自检。
 
-    def _test_bioenv(self, clear: bool = True):
+        纯 Python / 子进程（R、Bioenv、文献检索归并、存储/配置往返、工具池、附件静态校验）
+        放进后台线程池并行，同时主线程立即执行需要 Qt 控件的 UI 探针；唯一共享到
+        ``chat_session`` 的 ``_test_history_restore`` 等 ``f_storage`` 结束后再跑，
+        保证零竞态。
+        """
+        if (self._runall_thread is not None and self._runall_thread.is_alive()) or (
+                self._rbio_thread is not None and self._rbio_thread.is_alive()):
+            self._log("A parallel functional run is already active.", "WARN")
+            return
+
+        t0 = time.monotonic()
+        self._log("=== Run All Functional Tests (parallel) ===", "INFO")
+
+        # 先在主线程预热单例与带 Qt 引用的模块，避免工作线程竞争懒加载
+        from src.core.config_manager import ConfigManager
+        from src.core.skill_manager import SkillManager
+        from src.core.theme_manager import ThemeManager
+        from src.ui.components import citation_popup  # noqa: F401
+
+        ConfigManager()
+        ThemeManager()
+        SkillManager.get_instance()
+
+        self.btn_all.setEnabled(False)
+        self.btn_all.setText(RUNALL_BTN_RUNNING)
+        self.btn_r_bio.setEnabled(False)
+
+        executor = ThreadPoolExecutor(max_workers=6)
+        f_r = executor.submit(self._run_buffered, self._test_r_engine)
+        f_bio = executor.submit(self._run_buffered, self._test_bioenv)
+        f_lit = executor.submit(self._run_buffered, self._test_literature_and_refs)
+        f_storage = executor.submit(self._run_buffered, self._test_storage_roundtrip)
+        f_cfg = executor.submit(self._run_buffered, self._test_config_roundtrip)
+        f_toolpool = executor.submit(self._run_buffered, self._test_tool_pool)
+        f_attach_pure = executor.submit(self._run_buffered, self._test_attachments_pure)
+        bg_tasks = [
+            f_r, f_bio, f_lit, f_storage, f_cfg, f_toolpool, f_attach_pure,
+        ]
+
+        # 与后台池同步执行的主线程 UI 探针（含创建 QWidget / QTextDocument 的排版自检）
+        try:
+            self._test_image_pipeline()
+            self._test_text_viewer_render()
+            self._test_chat_typography()
+            self._test_hitl_and_cards()
+            self._test_scrollbar_theme()
+            self._test_ui_copy_scroll()
+            # history_restore 会临时替换 chat_session.save_tab，等 storage 线程结束再跑
+            f_storage.result()
+            self._test_history_restore()
+        except Exception as e:
+            self._log(f"Main-thread UI suite crashed: {type(e).__name__}: {e}", "FAIL")
+
+        def _watcher():
+            try:
+                for fut in bg_tasks:
+                    try:
+                        lines = fut.result()
+                    except Exception as exc:
+                        self._emit_dev_log(
+                            f"Background worker failed: {type(exc).__name__}: {exc}", "FAIL")
+                        continue
+                    for msg, level in lines:
+                        self._emit_dev_log(msg, level)
+            finally:
+                executor.shutdown(wait=True)
+                elapsed = time.monotonic() - t0
+                self._emit_dev_log(
+                    f"=== All functional tests finished in {elapsed:.2f}s ===", "INFO")
+                self._emit_runall_done()
+
+        self._runall_thread = threading.Thread(
+            target=_watcher, name="dev-run-all", daemon=True)
+        self._runall_thread.start()
+
+    def _emit_runall_done(self):
+        try:
+            self._dev_stream.sig_runall_finished.emit()
+        except RuntimeError:
+            pass
+
+    def _on_runall_finished(self):
+        self.btn_all.setEnabled(True)
+        self.btn_all.setText(RUNALL_BTN_IDLE)
+        self.btn_r_bio.setEnabled(True)
+
+    def _test_r_and_bioenv(self):
+        """合并套件：R Engine + Bioinformatics（并发后台执行）。"""
+        if (self._rbio_thread is not None and self._rbio_thread.is_alive()) or (
+                self._runall_thread is not None and self._runall_thread.is_alive()):
+            self._log("R & Bioenv check is already running.", "WARN")
+            return
+
+        t0 = time.monotonic()
+        self._log("=== R & Bioenv (parallel) ===", "INFO")
+        from src.core.skill_manager import SkillManager
+
+        SkillManager.get_instance()
+        self.btn_r_bio.setEnabled(False)
+        self.btn_r_bio.setText(RBIO_BTN_RUNNING)
+
+        def _worker():
+            try:
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    f_r = pool.submit(self._run_buffered, self._test_r_engine)
+                    f_bio = pool.submit(self._run_buffered, self._test_bioenv)
+                    for fut in (f_r, f_bio):
+                        for msg, level in fut.result():
+                            self._emit_dev_log(msg, level)
+            except Exception as e:
+                self._emit_dev_log(f"R & Bioenv failed: {type(e).__name__}: {e}", "FAIL")
+            finally:
+                elapsed = time.monotonic() - t0
+                self._emit_dev_log(f"=== R & Bioenv finished in {elapsed:.2f}s ===", "INFO")
+                self._emit_rbio_done()
+
+        self._rbio_thread = threading.Thread(
+            target=_worker, name="dev-r-bioenv", daemon=True)
+        self._rbio_thread.start()
+
+    def _emit_rbio_done(self):
+        try:
+            self._dev_stream.sig_rbio_finished.emit()
+        except RuntimeError:
+            pass
+
+    def _on_rbio_finished(self):
+        self.btn_r_bio.setEnabled(True)
+        self.btn_r_bio.setText(RBIO_BTN_IDLE)
+
+    def _test_literature_and_refs(self):
+        """合并套件：引用编号 + 反捏造审计 + 多库去重归并 + 证据链模块。"""
+        self._test_reference_citations()
+        self._test_reference_integrity()
+        self._test_literature_merge()
+        self._test_provenance()
+
+    def _test_storage_and_config(self):
+        """合并套件：会话/归档存储往返 + 全局配置导入导出往返。"""
+        self._test_storage_roundtrip()
+        self._test_config_roundtrip()
+
+    def _test_tools_and_media(self):
+        """合并套件：工具池/技能门控 + 图片附件与错误映射管道。"""
+        self._test_tool_pool()
+        self._test_image_pipeline()
+
+    def _test_attachments_pure(self):
+        """附件链路纯 Python 校验（不实例化 Qt 控件，可在工作线程并发运行）。"""
+        self._test_file_types()
+        self._test_attachment_wiring()
+
+    def _test_attachments_and_reader(self):
+        """合并套件：文件类型 + 附件芯片接线 + 排版规格 + 文本查看器分派。"""
+        self._test_attachments_pure()
+        self._test_chat_typography()
+        self._test_text_viewer_render()
+
+    def _test_hitl_and_cards(self):
+        """合并套件：HITL 工具与 AskUser 卡 + DeepPlan 卡及其气泡渲染。"""
+        self._test_hitl_pipeline()
+        self._test_deep_plan_card()
+
+    def _test_chat_ui_and_restore(self):
+        """合并套件：滚动条主题可见性 + 复制/拖选交互 + 历史分片回灌与遮罩。"""
+        self._test_scrollbar_theme()
+        self._test_ui_copy_scroll()
+        self._test_history_restore()
+
+    def _show_litellm_model_config(self):
+        """打开模型表视图：版本、规模、能力分布与当前主模型条目。
+
+        不是自检，不写日志，也不改任何配置：只把 ``token_estimator`` 已经在用的
+        那张表摊开，便于确认"新模型识别不出来"到底卡在表还是卡在调用参数。
+        """
+        from src.core.config_manager import ConfigManager
+        from src.ui.components.litellm_config_dialog import LiteLLMConfigDialog
+
+        main_cfg = self._resolve_main_llm_config(ConfigManager()) or {}
+        dialog = LiteLLMConfigDialog(
+            self, main_model=str(main_cfg.get("model_name") or ""))
+        dialog.exec()
+
+    def _test_config_roundtrip(self):
+        """配置读写与导入导出覆盖检查。
+
+        两段，证明的东西不同：
+
+        1. 内存段：对每个分区模拟"导出 → JSON → 拆出密钥 → 合并 → 读回"，证明
+           导出包字段完整、导入不丢键。口径与真实链路同源（``build_bundle`` +
+           ``secrets_store``），通过即代表本地导出、WebDAV 上传与导入三条路径的
+           字段兼容性成立；
+        2. 落盘段：在临时目录里真写、真读同一份内容，并断言明文里没有密钥残留、
+           ``secrets.json`` 权限为 0600。前一段证明"内容对"，这一段证明"文件本身
+           写得进、读得回"。
+
+        读的都是**已保存**的配置：导入导出也只认磁盘状态，界面上的未保存改动不在
+        包内（见 ``build_bundle`` 的说明）。全程不写用户的 ``config/``。
+        """
+        self._log("=== Config Round-Trip (field coverage + on-disk write/read) ===", "INFO")
+        try:
+            from src.core.config_bundle import audit_roundtrip
+            from src.core.config_manager import ConfigManager
+
+            config = ConfigManager()
+            llm_configs = config.load_llm_configs()
+            report = audit_roundtrip(config, llm_configs)
+        except Exception as e:      # noqa: BLE001 - 审计自身失败要显示原因而不是静默
+            self._log(f"Audit could not run: {type(e).__name__}: {e}", "FAIL")
+            return
+
+        failed: set = set()
+        for section in report["sections"]:
+            name = section["name"]
+            if section["error"]:
+                failed.add(name)
+                self._log(f"{name}: round-trip raised {section['error']}", "FAIL")
+                continue
+            diffs = section["diffs"]
+            if diffs:
+                failed.add(name)
+                self._log(f"{name}: {len(diffs)} field(s) not preserved across "
+                          f"export/import", "FAIL")
+                for diff in diffs[:20]:
+                    self._log(f"    {diff}", "FAIL")
+                if len(diffs) > 20:
+                    self._log(f"    ... {len(diffs) - 20} more", "WARN")
+            else:
+                self._log(f"{name}: {section['fields']} field(s) preserved", "OK")
+
+        self._log("bundle sections: " + ", ".join(report["bundle_keys"]), "INFO")
+        self._log("by design (not in bundle): " + ", ".join(report["excluded"]), "INFO")
+
+        self._log("--- on-disk round-trip (temporary directory) ---", "INFO")
+        try:
+            from src.core.config_bundle import audit_disk_roundtrip
+            from src.core.secrets_store import SECRETS_FILE_MODE
+
+            disk = audit_disk_roundtrip(config, llm_configs)
+        except Exception as e:      # noqa: BLE001
+            failed.add("disk")
+            self._log(f"Disk audit could not run: {type(e).__name__}: {e}", "FAIL")
+            disk = None
+
+        if disk is not None:
+            for section in disk["sections"]:
+                name = f"{section['name']} (disk)"
+                if section["error"]:
+                    failed.add(name)
+                    self._log(f"{name}: write/read raised {section['error']}", "FAIL")
+                    continue
+                if section["diffs"]:
+                    failed.add(name)
+                    self._log(f"{name}: {len(section['diffs'])} field(s) not preserved "
+                              f"on disk", "FAIL")
+                    for diff in section["diffs"][:20]:
+                        self._log(f"    {diff}", "FAIL")
+                    if len(section["diffs"]) > 20:
+                        self._log(f"    ... {len(section['diffs']) - 20} more", "WARN")
+                else:
+                    self._log(f"{name}: {section['fields']} field(s) preserved", "OK")
+                for leak in section["leaks"]:
+                    failed.add(name)
+                    self._log(f"{name}: {leak}", "FAIL")
+            if not disk["secrets_written"]:
+                failed.add("secrets.json")
+                self._log("secrets.json (disk): could not be written", "FAIL")
+            elif disk["secret_mode_ok"]:
+                self._log(f"secrets.json (disk): mode {disk['secret_mode']}", "OK")
+            else:
+                failed.add("secrets.json")
+                self._log(f"secrets.json (disk): mode {disk['secret_mode']}, "
+                          f"expected {SECRETS_FILE_MODE:04o}", "FAIL")
+
+        if failed:
+            self._log(f"Config round-trip FAILED for {len(failed)} section(s).", "FAIL")
+        else:
+            self._log("Config round-trip OK for every section.", "OK")
+
+    # ------------------------------------------------------------------ #
+    #  Tool pool / routing
+    # ------------------------------------------------------------------ #
+    #: 工具选择自检的探测题。期望值是集合：同一意图允许多个等价工具命中。
+    _TOOL_SELECTION_CASES = (
+        ("Find recent papers about phototropism in Arabidopsis.",
+         {"search_academic_literature"}),
+        ("Get the open-access full text of DOI 10.1038/s41467-021-00000-0 and report "
+         "its sample size.", {"fetch_paper_fulltext"}),
+        ("Which KEGG pathways is the Arabidopsis gene AT1G01010 annotated in?",
+         {"query_kegg_database"}),
+        ("Show the known protein-protein interactions of Arabidopsis FT (FLOWERING "
+         "LOCUS T).", {"analyze_systems_network"}),
+        ("Map the Arabidopsis gene symbols AT1G01010 and AT1G65480 to UniProt "
+         "accessions.", {"uniprot_id_mapping"}),
+        ("Find JASPAR binding motifs for Arabidopsis flowering-time transcription "
+         "factors.", {"search_jaspar_motifs"}),
+        ("Where has Arabidopsis thaliana been recorded in GBIF?",
+         {"search_gbif_occurrences"}),
+        # 路由自检是单轮无历史的，题目必须自带数据；否则模型只能 ask_user
+        # 追问表格在哪，失败原因是用例设计而不是工具描述或工具池。
+        ("Turn this differential expression table into a volcano plot: "
+         "AT1G01010 log2FC=2.1 padj=0.001; AT1G65480 log2FC=-1.4 padj=0.01; "
+         "AT2G01234 log2FC=0.2 padj=0.8.",
+         {"plot_chart", "propose_plot_plan"}),
+    )
+
+    #: 内置工具池每请求的 token 上限。超过说明描述又长回去了。
+    _TOOL_POOL_TOKEN_BUDGET = 6500
+
+    def _test_tool_pool(self):
+        """工具池自检：来源分布、MCP 闸门、恒驻工具、描述口径、上下文成本。
+
+        组装走 ``src.core.agent.tool_pool.build_tool_pool``，与 ``ChatGenerationTask``
+        同一条路径，因此这里通过就代表模型真正收到的池符合预期。MCP 闸门用假
+        manager 覆盖开/关两态，不依赖是否真的连上了服务器。
+        """
+        self._log("=== Tool Pool & Schema ===", "INFO")
+        try:
+            import json
+            import re
+            from src.core.agent.tool_pool import ALWAYS_TOOL_KEYS, build_tool_pool
+            from src.core.feature_flags import MCP_SERVER_TOOLS_ENABLED
+            from src.core.skill_manager import SkillManager
+            from src.core.token_estimator import estimate_tokens
+        except Exception as e:      # 导入失败要显示原因，而不是静默跳过
+            self._log(f"Cannot import tool pool: {type(e).__name__}: {e}", "FAIL")
+            return
+
+        class _FakeMCP:
+            """只验证闸门：一个工具、一个 server，不需要真的连接。"""
+
+            tool_schemas = {
+                "fake": {
+                    "type": "function",
+                    "server": "FakeServer",
+                    "function": {
+                        "name": "mcp__fake__ping",
+                        "description": "ping",
+                        "parameters": {"type": "object", "properties": {}},
+                    },
+                },
+            }
+
+        failed = 0
+
+        def check(ok: bool, text: str):
+            nonlocal failed
+            if not ok:
+                failed += 1
+            self._log(text, "OK" if ok else "FAIL")
+
+        try:
+            skill_mgr = SkillManager.get_instance()
+            full = build_tool_pool(skill_mgr, None, use_academic=True, academic_tags=None,
+                                   use_external=False, external_names=None)
+            filtered = build_tool_pool(skill_mgr, None, use_academic=True,
+                                       academic_tags=["Literature"], use_external=False,
+                                       external_names=None)
+            gate_on = build_tool_pool(skill_mgr, _FakeMCP, use_academic=False,
+                                      academic_tags=None, use_external=True,
+                                      external_names=None, mcp_enabled=True)
+            gate_off = build_tool_pool(skill_mgr, _FakeMCP, use_academic=False,
+                                       academic_tags=None, use_external=True,
+                                       external_names=None, mcp_enabled=False)
+        except Exception as e:
+            self._log(f"Pool assembly failed: {type(e).__name__}: {e}", "FAIL")
+            return
+
+        self._log(f"academic={len(full.academic)} imported={len(full.skills)} "
+                  f"mcp={len(full.mcp)} always={len(full.always)} "
+                  f"total={len(full.schemas)}", "INFO")
+
+        # 0. 技能门控：在全局设置中取消勾选的学术技能不能泄漏进 schema
+        try:
+            from src.core.config_manager import ConfigManager
+            deselected = ConfigManager().get_deselected_academic_skills()
+            unfiltered_names = {
+                s["function"]["name"] for s in skill_mgr.get_academic_schemas(tags=None)
+            }
+            leaked = deselected & unfiltered_names
+            check(not leaked,
+                  f"no gated skill leaked through schemas (deselected={len(deselected)})"
+                  if not leaked else f"gated skill leaked: {sorted(leaked)}")
+        except Exception as e:
+            check(False, f"skill gate check failed: {e}")
+
+        # 1. MCP 硬闸：关闭时 schema 既不进池，也不能被路由
+        check(gate_on.mcp == ["mcp__fake__ping"],
+              f"gateway open exposes the MCP schema: {gate_on.mcp}")
+        check(gate_off.mcp == [], "gateway closed withholds the MCP schema")
+        check(not gate_off.has("mcp__fake__ping"),
+              "gateway closed keeps the MCP tool unroutable")
+
+        # 2. 恒驻工具与绘图默认能力：不随标签筛选消失
+        missing = [key for key in ALWAYS_TOOL_KEYS if not full.has(key)]
+        check(not missing,
+              f"all {len(ALWAYS_TOOL_KEYS)} always-on tools present"
+              if not missing else f"missing always-on tools: {missing}")
+        check(full.has("plot_chart"), "plot_chart exposed without tag selection")
+        check(filtered.has("plot_chart"), "plot_chart survives tag filtering")
+        check(all(key in filtered.names for key in ALWAYS_TOOL_KEYS),
+              "always-on tools survive tag filtering")
+
+        # 3. 标签筛选只能收窄学术池
+        check(set(filtered.academic) <= set(full.academic),
+              "tag filtering only narrows the academic pool")
+        check(len(filtered.academic) < len(full.academic),
+              f"Literature tag narrows the pool ({len(full.academic)} -> "
+              f"{len(filtered.academic)})")
+
+        # 4. 无重复工具名，否则模型看到两份同名 schema
+        names = full.names
+        dup = sorted({name for name in names if names.count(name) > 1})
+        check(not dup,
+              "no duplicate tool names" if not dup else f"duplicate tool names: {dup}")
+
+        # 5. 描述口径：纯文本，内置工具必须带标签前缀
+        markdown, no_tags = [], []
+        for schema in full.schemas:
+            function = schema.get("function") or {}
+            name = str(function.get("name") or "Unknown")
+            desc = str(function.get("description") or "")
+            if re.search(r"(?m)^\s{0,3}#{1,6}\s", desc) or re.search(r"\*\*[^*]+\*\*", desc):
+                markdown.append(name)
+            if name in full.academic and not desc.startswith("[Tags:"):
+                no_tags.append(name)
+        check(not markdown,
+              "tool descriptions carry no Markdown headings"
+              if not markdown else f"Markdown markers in: {markdown}")
+        check(not no_tags,
+              "every academic tool declares a [Tags:] prefix"
+              if not no_tags else f"academic tools without [Tags:]: {no_tags}")
+
+        # 6. 上下文成本与最胖条目
+        payload = json.dumps(full.schemas, ensure_ascii=False)
+        tokens = estimate_tokens(payload)
+        self._log(f"schema cost: {len(payload)} chars, {tokens} tokens per request", "INFO")
+        ranked = sorted(
+            ((estimate_tokens(json.dumps(schema, ensure_ascii=False)), name)
+             for schema, name in zip(full.schemas, full.names)),
+            reverse=True,
+        )
+        for item_tokens, name in ranked[:3]:
+            self._log(f"    {item_tokens:5d} tok  {name}", "INFO")
+        check(tokens <= self._TOOL_POOL_TOKEN_BUDGET,
+              f"pool within {self._TOOL_POOL_TOKEN_BUDGET} tokens ({tokens})")
+
+        # 7. 运行期 MCP 只作参考：配置里有几个、实际下发几个
+        try:
+            from src.core.mcp_manager import MCPManager
+            mcp_mgr = MCPManager.get_instance()
+            configured = len(getattr(mcp_mgr, "tool_schemas", {}) or {})
+            runtime_pool = build_tool_pool(skill_mgr, mcp_mgr, use_academic=False,
+                                           academic_tags=None, use_external=True,
+                                           external_names=None)
+            self._log(f"MCP configured={configured} exposed={len(runtime_pool.mcp)} "
+                      f"gate={'open' if MCP_SERVER_TOOLS_ENABLED else 'closed'}", "INFO")
+        except Exception as e:
+            self._log(f"MCP manager not readable: {type(e).__name__}: {e}", "WARN")
+
+        if failed:
+            self._log(f"Tool pool FAILED ({failed} assertion(s)).", "FAIL")
+        else:
+            self._log("Tool pool OK.", "OK")
+
+    @staticmethod
+    def _resolve_main_llm_config(config):
+        """按模型选择器的口径取当前主模型：active_llm_id + 记忆的 model_name。
+
+        与 ``ModelSelectorWidget`` 保持同一解析方式，否则这里测的模型可能不是
+        聊天面板正在用的那个。
+        """
+        configs = config.load_llm_configs()
+        if not configs:
+            return None
+        active_id = config.user_settings.get("active_llm_id")
+        cfg = next((item for item in configs if item.get("id") == active_id), None)
+        cfg = dict(cfg or configs[0])
+        memorized = str(config.user_settings.get(f"model_name_{cfg.get('id')}", "")).strip()
+        if memorized:
+            cfg["model_name"] = memorized
+        return cfg
+
+    def _test_tool_selection(self):
+        """工具选择自检：用真实模型跑固定探测题，核对它选中的工具。
+
+        会向配置里的主模型发若干次小请求，因此不放进 Run All。期望值取集合，
+        ``plot_chart`` 与 ``propose_plot_plan`` 这类同一意图的等价入口都算通过。
+        """
+        self._log("=== AI: Tool Selection ===", "INFO")
+        if self._toolsel_thread is not None and self._toolsel_thread.is_alive():
+            self._log("A tool-selection run is already in flight.", "WARN")
+            return
+        try:
+            from src.core.agent.tool_pool import build_tool_pool
+            from src.core.config_manager import ConfigManager
+            from src.core.skill_manager import SkillManager
+        except Exception as e:
+            self._log(f"Cannot import tool selection: {type(e).__name__}: {e}", "FAIL")
+            return
+
+        cfg = self._resolve_main_llm_config(ConfigManager())
+        if not cfg:
+            self._log("No LLM provider configured. Set one in Settings -> LLM.", "FAIL")
+            return
+        if not str(cfg.get("model_name") or "").strip():
+            self._log("No model selected for the active provider. Pick one in "
+                      "Settings -> LLM before running this check.", "FAIL")
+            return
+
+        pool = build_tool_pool(SkillManager.get_instance(), None, use_academic=True,
+                               academic_tags=None, use_external=False, external_names=None)
+        available = set(pool.names)
+        cases = [case for case in self._TOOL_SELECTION_CASES if case[1] & available]
+        skipped = len(self._TOOL_SELECTION_CASES) - len(cases)
+        if skipped:
+            self._log(f"Skipped {skipped} case(s) whose expected tool is filtered out.",
+                      "WARN")
+        if not cases:
+            self._log("No case can run: every expected tool is filtered out.", "FAIL")
+            return
+
+        self._log(f"model={cfg.get('model_name')} provider={cfg.get('name')} "
+                  f"cases={len(cases)} tools={len(pool.schemas)}", "INFO")
+        self.btn_toolsel.setEnabled(False)
+        self.btn_toolsel.setText(TOOLSEL_BTN_RUNNING)
+        self._toolsel_thread = threading.Thread(
+            target=self._tool_selection_worker, args=(cfg, pool, cases),
+            name="dev-tool-selection", daemon=True)
+        self._toolsel_thread.start()
+
+    def _on_toolsel_finished(self):
+        """主线程槽：恢复按钮状态（后台线程不碰控件）。"""
+        self.btn_toolsel.setEnabled(True)
+        self.btn_toolsel.setText(TOOLSEL_BTN_IDLE)
+        self._log("Tool selection finished.", "INFO")
+
+    def _tool_selection_worker(self, cfg, pool, cases):
+        """后台线程：逐题请求模型，只经 ``_emit_dev_log`` 输出。"""
+        try:
+            from src.core.llm_impl import OpenAICompatibleLLM
+            llm = OpenAICompatibleLLM(cfg)
+        except Exception as e:
+            self._emit_dev_log(f"LLM init failed: {type(e).__name__}: {e}", "FAIL")
+            self._emit_toolsel_done()
+            return
+
+        system = ("You are a tool router. Call exactly one tool that best answers the "
+                  "user request. Never answer in prose.")
+        passed = 0
+
+        def _eval_case(item):
+            query, expected = item
+            got = "<none>"
+            note = ""
+            try:
+                result = llm.chat(
+                    messages=[{"role": "system", "content": system},
+                              {"role": "user", "content": query}],
+                    tools=pool.schemas, tool_choice="auto", temperature=0,
+                )
+                calls = (result or {}).get("tool_calls") or []
+                if calls:
+                    got = str((calls[0].get("function") or {}).get("name") or "<unnamed>")
+                else:
+                    text = str((result or {}).get("content") or "").strip()
+                    got = "<no tool call>"
+                    if text:
+                        note = f" text={text[:60]!r}"
+            except Exception as e:
+                got = f"<error: {type(e).__name__}: {e}>"
+            ok = got in expected
+            return query, expected, got, note, ok
+
+        try:
+            with ThreadPoolExecutor(max_workers=min(4, max(1, len(cases)))) as pool_exec:
+                results = list(pool_exec.map(_eval_case, cases))
+            for query, expected, got, note, ok in results:
+                passed += int(ok)
+                self._emit_dev_log(
+                    f"{'PASS' if ok else 'FAIL'} "
+                    f"expected={'/'.join(sorted(expected))} got={got}{note} | {query}",
+                    "OK" if ok else "FAIL")
+        finally:
+            self._emit_dev_log(f"Tool selection: {passed}/{len(cases)} matched.",
+                               "OK" if passed == len(cases) else "FAIL")
+            self._emit_toolsel_done()
+
+    def _emit_toolsel_done(self):
+        try:
+            self._dev_stream.sig_toolsel_finished.emit()
+        except RuntimeError:
+            pass    # 对话框已销毁
+
+    def _test_bioenv(self):
         """生信工具层自检：清单 → 解析 → 分类 → help 前置 → 端到端执行。
 
         全部离线、只读用户数据；端到端用的是临时目录里的合成 FASTA，跑完即删。
         私有前缀的创建会联网下载数百 MB，因此单独成按钮、不在默认自检里触发。
         """
-        if clear:
-            self._clear()
         self._log("--- Bioinformatics Tool Layer ---", "INFO")
         try:
             from src.core.bioenv import catalog, help as help_mod, prefix, resolver, tools, wsl
@@ -2690,10 +3439,8 @@ class DeveloperDialog(BaseDialog):
             except OSError:
                 pass
 
-    def _test_bioenv_prefix(self, clear: bool = True):
+    def _test_bioenv_prefix(self):
         """创建私有前缀（联网）。后台线程执行，避免把对话框卡住数分钟。"""
-        if clear:
-            self._clear()
         self._log("--- Bioinformatics Prefix Install (network) ---", "WARN")
         self._log("This downloads micromamba and conda packages; it runs in the "
                   "background and may take several minutes.", "WARN")
@@ -2736,9 +3483,7 @@ class DeveloperDialog(BaseDialog):
         self._bioenv_install_thread = threading.Thread(target=worker, daemon=True)
         self._bioenv_install_thread.start()
 
-    def _test_r_engine(self, clear: bool = True):
-        if clear:
-            self._clear()
+    def _test_r_engine(self):
         self._log("--- R Engine Detection ---", "INFO")
         try:
             from src.core.r_engine import get_r_engine
@@ -2786,9 +3531,7 @@ class DeveloperDialog(BaseDialog):
             if line.strip():
                 self._log(f"  {line.strip()}", "WARN")
 
-    def _test_provenance(self, clear: bool = True):
-        if clear:
-            self._clear()
+    def _test_provenance(self):
         self._log("--- Provenance Module ---", "INFO")
         try:
             from src.core.provenance import ProvenanceCollector
@@ -2800,14 +3543,14 @@ class DeveloperDialog(BaseDialog):
             n = len(c)
             self._log(f"Recorded {n} records.", "OK")
 
-            d = os.path.join(tempfile.gettempdir(), "scholar_navis_devtest")
-            path = c.export_to_dir(d, conversation_id="devtest")
-            if path and os.path.exists(path):
-                lines = sum(1 for _ in open(path, encoding="utf-8"))
-                self._log(f"Exported JSONL: {path} ({lines} lines)", "OK")
-                os.remove(path)
-            else:
-                self._log("Export failed (empty or no path).", "FAIL")
+            with tempfile.TemporaryDirectory(prefix="scholar_navis_prov_") as d:
+                path = c.export_to_dir(d, conversation_id="devtest")
+                if path and os.path.exists(path):
+                    with open(path, encoding="utf-8") as fh:
+                        lines = sum(1 for _ in fh)
+                    self._log(f"Exported JSONL: {path} ({lines} lines)", "OK")
+                else:
+                    self._log("Export failed (empty or no path).", "FAIL")
 
             c2 = ProvenanceCollector()
             c2.record("x", "mcp", {"api_key": "secret", "token": "t"}, "success")
@@ -2817,7 +3560,7 @@ class DeveloperDialog(BaseDialog):
         except Exception as e:
             self._log(f"Provenance test failed: {e}", "FAIL")
 
-    def _test_literature_merge(self, clear: bool = True):
+    def _test_literature_merge(self):
         """Functional test for the enhanced literature search aggregation.
 
         Validates the breadth/depth/trust upgrades of
@@ -2828,8 +3571,6 @@ class DeveloperDialog(BaseDialog):
           * depth    - journal name and a richer record are preserved/merged
           * trust    - ``confidence`` scoring ranks higher-quality papers first
         """
-        if clear:
-            self._clear()
         self._log("--- Literature Merge (breadth/depth/trust) ---", "INFO")
 
         # Synthetic fixtures mimicking raw per-source results. No network involved.
@@ -2944,20 +3685,16 @@ class DeveloperDialog(BaseDialog):
         else:
             self._log(f"Literature merge test passed (via {origin}).", "OK")
 
-    def _test_image_pipeline(self, clear: bool = True):
+    def _test_image_pipeline(self):
         """Functional test for the image-attachment pipeline (no AI, no network).
 
         Validates, in order:
           * classification  - is_image_file / is_svg_file / guess_mime matrix
           * encode          - encode_data_url round-trip (bytes & MIME intact)
           * guards          - missing file / oversize image rejected properly
-          * capability      - ChatGenerationTask._looks_vision_capable matrix
           * friendly error  - image-rejection 400 -> "Model Cannot Read Images"
-          * caption cache   - image-to-text disk cache round-trip
           * svg rasterize   - SVG -> PNG conversion (UI-process stage)
         """
-        if clear:
-            self._clear()
         self._log("--- Image Pipeline ---", "INFO")
         fails = []
 
@@ -3011,33 +3748,21 @@ class DeveloperDialog(BaseDialog):
             except FileNotFoundError:
                 self._log("Missing file correctly rejected (FileNotFoundError).", "OK")
 
-            big = os.path.join(tempfile.gettempdir(), "scholar_navis_devtest_oversize.png")
-            with open(big, "wb") as f:
-                f.truncate(MAX_IMAGE_BYTES + 1)  # 稀疏写入，磁盘占用极小
-            try:
-                encode_data_url(big)
-                fails.append("oversize image was not rejected")
-            except ValueError:
-                self._log(f"Oversize image correctly rejected (> {MAX_IMAGE_BYTES // (1024 * 1024)} MB).", "OK")
-            finally:
-                os.remove(big)
+            with tempfile.TemporaryDirectory(prefix="scholar_navis_img_") as tmp_dir:
+                big = os.path.join(tmp_dir, "oversize.png")
+                with open(big, "wb") as f:
+                    f.truncate(MAX_IMAGE_BYTES + 1)  # 稀疏写入，磁盘占用极小
+                try:
+                    encode_data_url(big)
+                    fails.append("oversize image was not rejected")
+                except ValueError:
+                    self._log(f"Oversize image correctly rejected (> {MAX_IMAGE_BYTES // (1024 * 1024)} MB).", "OK")
         except OSError as e:
             fails.append(f"guard fixtures: {e}")
 
-        # 4) 视觉能力判定矩阵 + 5) 友好错误映射
+        # 4) 友好错误映射
         try:
             from src.task.chat_tasks import ChatGenerationTask
-            matrix = [("gpt-4o", True), ("gpt-4.1-mini", True),
-                      ("claude-3-5-sonnet-20241022", True), ("gemini-2.5-flash", True),
-                      ("qwen-vl-max", True), ("glm-4v-flash", True), ("o3-mini", True),
-                      ("deepseek-chat", False), ("deepseek-vl2", False),  # 显式排除优先
-                      ("ernie-4.5", False), ("llama-3.3-70b", False), ("", False)]
-            bad = [m for m, want in matrix if ChatGenerationTask._looks_vision_capable(m) != want]
-            if bad:
-                fails.append(f"vision capability matrix mismatch: {bad}")
-            else:
-                self._log(f"Vision capability matrix OK ({len(matrix)} models).", "OK")
-
             data = json.loads(ChatGenerationTask._friendly_error_payload(
                 "400 Bad Request", "Invalid content: image_url not supported by this model"))
             if data.get("title") != "Model Cannot Read Images":
@@ -3050,47 +3775,32 @@ class DeveloperDialog(BaseDialog):
                 fails.append("image-format error not mapped to friendly payload")
             else:
                 self._log("Friendly error maps image-format 400 correctly.", "OK")
+            non_chat = json.loads(ChatGenerationTask._friendly_error_payload(
+                "400 Bad Request",
+                "Multiturn chat is not enabled for models/antigravity-preview-05-2026"))
+            if non_chat.get("title") != "Model Does Not Support Chat (HTTP 400)":
+                fails.append("non-chat 400 misclassified instead of Model Does Not Support Chat")
+            else:
+                self._log("Friendly error classifies non-chat 400 accurately.", "OK")
             plain = json.loads(ChatGenerationTask._friendly_error_payload("Timeout", "upstream timeout"))
             if plain.get("title") != "Timeout":
                 fails.append("friendly error passthrough broken")
         except Exception as e:
             fails.append(f"chat_tasks checks: {e}")
 
-        # 6) 图生文磁盘缓存往返（stub 实例，不启动真实生成任务）
-        if png_path and os.path.exists(png_path):
-            try:
-                from src.task.chat_tasks import ChatGenerationTask
-
-                class _Stub:
-                    logger = logging.getLogger("devtest.caption")
-
-                stub = _Stub()
-                info = {"name": "devtest.png", "image_path": png_path}
-                desc = "red/green/blue/white quadrant test image"
-                ChatGenerationTask._save_caption_cache(stub, info, desc)
-                if ChatGenerationTask._load_caption_cache(stub, info) != desc:
-                    fails.append("caption cache round-trip mismatch")
-                elif ChatGenerationTask._load_caption_cache(stub, {"image_path": "no_such.png"}) is not None:
-                    fails.append("caption cache miss should return None")
-                else:
-                    self._log("Caption cache round-trip OK.", "OK")
-                os.remove(ChatGenerationTask._caption_cache_path(stub, info))
-            except Exception as e:
-                fails.append(f"caption cache: {e}")
-
-        # 7) SVG 栅格化（UI 进程阶段，QSvgRenderer）
+        # 5) SVG 栅格化（UI 进程阶段，QSvgRenderer）
         try:
             from src.tools.chat_mixins.attachments import ChatAttachmentsMixin
-            svg_path = os.path.join(tempfile.gettempdir(), "scholar_navis_devtest.svg")
-            with open(svg_path, "w", encoding="utf-8") as f:
-                f.write('<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">'
-                        '<rect width="64" height="64" fill="#05b8cc"/></svg>')
-            png_out = ChatAttachmentsMixin._rasterize_svg(svg_path)
-            if png_out and os.path.exists(png_out) and os.path.getsize(png_out) > 0:
-                self._log(f"SVG rasterized -> {os.path.basename(png_out)}.", "OK")
-                os.remove(svg_path)
-            else:
-                fails.append("SVG rasterization returned no PNG")
+            with tempfile.TemporaryDirectory(prefix="scholar_navis_svg_") as svg_dir:
+                svg_path = os.path.join(svg_dir, "demo.svg")
+                with open(svg_path, "w", encoding="utf-8") as f:
+                    f.write('<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">'
+                            '<rect width="64" height="64" fill="#05b8cc"/></svg>')
+                png_out = ChatAttachmentsMixin._rasterize_svg(svg_path)
+                if png_out and os.path.exists(png_out) and os.path.getsize(png_out) > 0:
+                    self._log(f"SVG rasterized -> {os.path.basename(png_out)}.", "OK")
+                else:
+                    fails.append("SVG rasterization returned no PNG")
         except Exception as e:
             fails.append(f"svg rasterize: {e}")
 
@@ -3101,7 +3811,7 @@ class DeveloperDialog(BaseDialog):
         else:
             self._log("Image pipeline test passed.", "OK")
 
-    def _test_deep_plan_card(self, clear: bool = True):
+    def _test_deep_plan_card(self):
         """Dedicated offline test for the deep-plan card (no AI, no network).
 
         Part A (widget): confirm emits the edited plan and locks the card;
@@ -3113,8 +3823,6 @@ class DeveloperDialog(BaseDialog):
         confirm/skip through the bubble signals, dedupe repeated markers
         by query key, and drop malformed payloads without side effects.
         """
-        if clear:
-            self._clear()
         self._log("--- Deep Plan Card (widget + render chain) ---", "INFO")
         fails = []
 
@@ -3137,7 +3845,7 @@ class DeveloperDialog(BaseDialog):
             else:
                 self._log("Confirm emits the edited plan.", "OK")
             if plan._btn_confirm.isEnabled() or plan._btn_skip.isEnabled() \
-                    or plan._edit.isEnabled():
+                    or not plan._edit.isReadOnly():
                 fails.append("card must fully lock after confirm (no duplicate send)")
             else:
                 self._log("Card fully locks after confirm.", "OK")
@@ -3230,7 +3938,7 @@ class DeveloperDialog(BaseDialog):
         else:
             self._log("Deep plan card test passed.", "OK")
 
-    def _test_hitl_pipeline(self, clear: bool = True):
+    def _test_hitl_pipeline(self):
         """Functional test for the human-in-the-loop pipeline (no AI, no network).
 
         Validates, in order:
@@ -3247,8 +3955,6 @@ class DeveloperDialog(BaseDialog):
                            the "Deep Plan Card" button, which also covers the
                            marker -> bubble render chain)
         """
-        if clear:
-            self._clear()
         self._log("--- HITL Pipeline (ask_user / deep_plan) ---", "INFO")
         fails = []
 
@@ -3330,9 +4036,17 @@ class DeveloperDialog(BaseDialog):
             else:
                 self._log("Interactive markers stripped before LLM context.", "OK")
 
-            wait_en = ChatGenerationTask._deep_plan_waiting_text(stub)
-            stub.reply_lang = "Chinese"
-            wait_zh = ChatGenerationTask._deep_plan_waiting_text(stub)
+            from src.core.i18n import LanguageManager
+            lm = LanguageManager.instance()
+            lm.initialize()
+            prev_lang = lm.setting
+            try:
+                lm.apply("en")
+                wait_en = ChatGenerationTask._deep_plan_waiting_text(stub)
+                lm.apply("zh_CN")
+                wait_zh = ChatGenerationTask._deep_plan_waiting_text(stub)
+            finally:
+                lm.apply(prev_lang)
             if "Confirm" not in wait_en or "确认" not in wait_zh:
                 fails.append("_deep_plan_waiting_text localization mismatch")
             else:
@@ -3444,86 +4158,12 @@ class DeveloperDialog(BaseDialog):
         else:
             self._log("HITL pipeline test passed.", "OK")
 
-    def _test_skill_gate(self, clear: bool = True):
-        if clear:
-            self._clear()
-        self._log("--- Skill Gate (deselected_academic_skills) ---", "INFO")
-        try:
-            from src.core.config_manager import ConfigManager
-            cm = ConfigManager()
-            deselected = cm.get_deselected_academic_skills()
-            self._log(f"Deselected skills: {sorted(deselected)}", "INFO")
 
-            from src.core.skill_manager import SkillManager
-            sm = SkillManager()
-            schemas = sm.get_academic_schemas(tags=None)
-            names = {s["function"]["name"] for s in schemas}
-            leaked = deselected & names
-            if leaked:
-                self._log(f"Gate leak: {sorted(leaked)} still exposed.", "FAIL")
-            else:
-                self._log("No gated skill leaked through schemas.", "OK")
-            self._log(f"Total academic schemas after gating: {len(names)}", "INFO")
-
-            if "plot_chart" in names:
-                self._log("plot_chart is registered and exposed.", "OK")
-            else:
-                self._log("plot_chart missing from schemas.", "WARN")
-        except Exception as e:
-            self._log(f"Skill gate test failed: {e}", "FAIL")
-
-    def _test_syntax(self, clear: bool = True):
-        if clear:
-            self._clear()
-        self._log("--- Syntax / Import Sanity ---", "INFO")
-        files = [
-            "src/core/plot_engine.py",
-            "src/core/provenance.py",
-            "src/core/r_engine.py",
-            "src/core/academic_agent.py",
-            "src/core/config_manager.py",
-            "src/core/skill_manager.py",
-            "src/core/agent/runtime.py",
-            "src/core/agent/skill_registry.py",
-            "src/core/agent/planner.py",
-            "src/core/agent/decomposer.py",
-            "src/core/agent/synthesizer.py",
-            "src/task/chat_tasks.py",
-            "src/core/image_utils.py",
-            # 文件类型知识 + 查看器拆分后的模块（pdf_viewer / text_viewer /
-            # document_search 三者必须同时可解析，缺一即为拆分回归）
-            "src/core/file_types.py",
-            "src/ui/components/document_search.py",
-            "src/ui/components/pdf_viewer.py",
-            "src/ui/components/text_viewer.py",
-            "src/ui/components/text_formatter.py",
-            "src/tools/chat_input_widgets.py",
-            "src/tools/chat_mixins/attachments.py",
-            "src/ui/components/ask_user_card.py",
-            "src/ui/components/deep_plan_card.py",
-            "src/ui/components/chat_bubble.py",
-            "src/ui/components/dialog.py",
-            "src/ui/components/developer_dialog.py",
-            "src/ui/components/image_viewer.py",
-        ]
-        ok = 0
-        for rel in files:
-            path = os.path.normpath(os.path.join(
-                os.path.dirname(__file__), "..", "..", "..", rel.replace("/", os.sep)))
-            try:
-                with open(path, encoding="utf-8") as f:
-                    ast.parse(f.read())
-                ok += 1
-            except FileNotFoundError:
-                self._log(f"{rel}: NOT FOUND", "FAIL")
-            except SyntaxError as e:
-                self._log(f"{rel}: SYNTAX ERROR {e}", "FAIL")
-        self._log(f"Syntax OK: {ok}/{len(files)} files.", "OK" if ok == len(files) else "FAIL")
 
     # ------------------------------------------------------------------ #
     #  Attachment / reader chain self-checks (pure functions, no windows)
     # ------------------------------------------------------------------ #
-    def _test_file_types(self, clear: bool = True):
+    def _test_file_types(self):
         """文件类型知识自检（``core.file_types``）。
 
         "拓宽可上传类型"是结构性改动：链接路由（cite:// 交给谁打开）、上传过滤
@@ -3531,8 +4171,6 @@ class DeveloperDialog(BaseDialog):
         改坏，症状只落在个别格式上（"能上传却按纯文本显示""能打开却选不到文件"），
         逐条断言不变量比逐个格式盲试更快定位。
         """
-        if clear:
-            self._clear()
         self._log("--- File Types (viewer / markdown / uploadable sets) ---", "INFO")
         try:
             from src.core import file_types as ft
@@ -3580,15 +4218,13 @@ class DeveloperDialog(BaseDialog):
                   f"File type invariants FAILED: {', '.join(fails)}",
                   "OK" if not fails else "FAIL")
 
-    def _test_text_viewer_render(self, clear: bool = True):
+    def _test_text_viewer_render(self):
         """文本查看器：扩展名分派 + 三种渲染器的回归自检。
 
         只调用纯函数（``_resolve_render_mode`` / ``_render_markdown`` /
         ``_render_highlighted`` / ``_plain_text_to_html``），**不创建窗口**：
         自检面板不该弹出额外窗口，也不该依赖用户当前所在的面板。
         """
-        if clear:
-            self._clear()
         self._log("--- Text Viewer (extension -> render mode) ---", "INFO")
         try:
             from src.ui.components.text_viewer import InternalTextViewer
@@ -3656,7 +4292,7 @@ class DeveloperDialog(BaseDialog):
                   f"Text viewer checks FAILED: {', '.join(fails)}",
                   "OK" if not fails else "FAIL")
 
-    def _test_scrollbar_theme(self, clear: bool = True):
+    def _test_scrollbar_theme(self):
         """滚动条可见性 + 拆分块滚动范围自检。
 
         用户可见的缺陷有两类，都在这里盯住：
@@ -3673,8 +4309,6 @@ class DeveloperDialog(BaseDialog):
            凭这点差值弹出一条多余滚动条。这里直接量 ``ScrollBar.maximum()``。
         另外顺带核对应用样式表里的 QToolTip 覆盖（提示条必须按主题取色）。
         """
-        if clear:
-            self._clear()
         self._log("--- Overlay Scrollbar Visibility ---", "INFO")
         try:
             from src.core.theme_manager import (ThemeManager, hex_to_rgba,
@@ -3815,7 +4449,7 @@ class DeveloperDialog(BaseDialog):
                   f"Scrollbar checks FAILED: {', '.join(fails)}",
                   "OK" if not fails else "FAIL")
 
-    def _test_attachment_wiring(self, clear: bool = True):
+    def _test_attachment_wiring(self):
         """附件链路接线自检：可上传类型清单 + 输入区芯片的打开 / 移除钩子。
 
         "输入栏里的附件打不开"曾是真实缺陷：文档附件只以纯文本列出、没有任何
@@ -3823,8 +4457,6 @@ class DeveloperDialog(BaseDialog):
         (2) 输入区信号与 chat 侧的打开 / 移除钩子仍然存在（被重命名即失败）。
         真正的"点芯片打开 / 点 x 移除"需要手动交互，见输出末尾提示。
         """
-        if clear:
-            self._clear()
         self._log("--- Attachment Wiring (uploadable types + input chips) ---", "INFO")
         fails = []
 
@@ -3872,7 +4504,7 @@ class DeveloperDialog(BaseDialog):
                   f"Attachment wiring FAILED: {', '.join(fails)}",
                   "OK" if not fails else "FAIL")
 
-    def _test_chat_typography(self, clear: bool = True):
+    def _test_chat_typography(self):
         """聊天气泡排版自检：参数规格、夹取、默认值与**标题层级的自动偏移**。
 
         这条链路是纯数据驱动的，最容易出的三类问题是：**默认值漂移**（用户
@@ -3881,8 +4513,6 @@ class DeveloperDialog(BaseDialog):
         标题段距变成同一个值）。三者都不会报错，只会"看着不对劲"，因此逐条断言。
         全部为纯函数调用，不创建窗口。
         """
-        if clear:
-            self._clear()
         self._log("--- Chat Typography (bubble font / spacing specs) ---", "INFO")
         try:
             from src.core.chat_typography import (PARAMS, SCOPES, config_key,
@@ -4362,7 +4992,7 @@ class DeveloperDialog(BaseDialog):
             },
         ]
 
-    def _test_render_preview(self, clear: bool = True):
+    def _test_render_preview(self):
         """Fake-conversation render preview (no AI, no network).
 
         Part A (console): render the preview text through the REAL pipeline
@@ -4383,8 +5013,6 @@ class DeveloperDialog(BaseDialog):
         window to the Chat page, which would be a surprising side effect
         for a batch run.
         """
-        if clear:
-            self._clear()
         self._log("--- Render Preview (markdown / links / LaTeX, fake chat) ---", "INFO")
         fails = []
 

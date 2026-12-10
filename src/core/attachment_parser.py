@@ -75,11 +75,6 @@ def cache_dir() -> str:
     return os.path.join(cache_root(), "attachments")
 
 
-def caption_cache_dir() -> str:
-    """图生文描述缓存目录。"""
-    return os.path.join(cache_root(), "captions")
-
-
 def _fingerprint(path: str) -> str:
     """缓存键：绝对路径 + 大小 + 纳秒级修改时间 + 解析口径版本。
 

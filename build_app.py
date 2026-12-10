@@ -447,7 +447,11 @@ def build_frozen_bundle(app_name_safe: str, sys_os: str, build_dir: str) -> None
 
     # 打包时抓一次 LiteLLM 官方 model map 作为随包种子：即使首次启动完全离线，
     # GPT-6 / DeepSeek V4 等新模型也有上下文数据。抓取失败则复用上次种子。
-    seed_path = os.path.join("build_support", "litellm_model_cost.json")
+    seed_path = os.path.join("build_support", "litellm_model_cost_v2.json")
+    legacy_seed = os.path.join("build_support", "litellm_model_cost.json")
+    if not os.path.isfile(seed_path) and os.path.isfile(legacy_seed):
+        # v1 种子只含带上下文窗口的条目；先迁一份兜底，下面的抓取成功会整表覆盖。
+        shutil.copyfile(legacy_seed, seed_path)
     try:
         from src.core.token_estimator import fetch_litellm_model_map
         seed_data = fetch_litellm_model_map(timeout=12)

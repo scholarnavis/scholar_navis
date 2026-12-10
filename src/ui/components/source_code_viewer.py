@@ -256,6 +256,18 @@ class SourceCodeViewer(QFrame):
         self._editor.setPlainText(text or "")
         self._editor.blockSignals(False)
 
+    def set_copy_provider(self, provider: Optional[Callable[[], str]]) -> None:
+        """替换标题栏复制按钮的文本来源，默认取编辑器全文。
+
+        调用方可以让复制结果附带上下文（例如版本与运行环境），而不改变面板上
+        显示的内容。
+        """
+        self._btn_copy.set_provider(provider)
+
+    def copy_all(self) -> bool:
+        """按当前 provider 复制一次，返回是否真的写入了剪贴板。"""
+        return self._btn_copy.copy_now()
+
     def code(self) -> str:
         return self._editor.toPlainText()
 

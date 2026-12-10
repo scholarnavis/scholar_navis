@@ -40,8 +40,8 @@ from typing import Callable, Dict, List, Optional, Tuple
 
 from src.core import plot_styles
 from src.core.evidence import EvidenceStore, is_usable_source_text
+from src.core.feature_flags import MCP_SERVER_TOOLS_ENABLED
 from src.core.i18n import tr
-from src.core.prompt_rules import CITATION_TOKEN_RULE
 from src.core.references import citation_token
 from src.core.think_tags import THINK_CLOSE_TAG, THINK_OPEN_TAG, strip as strip_think
 from src.core.model_capabilities import resolve_window
@@ -283,8 +283,10 @@ _ALWAYS_TOOLS = {
         "function": {
             "name": "generate_image",
             "description": (
-                "Generates an image based on a text prompt. Use this tool ONLY when the user "
-                "explicitly asks to draw, create, or generate a picture/image."
+                "Generates a NEW illustration from a text prompt with an AI image model. "
+                "Use ONLY when the user explicitly asks to draw, create, or generate a "
+                "picture. Never use this for data charts, plots or figures computed from "
+                "data - those belong to plot_chart (R graphics)."
             ),
             "parameters": {
                 "type": "object",
@@ -298,20 +300,42 @@ _ALWAYS_TOOLS = {
             },
         },
     },
+    "generate_video": {
+        "type": "function",
+        "function": {
+            "name": "generate_video",
+            "description": (
+                "Generates a short NEW video clip from a text prompt with an AI video "
+                "model. Use ONLY when the user explicitly asks for a video. Never use "
+                "this for charts, animations of data, or GIF-like figures computed "
+                "from data - those belong to plot_chart (R graphics)."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "prompt": {
+                        "type": "string",
+                        "description": "A highly detailed English prompt describing the video.",
+                    },
+                    "seconds": {
+                        "type": "integer",
+                        "description": "Desired clip length in seconds (default 4).",
+                    },
+                },
+                "required": ["prompt"],
+            },
+        },
+    },
     "modify_chart": {
         "type": "function",
         "function": {
             "name": "modify_chart",
             "description": (
-                "Modifies a previously drawn chart and re-renders it with the same data. "
-                "Use this tool when the user asks to change, adjust, re-style, or re-plot an "
-                "existing chart that was drawn earlier in this conversation (e.g. change colors, "
-                "axis labels, title, legend, chart type, theme, statistics, or add annotations). "
-                "The user may express the request in natural language (any language); pass the "
-                "modification_request through unchanged. The target chart is identified by its "
-                "plot_id, which is returned in the tool result each time a chart is drawn. "
-                "After a successful edit the new chart is returned as a new plot and can be "
-                "edited again in later turns."
+                "Modify a previously drawn chart and re-render it with the same data: colours, "
+                "labels, title, legend, chart type, theme, statistics or annotations. Identify the "
+                "chart by the plot_id returned when it was drawn, and pass the user's request "
+                "unchanged in its original language. The result is a new plot that can be edited "
+                "again in later turns."
             ),
             "parameters": {
                 "type": "object",
@@ -334,26 +358,13 @@ _ALWAYS_TOOLS = {
         "function": {
             "name": "propose_plot_plan",
             "description": (
-                "Proposes a concrete data-visualization plan (English) to the user and waits for "
-                "their confirmation before rendering. Use this tool INSTEAD of plot_chart whenever "
-                "the user asks to visualize/plot some data but has NOT clearly specified the chart "
-                "type, the x/y columns, the title, styling, or other plotting requirements. You should "
-                "analyze the data structure (column names, column types, sample rows, the general "
-                "plotting direction the user hinted at) and generate a clear, journal-style English "
-                "plotting proposal (chart type, x, y, title, style/palette/theme, and a short "
-                "rationale). After this tool runs, a suggestion card is shown to the user so they can "
-                "review, edit, translate, and confirm. You MUST NOT call plot_chart until the user "
-                "has confirmed the plan.\n\n"
-                # 默认外观的完整细则只保留在系统提示的 DATA VISUALIZATION 段；
-                # 工具描述里再抄一份会让每次请求都重复发送同一段长文本。
-                "Default look: the built-in reference style described in the system prompt's "
-                "DATA VISUALIZATION section — reuse it in the proposal instead of inventing one.\n"
-                f"{plot_styles.describe_overrides()}\n"
-                "Reference layout detail for enrichment Dotplots (GO / KEGG / GSEA / Reactome): "
-                "chart_type='bubble', x=Gene Ratio (numeric, e.g. gene_ratio / rich_factor), "
-                "y=Pathway/Term sorted by Gene Ratio DESCENDING (largest ratio on TOP), "
-                "size=Gene Count, color=FDR (BH-corrected p_value) on the red-to-blue ramp "
-                "(small FDR = red). Do NOT coord_flip; do NOT use -log10(FDR) for the colour mapping."
+                "Propose a concrete data-visualization plan (English) and wait for the user to "
+                "confirm before rendering. Use it INSTEAD of plot_chart when the chart type, x/y "
+                "columns, title or styling is not clearly specified. Analyse the data (column names, "
+                "types, sample rows) and return a journal-style proposal with chart type, axes, "
+                "title, style and a short rationale. Do NOT call plot_chart until the user confirms. "
+                "The default look, override values and the enrichment dotplot layout are defined in "
+                "the system prompt's DATA VISUALIZATION section; reuse them."
             ),
             "parameters": {
                 "type": "object",
@@ -376,18 +387,14 @@ _ALWAYS_TOOLS = {
         "function": {
             "name": "ask_user",
             "description": (
-                "Pause and ask the user ONE clarifying question with clickable preset options, "
-                "then wait for their answer as the next user message. STRICT POLICY: use it ONLY "
-                "when an ambiguity would materially change the scientific result or right before "
-                "a costly/irreversible operation — e.g. which organism/species or strain, which "
-                "gene/protein identifier system (AGI locus vs UniProt vs RefSeq), which omics "
-                "data type or database scope, or which of several very different interpretations "
-                "of the request. Do NOT ask when the request is already clear; proceed directly "
-                "instead. Ask AT MOST one question per response, provide 2-6 concrete, "
-                "mutually-exclusive options whenever possible, and write the question and options "
-                "in the USER'S LANGUAGE. After this tool runs you MUST STOP: do not call any "
-                "other tool; end your turn with one short sentence saying you are waiting for "
-                "the user's answer."
+                "Pause and ask ONE clarifying question with clickable preset options, then wait for "
+                "the answer as the next user message. Use it ONLY when an ambiguity would materially "
+                "change the scientific result or right before a costly operation, e.g. organism, "
+                "gene/protein identifier system (AGI vs UniProt vs RefSeq), omics data type or "
+                "database scope. Do not ask when the request is already clear. At most one question "
+                "per response, with 2-6 mutually exclusive options, written in the user's language. "
+                "After this call, stop: call no other tool and end the turn with one short sentence "
+                "saying you are waiting."
             ),
             "parameters": {
                 "type": "object",
@@ -425,19 +432,14 @@ _ALWAYS_TOOLS = {
         "function": {
             "name": "request_fulltext",
             "description": (
-                "Ask the user to download ONE paywalled paper as a PDF and hand it to the app, then "
-                "wait for it IN THIS SAME TURN. Calling it raises a system notification on the user's "
-                "desktop (the picker stays in the background, it does NOT steal focus) — the user "
-                "downloads the PDF and picks it there — and this call BLOCKS until the file "
-                "arrives; it then returns a reading brief (key points + verbatim quotes + page numbers) "
-                "that a reading sub-agent extracted from that PDF. Quote those passages verbatim in "
-                "cite_references. Never call another tool while it is pending, call it at most ONCE per "
-                "paper per turn, and if it returns status 'unavailable' continue with the abstract and "
-                "say plainly that the full text could not be obtained. The app already does this "
-                "automatically whenever a body fetch comes back empty (no open-access copy, a blocked "
-                "download, or a network error), so you only need this call when you know the body is "
-                "required BEFORE any fetch attempt — do not use it to repeat a request the app has "
-                "already made for the same paper."
+                "Ask the user to download ONE paywalled paper as a PDF and hand it over, then wait "
+                "for it in the same turn. The picker opens in the background without stealing focus, "
+                "this call blocks until the file arrives, and it returns a reading brief with key "
+                "points, verbatim quotes and page numbers. Quote those passages verbatim in "
+                "cite_references. Call it at most ONCE per paper per turn, never call another tool "
+                "while it is pending, and if it returns status 'unavailable' continue with the "
+                "abstract and say the full text could not be obtained. A body fetch that comes back "
+                "empty already triggers this picker automatically, so do not repeat that request."
             ),
             "parameters": {
                 "type": "object",
@@ -462,13 +464,11 @@ _ALWAYS_TOOLS = {
         "function": {
             "name": "suggest_follow_ups",
             "description": (
-                "Attach the clickable follow-up suggestions shown under your answer. Call it ONCE, "
-                "at the very end of a response that delivered substantive content, with 3-6 short "
-                "high-value follow-ups. Each item is an object with 'tag' (the angle it explores, "
-                "e.g. Deep Dive / Critical / Method / Data / Application) and 'text' (the question "
-                "itself). Write every question in the USER'S LANGUAGE. Passing the suggestions "
-                "through this tool is mandatory — do NOT print them as plain text, and do NOT emit "
-                "a [FOLLOW_UPS] block."
+                "Attach the clickable follow-up suggestions shown under the answer. Call it ONCE at "
+                "the end of a substantive response, with 3-6 short high-value items. Each item has "
+                "'tag' (the angle, e.g. Deep Dive / Critical / Method / Data / Application) and "
+                "'text' (the question, in the user's language). Never print these as plain text and "
+                "never emit a [FOLLOW_UPS] block."
             ),
             "parameters": {
                 "type": "object",
@@ -501,22 +501,15 @@ _ALWAYS_TOOLS = {
         "function": {
             "name": "cite_references",
             "description": (
-                "Register the bibliographic references you cite so the app can render a "
-                "clickable, verifiable reference list. Use this tool ONLY for sources that "
-                f"carry no pre-assigned number. {CITATION_TOKEN_RULE} "
-                "The app assigns each entry its number and returns it as a ready-made "
-                "'citation_token' (hyperlink text such as "
-                "<a href=\"ref://cite?n=3\">[3]</a>) — paste that token verbatim where you "
-                "cite the source; never type or guess a number yourself. Do NOT write a "
-                "'References' / 'Bibliography' section — the app generates the list from "
-                "this tool call. Call this ONCE, passing every source you intend to cite "
-                "that has no pre-assigned number. Each item is an object with: "
-                "'title' (required), 'authors', 'year', 'journal', 'doi', 'url', 'snippet' "
-                "(a VERBATIM excerpt copied character-for-character from a tool result or "
-                "the provided Context — never paraphrased or written from memory; the app "
-                "verifies and replaces/drops non-verbatim passages), and 'note' "
-                "(optional one-line reason). Report only real sources that came from your context or tool "
-                "results; never fabricate DOIs, authors or years."
+                "Register the sources you cite so the app can render a clickable, verifiable "
+                "reference list. Use it ONLY for sources that carry no pre-assigned number, and "
+                "follow the citation protocol in the system prompt: the number and 'citation_token' "
+                "are assigned by the app, so paste the returned token verbatim and never type or "
+                "guess a number. Call it ONCE with every such source; never write a References or "
+                "Bibliography section. Fields: 'title' (required), 'authors', 'year', 'journal', "
+                "'doi', 'url', 'snippet' and 'note'. The snippet must be a VERBATIM excerpt copied "
+                "from a tool result or the provided Context: the app verifies it and drops "
+                "non-verbatim passages. Report only real sources; never fabricate DOIs, authors or years."
             ),
             "parameters": {
                 "type": "object",
@@ -1601,6 +1594,88 @@ class AgentRuntime:
         cache[text] = out
         return out
 
+    def _fallback_media_llm(self):
+        """设置页指定的多模态模型实例；未配置（或未选模型）返回 ``None``。
+
+        只解析一次：一个 AgentRuntime 对应一轮对话，轮内不跟随设置页改动，避免
+        同一轮里前后两次生成落到不同模型上。
+        """
+        if getattr(self, "_fallback_media_llm_resolved", False):
+            return getattr(self, "_fallback_media_llm_instance", None)
+        self._fallback_media_llm_resolved = True
+        self._fallback_media_llm_instance = None
+        try:
+            from src.core.config_manager import ConfigManager
+            from src.core.llm_impl import OpenAICompatibleLLM
+
+            config = ConfigManager()
+            pid = str(config.user_settings.get("vision_llm_id") or "").strip()
+            if pid:
+                conf = next((c for c in config.load_llm_configs()
+                             if str(c.get("id") or "") == pid), None)
+                if conf:
+                    model = str(config.user_settings.get(f"vision_model_name_{pid}")
+                                or conf.get("model_name") or "").strip()
+                    if model:
+                        cfg = dict(conf)
+                        cfg["model_name"] = model
+                        cfg["tools"] = []
+                        self._fallback_media_llm_instance = OpenAICompatibleLLM(cfg)
+                        logger.info("Fallback media model: %s (provider %s).", model, pid)
+        except Exception as e:      # noqa: BLE001 - 配置读失败不应阻断主链路
+            logger.warning("Fallback media model unavailable: %s", e)
+        return self._fallback_media_llm_instance
+
+    def _media_llm(self, capability: str = "image_output"):
+        """按能力选执行模型：主模型支持就用主模型，否则回落多模态模型。
+
+        主模型优先是刻意的：媒体产物要能接回主对话（同一上下文、同一套引用与
+        展示链路），只有在主模型缺这项能力时才换模型。``capability`` 取
+        ``token_estimator.MEDIA_CAPABILITY_KEYS`` 里的键，能力来自 LiteLLM 元数据。
+        """
+        cache = getattr(self, "_media_llm_cache", None)
+        if cache is None:
+            cache = {}
+            self._media_llm_cache = cache
+        if capability in cache:
+            return cache[capability]
+
+        chosen = self.main_llm
+        try:
+            from src.core.token_estimator import media_capabilities
+
+            model_name = str(getattr(self.main_llm, "model_name", "") or "")
+            caps = media_capabilities(model_name)
+            # ``None`` = LiteLLM 表里查不到，按"可能支持"处理：先用主模型，
+            # 真调用失败由 _generate_media 换多模态模型重试。
+            if caps is not None and not caps.get(capability):
+                fallback = self._fallback_media_llm()
+                if fallback is not None:
+                    chosen = fallback
+                    logger.info("Main model lacks %s; using fallback media model.",
+                                capability)
+        except Exception as e:      # noqa: BLE001 - 元数据查询失败按主模型继续
+            logger.debug("Media capability lookup failed for %s: %s", capability, e)
+        cache[capability] = chosen
+        return chosen
+
+    def _generate_media(self, capability: str, call: Callable[[object], object]):
+        """按能力执行一次媒体生成；主模型出错且存在回退模型时再试一次。
+
+        "不支持"能提前从 LiteLLM 元数据看出来，"出现问题"（接口未实现、鉴权、
+        超时、限流）只有真调用时才知道，所以这里保留一次换模型的兜底。
+        """
+        primary = self._media_llm(capability)
+        try:
+            return call(primary)
+        except Exception as e:      # noqa: BLE001 - 换模型重试后仍失败会重新抛出
+            fallback = self._fallback_media_llm()
+            if fallback is None or fallback is primary:
+                raise
+            logger.warning("Media call failed on primary model (%s), retrying with "
+                           "fallback: %s", capability, e)
+            return call(fallback)
+
     def _dispatch_tool(self, name: str, args: dict, emit_token: Optional[Callable[[str], None]] = None) -> str:
         # 0. 英文检索式兜底：模型偶尔会漏翻译，这里在调用前补齐（见 _ensure_english_query）。
         args = self._ensure_english_query(name, args or {})
@@ -1610,7 +1685,9 @@ class AgentRuntime:
                 prompt_text = args.get("prompt", "")
                 if emit_token is not None:
                     emit_token(f"<mcp_process>🎨 Generating image (Prompt: {prompt_text[:30]}...)</mcp_process>\n")
-                img_url = self.main_llm.generate_image(prompt=prompt_text)
+                img_url = self._generate_media(
+                    "image_output",
+                    lambda llm: llm.generate_image(prompt=prompt_text))
                 if emit_token is not None:
                     emit_token(
                         f"<br><img src='{img_url}' style='max-width: 100%; border-radius: 8px; "
@@ -1620,6 +1697,27 @@ class AgentRuntime:
             except Exception as e:
                 logger.error(f"Internal Image Tool failed: {e}")
                 return f"Image generation failed: {str(e)}"
+
+        # 1b. Built-in video generator. 视频是异步任务，这里会阻塞到轮询结束；
+        # 中断（轮询上限 900s）由 llm_impl.generate_video 抛错，交给模型转述。
+        if name == "generate_video":
+            try:
+                prompt_text = str(args.get("prompt") or "").strip()
+                try:
+                    seconds = max(1, int(args.get("seconds") or 4))
+                except (TypeError, ValueError):
+                    seconds = 4
+                if emit_token is not None:
+                    emit_token(f"<mcp_process>🎬 Generating video (Prompt: {prompt_text[:30]}...)</mcp_process>\n")
+                video_uri = self._generate_media(
+                    "video_output",
+                    lambda llm: llm.generate_video(prompt=prompt_text, seconds=seconds))
+                if emit_token is not None:
+                    emit_token(f"<br><a href='{video_uri}'>Open generated video</a><br>\n\n")
+                return f"Video generated successfully. File: {video_uri}"
+            except Exception as e:
+                logger.error(f"Internal Video Tool failed: {e}")
+                return f"Video generation failed: {e}"
 
         # 1b. Built-in chart modifier (re-render an existing plot with new code).
         if name == "modify_chart":
@@ -1701,8 +1799,9 @@ class AgentRuntime:
                         args, json.dumps(failure, ensure_ascii=False))
                 return json.dumps(failure, ensure_ascii=False)
 
-        # 3. Remote MCP tools.
-        if self.mcp_manager and self.mcp_manager.is_tool_available(name):
+        # 3. Remote MCP tools. feature_flags 的硬闸关闭时，即使模型凭泄漏的名字
+        # 拼出调用也落到下面的 unknown 分支，不会真的打到远端服务。
+        if self.mcp_manager and MCP_SERVER_TOOLS_ENABLED and self.mcp_manager.is_tool_available(name):
             self.log_fn("INFO", f"[MCP] Requesting external MCP service: {name}")
             try:
                 result = self.mcp_manager.call_tool_sync(name, args)
@@ -1746,11 +1845,8 @@ class AgentRuntime:
 
     @staticmethod
     def _is_error_token(token: str) -> bool:
-        markers = (
-            "[API Request Error", "[System Error", "[Context Exceeded Error]",
-            "[Rate Limit Error]", "[Timeout Error]",
-        )
-        return any(m in token for m in markers)
+        from src.core.llm_errors import STREAM_ERROR_PREFIXES
+        return any(m in token for m in STREAM_ERROR_PREFIXES)
 
     @staticmethod
     def _format_error(error_buffer: str) -> str:

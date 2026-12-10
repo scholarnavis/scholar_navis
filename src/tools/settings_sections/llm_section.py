@@ -4,6 +4,7 @@
 预设切换、数据同步与 Provider 的增删。
 """
 
+import datetime
 import threading
 import time
 
@@ -92,10 +93,11 @@ class LlmSectionMixin:
         self.btn_detect_context = QPushButton(tr("Detect"))
         self.btn_detect_context.setCursor(Qt.PointingHandCursor)
         self.btn_detect_context.setToolTip(tr(
-            "Ask the provider's /models metadata for a context window. "
-            "OpenAI official endpoints usually do not expose it."))
-        self.btn_detect_context.clicked.connect(self._detect_context_window)
-        self.btn_refresh_models = QPushButton(tr("Refresh models"))
+            "Ask the provider's /models metadata for the context window and max "
+            "output tokens; fall back to LiteLLM's table when the provider does "
+            "not expose them."))
+        self.btn_detect_context.clicked.connect(self._detect_model_limits)
+        self.btn_refresh_models = QPushButton(tr("Update"))
         self.btn_refresh_models.setCursor(Qt.PointingHandCursor)
         self.btn_refresh_models.setToolTip(tr(
             "Download LiteLLM's official model_prices_and_context_window.json "
@@ -103,13 +105,13 @@ class LlmSectionMixin:
         self.btn_refresh_models.clicked.connect(self._refresh_litellm_models)
         capacity_layout.addWidget(QLabel(tr("Context:")))
         capacity_layout.addWidget(self.input_llm_context_window, stretch=1)
-        capacity_layout.addWidget(self.btn_detect_context)
-        capacity_layout.addWidget(self.btn_refresh_models)
         capacity_layout.addWidget(QLabel(tr("Max Output:")))
         capacity_layout.addWidget(self.input_llm_max_output, stretch=1)
+        capacity_layout.addWidget(self.btn_detect_context)
 
         model_layout = QHBoxLayout()
-        self.combo_llm_model = BaseComboBox()
+        # 模型列表动辄几百条：弹层内搜索 + 限高，避免铺满整屏。
+        self.combo_llm_model = BaseComboBox(popup_search=True, max_popup_height=320)
 
         self.btn_add_model = QPushButton(tr(" Add"))
         self.btn_add_model.clicked.connect(self._add_llm_model)
@@ -134,8 +136,66 @@ class LlmSectionMixin:
         layout.addRow(tr("API Base URL:"), self.input_llm_url)
         layout.addRow(tr("API Key:"), self.input_llm_key)
         layout.addRow(tr("Model Capacity:"), capacity_layout)
+
+        # 模型元数据版本与更新入口：让用户一眼看出当前用的是哪一版表、何时更新的，
+        # 而不是只有一个"下载了"的提示。版本信息来自 token_estimator 的 sidecar。
+        meta_layout = QHBoxLayout()
+        meta_layout.setContentsMargins(0, 0, 0, 0)
+        self.lbl_model_meta = QLabel(tr("Not updated yet"))
+        self.lbl_model_meta.setWordWrap(True)
+        self.lbl_model_meta.setStyleSheet(
+            f"color: {ThemeManager().color('text_muted')}; font-size: 11px;")
+        meta_layout.addWidget(self.lbl_model_meta, stretch=1)
+        meta_layout.addWidget(self.btn_refresh_models)
+        layout.addRow(tr("Model Metadata:"), meta_layout)
+
         layout.addRow(QFrame(frameShape=QFrame.HLine, frameShadow=QFrame.Sunken))
         layout.addRow(tr("Model Name:"), model_layout)
+
+        # 当前模型的能力矩阵（LiteLLM 元数据口径）：支持与不支持都写出来。
+        self.lbl_model_caps = QLabel("")
+        self.lbl_model_caps.setTextFormat(Qt.RichText)
+        self.lbl_model_caps.setWordWrap(True)
+        self.lbl_model_caps.setStyleSheet("font-size: 11px;")
+        layout.addRow(tr("Capabilities:"), self.lbl_model_caps)
+
+        # 图片输入能力：作用于**主模型**。OpenAI 兼容接口没有"能否读图"的查询入口，
+        # 且 LiteLLM 对新模型会假阴性（gemini-2.0-flash 实测返回 False），所以默认
+        # Auto —— 运行时按"用户声明 > 实测 > LiteLLM（只采信 True）> 未知放行"判定，
+        # 见 src/core/model_capabilities.resolve_vision_support。
+        self.combo_vision_mode = BaseComboBox()
+        for label, value in ((tr("Auto (detect)"), ""),
+                             (tr("Supports images"), "yes"),
+                             (tr("No image input"), "no")):
+            self.combo_vision_mode.addItem(label, value)
+        self.combo_vision_mode.setToolTip(tr(
+            "Whether the MAIN model accepts image input.\n"
+            "Auto: user declaration > measured result > litellm metadata "
+            "(only 'yes' is trusted) > send anyway and learn from the provider.\n"
+            "Pick 'Supports images' when a text model can read images but is unknown "
+            "to litellm."))
+
+        # 多模态模型：主模型读不了图时由它代看。留空 = 跟随主模型。
+        self.combo_vision_preset = BaseComboBox()
+        self.combo_vision_preset.addItem(tr("Follow main model"), "")
+        for conf in self.llm_configs:
+            self.combo_vision_preset.addItem(
+                conf.get("name", tr("Unnamed Provider")), conf.get("id", ""))
+        self.combo_vision_preset.setToolTip(tr(
+            "Optional multimodal model. Used to read attached images when the main "
+            "model cannot, and as the default model for AI image / video generation. "
+            "'Follow main model' falls back to the main model for all three."))
+        # 与主模型下拉同一交互：模型名动辄上百条，弹层内搜索并限高。
+        self.combo_vision_model = BaseComboBox(
+            popup_search=True, max_popup_height=320)
+        self.combo_vision_model.setEnabled(False)
+
+        vision_layout = QHBoxLayout()
+        vision_layout.setContentsMargins(0, 0, 0, 0)
+        vision_layout.addWidget(self.combo_vision_preset, stretch=1)
+        vision_layout.addWidget(self.combo_vision_model, stretch=1)
+        layout.addRow(tr("Multimodal Model:"), vision_layout)
+        layout.addRow(tr("Image Input:"), self.combo_vision_mode)
 
         self.layout.addWidget(group)
 
@@ -150,6 +210,13 @@ class LlmSectionMixin:
         idx_to_select = next((i for i, c in enumerate(self.llm_configs) if c.get("id") == active_id), 0)
         self.combo_llm_preset.setCurrentIndex(idx_to_select)
         self._on_llm_preset_changed(idx_to_select)
+
+        self.combo_vision_mode.currentIndexChanged.connect(
+            lambda _idx: self._sync_llm_data_debounced())
+        self.combo_vision_preset.currentIndexChanged.connect(self._on_vision_preset_changed)
+        self.combo_vision_model.currentIndexChanged.connect(self._sync_vision_model_choice)
+        self._refresh_vision_ui()
+        self._update_model_meta_label()
 
     # ---------- Preset switching ----------
     def _on_llm_preset_changed(self, index):
@@ -173,6 +240,11 @@ class LlmSectionMixin:
         self.input_llm_key.blockSignals(False)
         self.input_llm_context_window.blockSignals(False)
         self.input_llm_max_output.blockSignals(False)
+
+        self.combo_vision_mode.blockSignals(True)
+        mode_idx = self.combo_vision_mode.findData(str(conf.get("vision_mode") or ""))
+        self.combo_vision_mode.setCurrentIndex(mode_idx if mode_idx >= 0 else 0)
+        self.combo_vision_mode.blockSignals(False)
 
         default_ids = ["openai", "deepseek", "gemini", "anthropic", "nvidia", "qwen", "zhipu", "siliconflow","mimo",
                        "lmstudio", "ollma", "minimax"]
@@ -225,7 +297,7 @@ class LlmSectionMixin:
                 QTimer.singleShot(200, poll)
                 return
             self.btn_refresh_models.setEnabled(True)
-            self.btn_refresh_models.setText(tr("Refresh models"))
+            self.btn_refresh_models.setText(tr("Update"))
             count = int(result.get("count") or 0)
             if count > 0:
                 ToastManager().show(
@@ -235,11 +307,39 @@ class LlmSectionMixin:
                 ToastManager().show(
                     tr("Could not refresh LiteLLM model metadata; using the local backup."),
                     "warning")
+            self._update_model_meta_label()
 
         QTimer.singleShot(200, poll)
 
-    def _detect_context_window(self):
-        """异步探测 provider 元数据里的上下文窗口，不阻塞设置页。"""
+    def _update_model_meta_label(self):
+        """刷新模型表版本行；时间、条目数与摘要都读同一个 sidecar。"""
+        from src.core.token_estimator import read_model_map_meta
+
+        meta = read_model_map_meta()
+        if not meta:
+            self.lbl_model_meta.setText(tr("Not updated yet"))
+            return
+
+        raw = str(meta.get("fetched_at") or "")
+        moment = None
+        try:
+            moment = datetime.datetime.fromisoformat(raw.replace("Z", "+00:00")).astimezone()
+            when = moment.strftime("%Y-%m-%d %H:%M")
+        except ValueError:
+            when = tr("unknown")
+
+        count = int(meta.get("entry_count") or 0)
+        version = str(meta.get("digest") or "-")[:12]
+        if moment is not None and (time.time() - moment.timestamp()) >= 7 * 86400:
+            text = tr("Last updated {when} · {n} models · v{version} (stale)").format(
+                when=when, n=count, version=version)
+        else:
+            text = tr("Updated {when} · {n} models · v{version}").format(
+                when=when, n=count, version=version)
+        self.lbl_model_meta.setText(text)
+
+    def _detect_model_limits(self):
+        """一次探测同时回填上下文窗口与最大输出，provider 优先、LiteLLM 兜底。"""
         url = self.input_llm_url.text().strip()
         # 查窗口要用**模型名**：provider 的 /models 与 LiteLLM 元数据都按模型名索引。
         # 原先取的是 Provider Name（配置备注名），两个来源必然都查不到，于是"备注名
@@ -252,26 +352,34 @@ class LlmSectionMixin:
                 "warning")
             return
 
-        from src.core.model_capabilities import (probe_provider_context,
-                                                 record_context_window)
+        from src.core.model_capabilities import (probe_provider_limits,
+                                                 record_context_window,
+                                                 record_max_output_tokens)
 
         result = {}
         self.btn_detect_context.setEnabled(False)
         self.btn_detect_context.setText(tr("Detecting..."))
 
         def worker():
-            value = probe_provider_context(url, name, key)
-            source = "provider-metadata"
-            if not value:
-                # Provider 不暴露时退回 LiteLLM 的模型元数据（含别名/日期后缀）。
+            limits = probe_provider_limits(url, name, key) or {}
+            context = int(limits.get("context_window") or 0)
+            output = int(limits.get("max_output_tokens") or 0)
+            context_source = "provider-metadata" if context else ""
+            output_source = "provider-metadata" if output else ""
+            if not context:
                 from src.core.token_estimator import _static_context_window
-                value = _static_context_window(name)
-                source = "litellm-metadata"
-            result["value"] = value
-            result["source"] = source
+                context = _static_context_window(name)
+                context_source = "litellm-metadata" if context else ""
+            if not output:
+                from src.core.token_estimator import litellm_max_output
+                output = litellm_max_output(name)
+                output_source = "litellm-metadata" if output else ""
+            result.update(context=context, output=output,
+                          context_source=context_source,
+                          output_source=output_source)
 
         thread = threading.Thread(target=worker, daemon=True,
-                                  name="context-window-probe")
+                                  name="model-limit-probe")
         thread.start()
 
         def poll():
@@ -284,18 +392,34 @@ class LlmSectionMixin:
             if (self.input_llm_url.text().strip() != url
                     or self._current_real_model_name() != name):
                 return
-            value = int(result.get("value") or 0)
-            if value > 0:
-                self.input_llm_context_window.setText(str(value))
-                record_context_window(url, name, value,
-                                      source=result.get("source", "provider-metadata"))
+            context = int(result.get("context") or 0)
+            output = int(result.get("output") or 0)
+            if context > 0:
+                self.input_llm_context_window.setText(str(context))
+                record_context_window(
+                    url, name, context,
+                    source=result.get("context_source") or "provider-metadata")
+            if output > 0:
+                self.input_llm_max_output.setText(str(output))
+                record_max_output_tokens(
+                    url, name, output,
+                    source=result.get("output_source") or "provider-metadata")
+            if context and output:
                 ToastManager().show(
-                    tr("Detected context window: {n} tokens").format(n=value),
-                    "success")
+                    tr("Detected: context {ctx} tokens · max output {out} tokens").format(
+                        ctx=context, out=output), "success")
+            elif context:
+                ToastManager().show(
+                    tr("Detected context window: {n} tokens · max output unknown").format(
+                        n=context), "success")
+            elif output:
+                ToastManager().show(
+                    tr("Detected max output: {n} tokens · context window unknown").format(
+                        n=output), "success")
             else:
                 ToastManager().show(
-                    tr("Provider did not expose a context window; "
-                       "using static inference or the 1M fallback."), "warning")
+                    tr("Neither the provider nor LiteLLM exposes limits for this "
+                       "model. Fill them manually."), "warning")
 
         QTimer.singleShot(150, poll)
 
@@ -335,10 +459,99 @@ class LlmSectionMixin:
             else:
                 conf.pop(key, None)
 
+        # 图片输入声明：空 = Auto（删除键，运行时按实测/litellm 判定）。
+        vision_mode = str(self.combo_vision_mode.currentData() or "").strip()
+        if vision_mode:
+            conf["vision_mode"] = vision_mode
+        else:
+            conf.pop("vision_mode", None)
+
         self.combo_llm_preset.blockSignals(True)
         self.combo_llm_preset.setItemText(idx, conf["name"])
         self.combo_llm_preset.blockSignals(False)
         self._update_current_model_marker(curr_real, mode)
+
+    # ---------- Multimodal (image input) ----------
+    def _vision_provider_conf(self):
+        """当前选中的多模态 provider（None = 跟随主模型）。"""
+        pid = str(self.config.user_settings.get("vision_llm_id") or "").strip()
+        if not pid:
+            return None
+        return next((c for c in self.llm_configs if c.get("id") == pid), None)
+
+    def _refresh_vision_ui(self):
+        """按 settings 回填 provider 选择，再按该 provider 回填模型清单。"""
+        self._is_updating_vision_ui = True
+        self.combo_vision_preset.blockSignals(True)
+        vid = str(self.config.user_settings.get("vision_llm_id") or "").strip()
+        idx = self.combo_vision_preset.findData(vid)
+        self.combo_vision_preset.setCurrentIndex(idx if idx >= 0 else 0)
+        self.combo_vision_preset.blockSignals(False)
+        self._is_updating_vision_ui = False
+        self._refresh_vision_models()
+
+    def _refresh_vision_presets(self):
+        """provider 增删后重建选择器；已选中的 id 不存在时回到"跟随主模型"。"""
+        chosen = str(self.config.user_settings.get("vision_llm_id") or "").strip()
+        self.combo_vision_preset.blockSignals(True)
+        self.combo_vision_preset.clear()
+        self.combo_vision_preset.addItem(tr("Follow main model"), "")
+        for conf in self.llm_configs:
+            self.combo_vision_preset.addItem(
+                conf.get("name", tr("Unnamed Provider")), conf.get("id", ""))
+        idx = self.combo_vision_preset.findData(chosen)
+        if idx < 0:
+            idx = 0
+            self.config.user_settings["vision_llm_id"] = ""
+        self.combo_vision_preset.setCurrentIndex(idx)
+        self.combo_vision_preset.blockSignals(False)
+        self._refresh_vision_models()
+
+    def _refresh_vision_models(self):
+        """模型清单与被编辑的 provider 同源（fetched_models + models_config）。"""
+        self._is_updating_vision_ui = True
+        self.combo_vision_model.blockSignals(True)
+        self.combo_vision_model.clear()
+        conf = self._vision_provider_conf()
+        if conf is None:
+            self.combo_vision_model.addItem(tr("(follows main model)"))
+            self.combo_vision_model.setEnabled(False)
+        else:
+            self.combo_vision_model.setEnabled(True)
+            models = [str(m) for m in (conf.get("fetched_models") or []) if str(m).strip()]
+            for m in (conf.get("models_config") or {}):
+                if m not in models:
+                    models.append(m)
+            current = str(conf.get("model_name") or "").strip()
+            if current and current not in models:
+                models.insert(0, current)
+            pid = str(conf.get("id") or "")
+            chosen = str(self.config.user_settings.get(f"vision_model_name_{pid}") or current)
+            for m in models:
+                self.combo_vision_model.addItem(m)
+            idx = self.combo_vision_model.findText(chosen)
+            if idx >= 0:
+                self.combo_vision_model.setCurrentIndex(idx)
+        self.combo_vision_model.blockSignals(False)
+        self._is_updating_vision_ui = False
+
+    def _on_vision_preset_changed(self, _index=None):
+        if getattr(self, "_is_updating_vision_ui", False):
+            return
+        pid = str(self.combo_vision_preset.currentData() or "").strip()
+        self.config.user_settings["vision_llm_id"] = pid
+        self._refresh_vision_models()
+        self._sync_vision_model_choice()
+
+    def _sync_vision_model_choice(self, _index=None):
+        if getattr(self, "_is_updating_vision_ui", False):
+            return
+        pid = str(self.config.user_settings.get("vision_llm_id") or "").strip()
+        if not pid:
+            return
+        model = self.combo_vision_model.currentText().strip()
+        if model:
+            self.config.user_settings[f"vision_model_name_{pid}"] = model
 
     # ---------- Provider CRUD ----------
     def _add_llm_provider(self):
@@ -354,6 +567,7 @@ class LlmSectionMixin:
         self.llm_configs.append(new_conf)
         self.combo_llm_preset.addItem(new_conf["name"])
         self.combo_llm_preset.setCurrentIndex(len(self.llm_configs) - 1)
+        self._refresh_vision_presets()
 
     def _del_llm_provider(self):
         idx = self.combo_llm_preset.currentIndex()
@@ -371,6 +585,7 @@ class LlmSectionMixin:
 
         del self.llm_configs[idx]
         self.combo_llm_preset.removeItem(idx)
+        self._refresh_vision_presets()
 
     def _get_active_llm_id(self):
         idx = self.combo_llm_preset.currentIndex()
@@ -392,6 +607,15 @@ class LlmSectionMixin:
         与 LiteLLM 元数据都按模型名索引；``Provider Name`` 只是这条配置的备注名。
         """
         return self._extract_real_model_name(self.combo_llm_model.currentText().strip())
+
+    def _refresh_model_capabilities(self):
+        """按当前模型在 LiteLLM 表里的条目刷新能力行（设置页只陈述能力本身）。"""
+        label = getattr(self, "lbl_model_caps", None)
+        if label is None:
+            return
+        from src.ui.components.model_selector import capability_summary_html
+        model = self._current_real_model_name()
+        label.setText(capability_summary_html(model) if model else "")
 
     def _update_current_model_marker(self, real_name, mode):
         self.combo_llm_model.blockSignals(True)

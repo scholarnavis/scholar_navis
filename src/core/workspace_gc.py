@@ -9,7 +9,7 @@
 * ``browser_profile/`` 下的 Chromium 磁盘缓存。
 
 相反，``chat_session/session.sqlite3``、``pdf_index.sqlite3`` 与
-``litellm_model_cost.json`` 属于**不可再生**的状态，本模块一律不碰。
+``litellm_model_cost_v2.json`` 属于**不可再生**的状态，本模块一律不碰。
 
 两条安全边界：
 

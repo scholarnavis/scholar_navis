@@ -195,6 +195,21 @@ class ConfigTransferMixin:
             if "llm_configs" in final_data:
                 self.llm_configs = final_data.get("llm_configs", []).copy()
 
+            # 模型表只接受比本地更新的版本：旧备份里的表不应把刚识别出的新模型退回去。
+            model_note = ""
+            if "litellm_model_map" in final_data:
+                from src.core.token_estimator import apply_model_map_snapshot
+                status, detail = apply_model_map_snapshot(final_data.get("litellm_model_map"))
+                if status == "applied":
+                    model_note = tr("\n\nLiteLLM model table was updated from the bundle.")
+                elif status == "skipped":
+                    model_note = tr("\n\nLiteLLM model table in the bundle is older; kept the current one.")
+                else:
+                    model_note = tr("\n\nLiteLLM model table in the bundle was ignored.")
+                    self.logger.warning("Imported LiteLLM model table rejected: %s", detail)
+                if hasattr(self, "_update_model_meta_label"):
+                    self._update_model_meta_label()
+
             self._load_current_settings(reload_from_disk=False)
             self._mark_unsaved()
 
@@ -204,7 +219,7 @@ class ConfigTransferMixin:
                 tr("Import Successful"),
                 tr("Configuration bundle ({mode}) has been loaded into the interface.\n\n"
                    "Please click 'Save Settings' at the bottom to apply these changes permanently.")
-                .format(mode=mode)
+                .format(mode=mode) + model_note
             )
             from src.ui.components.toast import ToastManager
             ToastManager().show(

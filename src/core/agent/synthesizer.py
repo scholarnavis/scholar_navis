@@ -56,12 +56,17 @@ class Synthesizer:
     def __init__(self, main_llm):
         self.main_llm = main_llm
 
-    def synthesize(self, query: str, sub_results: List[Dict], output_lang: str = "") -> str:
+    def synthesize(self, query: str, sub_results: List[Dict], output_lang: str = "",
+                   system_prompt: str = "") -> str:
         """sub_results: list of {'heading': str, 'query': str, 'text': str}.
 
         ``output_lang``: 用户原始语言（如 "Chinese"）。不为空时，强制最终综合
         正文使用该语言；因为 query 可能已被翻译为英文，若不声明，模型会默认用
         英文作答。
+
+        ``system_prompt``: 设置页里用户可编辑的系统提示词正文（已解析，不含兜底
+        逻辑）。合成是一次真实的 LLM 轮次，若不注入，深度模式下的回答原则会与
+        普通对话不一致；调用方传 ``prompt_rules.resolve_system_prompt`` 的结果。
         """
         if not sub_results:
             return ""
@@ -76,7 +81,7 @@ class Synthesizer:
             heading = r.get("heading") or f"Part {i + 1}"
             text = self._wrap_citations(r.get("text", ""))
             sections.append(
-                f"### SUB-RESULT {i + 1}\n"
+                f"SUB-RESULT {i + 1}\n"
                 f"Section Heading: {heading}\n"
                 f"---\n{text}\n"
             )
@@ -96,10 +101,13 @@ class Synthesizer:
             f"Sub-investigation results:\n\n" + "\n".join(sections) + lang_note
         )
 
+        system_block = (_SYNTH_PROMPT if not system_prompt
+                        else f"{_SYNTH_PROMPT}\n\n{system_prompt}")
+
         try:
             resp = self.main_llm.chat(
                 [
-                    {"role": "system", "content": _SYNTH_PROMPT},
+                    {"role": "system", "content": system_block},
                     {"role": "user", "content": user_prompt},
                 ],
                 is_translation=True,  # plain markdown, no tool calls

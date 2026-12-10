@@ -15,7 +15,7 @@
 
 #: 输出语言与标点规则。文案即提示词正文（英文），直接拼进 system prompt。
 LANGUAGE_AND_PUNCTUATION_RULE = (
-    "### OUTPUT LANGUAGE & PUNCTUATION (STRICT):\n"
+    "OUTPUT LANGUAGE AND PUNCTUATION (STRICT)\n"
     "The user's input may already have been translated to English for retrieval, so do NOT infer the "
     "reply language from the query. Write the ENTIRE answer — prose, headings, list items and quoted "
     "material — in ONE language: the user's own language (declared above as the reply language whenever "
@@ -60,6 +60,64 @@ CITATION_TOKEN_RULE = (
 )
 
 
+#: 用户可编辑的系统提示词的出厂版本（英文）。
+#:
+#: 这是**唯一**的默认值来源：设置页"系统提示词"留空、或用户点了重置，取到的都是
+#: 它；``chat_tasks`` 每轮把它拼进 system prompt 的最前面。因此下面四条原则原先
+#: 写在 ``chat_tasks`` 的主提示词里、现只在此处定义一次，不要在两处各写一份。
+#: 措辞保持"可执行、无工具名"：涉及具体工具契约的段落（全文工具、ask_user、
+#: 引用协议）仍留在主提示词里，因为那些是工具调用格式，不是回答原则。
+DEFAULT_SYSTEM_PROMPT = (
+    "OPERATING PRINCIPLES\n"
+    "1. ANSWER IN THE USER'S LANGUAGE. Write the whole answer in the language the user "
+    "wrote in, using that language's native punctuation. The query may have been "
+    "translated to English for retrieval; do not let that change the reply language, and "
+    "do not paste passages of another language into the answer body.\n"
+    "2. DO NOT FABRICATE. Nothing may be stated, inferred or filled in unless the "
+    "provided context, a tool result or the user's own material says it. When the "
+    "available data cannot answer the question, say so plainly: \"The provided context "
+    "does not contain sufficient information to address this inquiry.\" Never use "
+    "training-data recollection to close a gap, and never invent citations, DOIs, "
+    "author lists, numbers or experimental values.\n"
+    "3. PREFER PRIMARY SOURCES AND THE FULL TEXT. A headline finding may come from an "
+    "abstract, but any claim that depends on method steps, sample sizes, statistics, "
+    "thresholds, figure-level detail or verbatim wording requires the full text. "
+    "Retrieve it; when no open-access copy exists, ask the user to hand over the PDF "
+    "instead of guessing its content. Copy supporting excerpts verbatim.\n"
+    "4. ASK WHEN THE ANSWER DEPENDS ON AN ASSUMPTION. If a genuinely ambiguous point "
+    "changes the answer (organism, gene or protein identifier, tissue, treatment, unit, "
+    "time point) or if the evidence you hold cannot settle it, state what is uncertain "
+    "and ask the user one concrete question with the plausible options. Do not silently "
+    "choose one interpretation and present it as fact."
+)
+
+
+def resolve_system_prompt(custom: str | None) -> str:
+    """返回本轮要注入的系统提示词正文。
+
+    :param custom: ``settings["system_prompt"]`` 的原始值，可为 ``None``。
+    :return: 用户自定义文本（已 strip）；为空时返回 :data:`DEFAULT_SYSTEM_PROMPT`。
+
+    空值代表"使用出厂默认"，而不是"不加任何原则"——后者会让第 2 条（禁止杜撰）
+    这类硬约束消失，任何一次误清空都会悄悄改变回答质量。
+    """
+    text = (custom or "").strip()
+    return text or DEFAULT_SYSTEM_PROMPT
+
+
+def normalize_system_prompt(custom: str | None) -> str:
+    """把界面里的文本归一成要落盘的 ``settings["system_prompt"]``。
+
+    :param custom: 编辑框里的文本。
+    :return: 与出厂默认完全一致时返回空串（表示跟随默认，日后默认升级会自动生效），
+        其余情况返回 strip 后的文本。
+
+    只在保存路径上调用；读取一律走 :func:`resolve_system_prompt`。
+    """
+    text = (custom or "").strip()
+    return "" if text == DEFAULT_SYSTEM_PROMPT.strip() else text
+
+
 #: 工具执行失败时的行为约束。
 #:
 #: 触发场景：本机没装某个生信工具、装了但缺动态库、平台不支持、帮助尚未读取。这些
@@ -67,7 +125,7 @@ CITATION_TOKEN_RULE = (
 #: 该文件……"这类编造。放在系统提示里统一约束，而不是在每条错误里重复叮嘱——后者
 #: 只要有一条漏写，模型就有空子可钻。
 TOOL_EXECUTION_FAILURE_RULE = (
-    "### TOOL EXECUTION FAILURES (STRICT):\n"
+    "TOOL EXECUTION FAILURES (STRICT)\n"
     "A tool result whose 'status' is 'error', 'unavailable' or 'help_required' means the "
     "analysis did NOT run. In that case you MUST NOT describe, summarise, estimate or imply "
     "any result — no counts, no sequences, no tables, no 'the tool returned ...'.\n"
