@@ -1,4 +1,5 @@
 import logging
+from typing import Dict, Optional
 
 from PySide6.QtWidgets import QWidget, QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout
 from PySide6.QtCore import Signal, Qt
@@ -19,15 +20,24 @@ CAPABILITY_LABELS = (
     ("audio_output", "Audio output"),
 )
 
+#: 运行时支持回退/专用模型接手的能力键（识图、生图、生视频）。
+_DELEGATED_MEDIA_KEYS = ("image_input", "image_output", "video_output")
 
-def capability_summary_html(model_name: str, fallback_label: str = "") -> str:
+
+def capability_summary_html(
+    model_name: str,
+    fallback_label: str = "",
+    fallback_labels: Optional[Dict[str, str]] = None,
+) -> str:
     """把模型的媒体能力渲染成两行：输入一行、输出一行。
 
-    ``fallback_label`` 非空时，不支持的能力后面追加"由 X 负责"——对话界面用它
-    说明媒体请求实际会落到哪个多模态模型；设置页留空，只陈述能力本身。
+    ``fallback_labels``（按能力键映射接手模型）或 ``fallback_label`` 非空时，
+    先查对应接手模型的 LiteLLM 能力：确实支持的能力直接显示“由 X 负责”，
+    接手模型也不支持的项只显示“不支持”（不再把主模型与回退模型都不支持的
+    能力错误地写成“由 X 负责”）。设置页留空，只陈述当前模型自身能力。
 
-    LiteLLM 表里查不到该模型时返回"未知"，不写成"不支持"：切换到一个新模型时
-    用户必须能看出"这是没数据"而不是"这模型什么都不能做"。
+    LiteLLM 表里查不到该模型时返回“未知”，不写成“不支持”：切换到一个新模型时
+    用户必须能看出“这是没数据”而不是“这模型什么都不能做”。
     """
     caps = media_capabilities(model_name)
     if caps is None:
@@ -40,6 +50,20 @@ def capability_summary_html(model_name: str, fallback_label: str = "") -> str:
     except Exception:      # noqa: BLE001 - 主题不可用不影响文案
         pass
 
+    fb_caps_cache: Dict[str, Optional[Dict[str, bool]]] = {}
+
+    def _fb_for(key: str) -> str:
+        if fallback_labels is not None:
+            return str(fallback_labels.get(key) or "").strip()
+        if fallback_label and key in _DELEGATED_MEDIA_KEYS:
+            return str(fallback_label).strip()
+        return ""
+
+    def _caps_for(fb_model: str) -> Optional[Dict[str, bool]]:
+        if fb_model not in fb_caps_cache:
+            fb_caps_cache[fb_model] = media_capabilities(fb_model)
+        return fb_caps_cache[fb_model]
+
     def render(suffix: str) -> str:
         cells = []
         for key, label in CAPABILITY_LABELS:
@@ -49,9 +73,18 @@ def capability_summary_html(model_name: str, fallback_label: str = "") -> str:
             if caps.get(key):
                 cells.append(f"{name} {tr('Supported')}")
                 continue
+            fb = _fb_for(key)
+            if fb and fb != model_name:
+                fb_caps = _caps_for(fb)
+                if fb_caps is not None and fb_caps.get(key):
+                    cells.append(f"{name} {tr('Handled by {model}').format(model=fb)}")
+                    continue
+                if fb_caps is None:
+                    text = (f"{name} {tr('Not supported')} "
+                            f"({tr('fallback: {model}').format(model=fb)})")
+                    cells.append(f"<span style='color:{muted}'>{text}</span>")
+                    continue
             text = f"{name} {tr('Not supported')}"
-            if fallback_label:
-                text += tr(" (handled by {model})").format(model=fallback_label)
             cells.append(f"<span style='color:{muted}'>{text}</span>")
         title = tr("Input:") if suffix == "_input" else tr("Output:")
         return f"{title} " + " · ".join(cells)
@@ -109,8 +142,8 @@ class ModelSelectorWidget(QWidget):
         row1.addWidget(self.combo_model, 3)
         main_layout.addLayout(row1)
 
-        # 能力行：主模型对各媒体能力的支持情况；不支持时写明由哪个多模态模型接手，
-        # 让用户知道"发图/生视频"实际会走哪条路，而不是只看到一个灰色按钮。
+        # 能力行：主模型对各媒体能力的支持情况；不支持时写明由哪个专用/多模态模型接手，
+        # 让用户知道"发图/生图/生视频"实际会走哪条路，而不是只看到一个灰色按钮。
         self.lbl_capabilities = QLabel("")
         self.lbl_capabilities.setTextFormat(Qt.RichText)
         self.lbl_capabilities.setWordWrap(True)
@@ -143,36 +176,51 @@ class ModelSelectorWidget(QWidget):
         except Exception as e:
             logger.debug("Reload model selector after metadata refresh failed: %s", e)
 
-    def _fallback_model_label(self) -> str:
-        """设置页指定的多模态模型名；跟随主模型 / 未配置时返回空串。"""
+    def _resolve_setting_model(self, id_key: str, model_prefix: str) -> str:
+        """解析设置项中某角色（多模态 / 生图 / 生视频）选中的模型名。"""
         try:
-            pid = str(self.config_manager.user_settings.get("vision_llm_id") or "").strip()
+            pid = str(self.config_manager.user_settings.get(id_key) or "").strip()
             if not pid:
                 return ""
             conf = next((c for c in self.config_manager.load_llm_configs()
                          if str(c.get("id") or "") == pid), None)
             if not conf:
                 return ""
-            return str(self.config_manager.user_settings.get(f"vision_model_name_{pid}")
+            return str(self.config_manager.user_settings.get(f"{model_prefix}_{pid}")
                        or conf.get("model_name") or "").strip()
         except Exception as e:      # noqa: BLE001 - 读配置失败只影响提示文案
-            logger.debug("Fallback model lookup failed: %s", e)
+            logger.debug("Fallback model lookup failed (%s): %s", id_key, e)
             return ""
 
+    def _fallback_model_label(self) -> str:
+        """设置页指定的多模态模型名；跟随主模型 / 未配置时返回空串。"""
+        return self._resolve_setting_model("vision_llm_id", "vision_model_name")
+
+    def _fallback_model_labels(self) -> Dict[str, str]:
+        """按能力键返回设置页配置的接手模型名（生图/生视频各自优先，未配则回落多模态）。"""
+        vision = self._resolve_setting_model("vision_llm_id", "vision_model_name")
+        image_gen = self._resolve_setting_model("image_gen_llm_id", "image_gen_model_name") or vision
+        video_gen = self._resolve_setting_model("video_gen_llm_id", "video_gen_model_name") or vision
+        return {
+            "image_input": vision,
+            "image_output": image_gen,
+            "video_output": video_gen,
+        }
+
     def _refresh_capabilities(self):
-        """按当前模型刷新能力行，并标出不支持项的接手模型。"""
+        """按当前模型刷新能力行，并按接手模型的实际能力标出负责项。"""
         if not hasattr(self, "lbl_capabilities"):
             return
         model = str(self.combo_model.currentData() or "").strip()
         if not model:
             self.lbl_capabilities.setText("")
             return
-        fallback = self._fallback_model_label()
-        html = capability_summary_html(model, fallback)
+        fallbacks = self._fallback_model_labels()
+        html = capability_summary_html(model, fallback_labels=fallbacks)
         caps = media_capabilities(model)
-        missing = caps is not None and any(
-            not caps.get(key) for key, _ in CAPABILITY_LABELS)
-        if missing and not fallback:
+        missing_delegated = caps is not None and any(
+            not caps.get(key) for key in _DELEGATED_MEDIA_KEYS)
+        if missing_delegated and not any(fallbacks.values()):
             html += " · " + tr("No multimodal fallback configured.")
         self.lbl_capabilities.setText(html)
 

@@ -215,6 +215,7 @@ class SaveFlowMixin:
             "github_token": new_github_token,
             # 归一化后落盘：与出厂默认一致时存空串（跟随默认），见 prompt_rules。
             "system_prompt": self._collect_system_prompt(),
+            **(self._collect_media_settings() if hasattr(self, "_collect_media_settings") else {}),
         })
 
         for old_key in ["external_mcp_enabled", "network_mcps", "network_mcp_enabled", "custom_network_models"]:

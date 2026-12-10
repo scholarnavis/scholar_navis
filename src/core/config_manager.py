@@ -332,11 +332,15 @@ class ConfigManager:
             "chat_model_name": "",
             "chat_trans_llm_id": "",
             "chat_trans_model_name": "",
-            # 多模态（图片输入）模型：空串 = 跟随主模型，是否真的能读图由
-            # model_capabilities.resolve_vision_support 判定（未知则放行、实测纠正）。
-            # 选中某个 provider 后，具体模型名仍按 "<provider id>" 归属存在
+            # 多模态（图片输入）回退模型：主流文本/对话模型已普遍支持图片输入，
+            # 这里仅在主模型为纯文本时用于辅助识图，并作为未单独指定生图/生视频
+            # 模型时的默认回退。选中 provider 后具体模型名按 provider id 存在
             # vision_model_name_<pid>，口径与 chat_model_name_<pid> 一致。
             "vision_llm_id": "",
+            # 图片生成 / 视频生成专用模型：空串 = 跟随上方的多模态模型（继而跟随主模型）。
+            # 生图（如 gemini-nano-banana）与生视频（如 veo / omni）常为不同模型，分开配置。
+            "image_gen_llm_id": "",
+            "video_gen_llm_id": "",
             "chat_use_academic_agent": True,
             "chat_use_external_tools": False,
             "agent_deep_mode": False,

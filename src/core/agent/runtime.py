@@ -1594,40 +1594,68 @@ class AgentRuntime:
         cache[text] = out
         return out
 
-    def _fallback_media_llm(self):
-        """设置页指定的多模态模型实例；未配置（或未选模型）返回 ``None``。
+    def _fallback_media_llm(self, capability: str = "image_output"):
+        """按能力返回设置页指定的专用/回退媒体模型实例；未配置返回 ``None``。
 
-        只解析一次：一个 AgentRuntime 对应一轮对话，轮内不跟随设置页改动，避免
-        同一轮里前后两次生成落到不同模型上。
+        解析优先级：专用生成模型（``image_gen_llm_id`` / ``video_gen_llm_id``）
+        → 通用多模态回退模型（``vision_llm_id``）。每个 ``AgentRuntime`` 对应
+        一轮对话，按能力缓存一次，轮内不跟随设置页中途改动。
         """
-        if getattr(self, "_fallback_media_llm_resolved", False):
-            return getattr(self, "_fallback_media_llm_instance", None)
-        self._fallback_media_llm_resolved = True
-        self._fallback_media_llm_instance = None
+        cap_cache = getattr(self, "_fallback_media_llms", None)
+        if cap_cache is None:
+            cap_cache = {}
+            self._fallback_media_llms = cap_cache
+        if capability in cap_cache:
+            return cap_cache[capability]
+
+        role_keys = {
+            "image_output": [("image_gen_llm_id", "image_gen_model_name"),
+                             ("vision_llm_id", "vision_model_name")],
+            "video_output": [("video_gen_llm_id", "video_gen_model_name"),
+                             ("vision_llm_id", "vision_model_name")],
+        }.get(capability, [("vision_llm_id", "vision_model_name")])
+
+        instance = None
         try:
             from src.core.config_manager import ConfigManager
             from src.core.llm_impl import OpenAICompatibleLLM
 
             config = ConfigManager()
-            pid = str(config.user_settings.get("vision_llm_id") or "").strip()
-            if pid:
-                conf = next((c for c in config.load_llm_configs()
-                             if str(c.get("id") or "") == pid), None)
-                if conf:
-                    model = str(config.user_settings.get(f"vision_model_name_{pid}")
-                                or conf.get("model_name") or "").strip()
-                    if model:
-                        cfg = dict(conf)
-                        cfg["model_name"] = model
-                        cfg["tools"] = []
-                        self._fallback_media_llm_instance = OpenAICompatibleLLM(cfg)
-                        logger.info("Fallback media model: %s (provider %s).", model, pid)
+            configs = config.load_llm_configs()
+            inst_cache = getattr(self, "_fallback_media_instances_by_key", None)
+            if inst_cache is None:
+                inst_cache = {}
+                self._fallback_media_instances_by_key = inst_cache
+
+            for id_key, model_prefix in role_keys:
+                pid = str(config.user_settings.get(id_key) or "").strip()
+                if not pid:
+                    continue
+                conf = next((c for c in configs if str(c.get("id") or "") == pid), None)
+                if not conf:
+                    continue
+                model = str(config.user_settings.get(f"{model_prefix}_{pid}")
+                            or conf.get("model_name") or "").strip()
+                if not model:
+                    continue
+                inst_key = (pid, model)
+                if inst_key not in inst_cache:
+                    cfg = dict(conf)
+                    cfg["model_name"] = model
+                    cfg["tools"] = []
+                    inst_cache[inst_key] = OpenAICompatibleLLM(cfg)
+                    logger.info("Fallback media model for %s: %s (provider %s).",
+                                capability, model, pid)
+                instance = inst_cache[inst_key]
+                break
         except Exception as e:      # noqa: BLE001 - 配置读失败不应阻断主链路
-            logger.warning("Fallback media model unavailable: %s", e)
-        return self._fallback_media_llm_instance
+            logger.warning("Fallback media model unavailable for %s: %s", capability, e)
+
+        cap_cache[capability] = instance
+        return instance
 
     def _media_llm(self, capability: str = "image_output"):
-        """按能力选执行模型：主模型支持就用主模型，否则回落多模态模型。
+        """按能力选执行模型：主模型支持就用主模型，否则回落对应生图/生视频/多模态模型。
 
         主模型优先是刻意的：媒体产物要能接回主对话（同一上下文、同一套引用与
         展示链路），只有在主模型缺这项能力时才换模型。``capability`` 取
@@ -1647,13 +1675,14 @@ class AgentRuntime:
             model_name = str(getattr(self.main_llm, "model_name", "") or "")
             caps = media_capabilities(model_name)
             # ``None`` = LiteLLM 表里查不到，按"可能支持"处理：先用主模型，
-            # 真调用失败由 _generate_media 换多模态模型重试。
+            # 真调用失败由 _generate_media 换专用/回退模型重试。
             if caps is not None and not caps.get(capability):
-                fallback = self._fallback_media_llm()
+                fallback = self._fallback_media_llm(capability)
                 if fallback is not None:
                     chosen = fallback
-                    logger.info("Main model lacks %s; using fallback media model.",
-                                capability)
+                    logger.info("Main model lacks %s; using configured %s model (%s).",
+                                capability, capability,
+                                getattr(fallback, "model_name", ""))
         except Exception as e:      # noqa: BLE001 - 元数据查询失败按主模型继续
             logger.debug("Media capability lookup failed for %s: %s", capability, e)
         cache[capability] = chosen
@@ -1669,8 +1698,11 @@ class AgentRuntime:
         try:
             return call(primary)
         except Exception as e:      # noqa: BLE001 - 换模型重试后仍失败会重新抛出
-            fallback = self._fallback_media_llm()
+            fallback = self._fallback_media_llm(capability)
             if fallback is None or fallback is primary:
+                raise
+            if (getattr(fallback, "provider_id", None) == getattr(primary, "provider_id", None)
+                    and getattr(fallback, "model_name", None) == getattr(primary, "model_name", None)):
                 raise
             logger.warning("Media call failed on primary model (%s), retrying with "
                            "fallback: %s", capability, e)

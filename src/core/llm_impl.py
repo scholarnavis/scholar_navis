@@ -1124,16 +1124,20 @@ class OpenAICompatibleLLM:
         if getattr(self, '_missing_api_key', False):
             raise ValueError("API Key is missing. Please configure your API key.")
 
+        model, api_base, provider = self._media_endpoint_args("image")
         self.logger.info(f"Generating image with prompt: {prompt[:50]}...")
 
         try:
+            call_kwargs = dict(kwargs)
+            if provider:
+                call_kwargs.setdefault("custom_llm_provider", provider)
             # LiteLLM 的图像生成接口
             res = image_generation(
                 prompt=prompt,
-                model=self.model_name,
+                model=model,
                 api_key=self.api_key,
-                api_base=self.base_url,
-                **kwargs
+                api_base=api_base,
+                **call_kwargs
             )
 
             data = res.data[0] if res and getattr(res, "data", None) else None
@@ -1161,15 +1165,49 @@ class OpenAICompatibleLLM:
 
             raise ValueError("Image generation returned no image data (neither url nor b64_json).")
         except Exception as e:
-            self.logger.error(f"Image generation failed.\n{_raw_error_text(e)}", exc_info=True)
+            self.logger.error(
+                f"Image generation failed.\n{_raw_error_text(e, api_base or self.base_url)}",
+                exc_info=True,
+            )
             raise
 
-    def _video_provider(self) -> Optional[str]:
-        """视频轮询/下载要显式指定 provider：这两个接口没有 model 参数。"""
-        name = str(self.model_name or "")
-        if "/" in name:
-            return name.split("/", 1)[0]
-        return "openai" if self.base_url else None
+    def _media_endpoint_args(self, kind: str) -> Tuple[str, Optional[str], Optional[str]]:
+        """Normalize ``(model, api_base, custom_llm_provider)`` for image/video calls.
+
+        Chat endpoints on Google Gemini use ``.../v1beta/openai/``; LiteLLM's native
+        image (``:generateContent`` / ``:predict``) and video (``:predictLongRunning``)
+        configs use ``custom_llm_provider="gemini"`` and prepend ``models/...`` or
+        ``v1beta/models/...`` themselves. Meanwhile, provider-returned IDs such as
+        ``models/gemini-nano-banana-3`` cause LiteLLM to treat ``models`` as a
+        provider name unless normalized here.
+        """
+        raw_name = str(self.model_name or "").strip()
+        raw_base = str(self.base_url or "").strip()
+        base_lower = raw_base.lower()
+
+        if "generativelanguage" in base_lower:
+            bare = raw_name
+            while True:
+                for prefix in ("gemini/", "openai/", "models/"):
+                    if bare.startswith(prefix):
+                        bare = bare[len(prefix):]
+                        break
+                else:
+                    break
+            url = re.sub(r"/openai/?$", "", raw_base.rstrip("/"), flags=re.IGNORECASE).rstrip("/")
+            if kind == "video":
+                url = re.sub(r"/(?:v1beta|v1alpha|v1)$", "", url, flags=re.IGNORECASE).rstrip("/")
+            else:
+                if url and not re.search(r"/(?:v1beta|v1alpha|v1)$", url, flags=re.IGNORECASE):
+                    url = f"{url}/v1beta"
+            return (f"gemini/{bare}" if bare else raw_name), (url or None), "gemini"
+
+        if raw_base:
+            model = raw_name if raw_name.startswith("openai/") else f"openai/{raw_name}"
+            return model, raw_base, "openai"
+
+        provider = raw_name.split("/", 1)[0] if "/" in raw_name else None
+        return raw_name, None, provider
 
     def generate_video(self, prompt: str, seconds: int = 4, **kwargs) -> str:
         """文生视频：提交任务 → 轮询状态 → 下载 → 落盘，返回 ``file://`` URI。
@@ -1184,17 +1222,19 @@ class OpenAICompatibleLLM:
         if getattr(self, '_missing_api_key', False):
             raise ValueError("API Key is missing. Please configure your API key.")
 
-        provider = self._video_provider()
+        model, api_base, provider = self._media_endpoint_args("video")
         self.logger.info("Generating video with prompt: %s...", prompt[:50])
         try:
+            call_kwargs = dict(kwargs)
+            if provider:
+                call_kwargs.setdefault("custom_llm_provider", provider)
             job = video_generation(
                 prompt=prompt,
-                model=self.model_name,
+                model=model,
                 api_key=self.api_key,
-                api_base=self.base_url,
+                api_base=api_base,
                 seconds=seconds,
-                custom_llm_provider=provider,
-                **kwargs,
+                **call_kwargs,
             )
             video_id = str(getattr(job, "id", "") or "").strip()
             if not video_id:
@@ -1213,7 +1253,7 @@ class OpenAICompatibleLLM:
                 status = video_status(
                     video_id=video_id,
                     api_key=self.api_key,
-                    api_base=self.base_url,
+                    api_base=api_base,
                     custom_llm_provider=provider,
                 )
                 state = str(getattr(status, "status", "") or "").lower()
@@ -1221,7 +1261,7 @@ class OpenAICompatibleLLM:
             payload = video_content(
                 video_id=video_id,
                 api_key=self.api_key,
-                api_base=self.base_url,
+                api_base=api_base,
                 custom_llm_provider=provider,
             )
             if not payload:
@@ -1240,5 +1280,8 @@ class OpenAICompatibleLLM:
             local_uri = local_path.replace("\\", "/")
             return f"file:///{local_uri}" if not local_uri.startswith("/") else f"file://{local_uri}"
         except Exception as e:
-            self.logger.error(f"Video generation failed.\n{_raw_error_text(e)}", exc_info=True)
+            self.logger.error(
+                f"Video generation failed.\n{_raw_error_text(e, api_base or self.base_url)}",
+                exc_info=True,
+            )
             raise

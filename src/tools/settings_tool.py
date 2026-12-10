@@ -216,6 +216,13 @@ class SettingsTool(EnvSectionMixin, McpSectionMixin, LlmSectionMixin,
         self.input_llm_key.textChanged.connect(self._mark_unsaved)
         self.combo_llm_preset.currentIndexChanged.connect(self._mark_unsaved)
         self.combo_llm_model.currentIndexChanged.connect(self._mark_unsaved)
+        self.combo_vision_mode.currentIndexChanged.connect(self._mark_unsaved)
+        self.combo_vision_preset.currentIndexChanged.connect(self._mark_unsaved)
+        self.combo_vision_model.currentIndexChanged.connect(self._mark_unsaved)
+        self.combo_image_gen_preset.currentIndexChanged.connect(self._mark_unsaved)
+        self.combo_image_gen_model.currentIndexChanged.connect(self._mark_unsaved)
+        self.combo_video_gen_preset.currentIndexChanged.connect(self._mark_unsaved)
+        self.combo_video_gen_model.currentIndexChanged.connect(self._mark_unsaved)
 
     def _update_all_styles(self):
         tm = ThemeManager()
@@ -243,6 +250,9 @@ class SettingsTool(EnvSectionMixin, McpSectionMixin, LlmSectionMixin,
         if hasattr(self, 'lbl_model_meta'):
             self.lbl_model_meta.setStyleSheet(
                 f"color: {tm.color('text_muted')}; font-size: 11px;")
+
+        if hasattr(self, '_refresh_media_caps_summary'):
+            self._refresh_media_caps_summary()
 
         if hasattr(self, 'btn_add_provider_param'): self.btn_add_provider_param.setStyleSheet(
             self._get_btn_style(btn_type="success"))
@@ -385,6 +395,9 @@ class SettingsTool(EnvSectionMixin, McpSectionMixin, LlmSectionMixin,
         if self.combo_llm_preset.count() > 0:
             self.combo_llm_preset.setCurrentIndex(idx_to_select)
             self._on_llm_preset_changed(idx_to_select)
+
+        if hasattr(self, '_refresh_vision_ui'):
+            self._refresh_vision_ui()
 
         self.combo_theme.setCurrentText(self.config.user_settings.get("theme", "Dark"))
         self.combo_log.setCurrentText(self.config.user_settings.get("log_level", "INFO"))

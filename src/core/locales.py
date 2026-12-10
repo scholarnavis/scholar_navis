@@ -935,9 +935,38 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "Provider URL and model name are required for detection.":
             "探测上下文窗口与最大输出需要 Provider URL 和模型名。",
         "Multimodal Model:": "多模态模型：",
+        "Image Generation:": "图像生成：",
+        "Video Generation:": "视频生成：",
         "Image Input:": "图片输入：",
         "Follow main model": "跟随主模型",
         "(follows main model)": "（跟随主模型）",
+        "Follow multimodal model": "跟随多模态模型",
+        "(follows multimodal model)": "（跟随多模态模型）",
+        "Optional multimodal fallback model. Modern chat models handle image input "
+        "natively; set this only if your main model is text-only, or as a default "
+        "fallback for image / video generation when the options below are unset.":
+            "可选的多模态回退模型。主流对话模型已原生支持图片输入；仅在主模型为纯文本模型时"
+            "用于辅助识图，或作为下方未单独指定生图/生视频模型时的默认回退。",
+        "Optional dedicated model for AI image generation (e.g., gemini-nano-banana-3, "
+        "dall-e-3). 'Follow multimodal model' uses the Multimodal Model above, or the "
+        "main model if unset.":
+            "可选的 AI 生图专用模型（如 gemini-nano-banana-3、dall-e-3）。选“跟随多模态模型”"
+            "时沿用上方「多模态模型」，若未设置则使用主模型。",
+        "Optional dedicated model for AI video generation (e.g., veo-3.0, "
+        "gemini-omni-1.2-flash). 'Follow multimodal model' uses the Multimodal Model "
+        "above, or the main model if unset.":
+            "可选的 AI 生视频专用模型（如 veo-3.0、gemini-omni-1.2-flash）。选“跟随多模态模型”"
+            "时沿用上方「多模态模型」，若未设置则使用主模型。",
+        "Multimodal": "多模态",
+        "Image Gen": "图像生成",
+        "Video Gen": "视频生成",
+        "unknown capability": "能力未知",
+        "supports {caps}": "支持 {caps}",
+        "no media capability listed": "未标注媒体能力",
+        "supports image output": "支持图像输出",
+        "does not support image output": "不支持图像输出",
+        "supports video output": "支持视频输出",
+        "does not support video output": "不支持视频输出",
         "Auto (detect)": "自动（探测）",
         "Supports images": "支持图片",
         "No image input": "不支持图片输入",
@@ -1237,6 +1266,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "Supported": "支持",
         "Not supported": "不支持",
         " (handled by {model})": "（由 {model} 负责）",
+        "Handled by {model}": "由 {model} 负责",
+        "fallback: {model}": "回退：{model}",
         "No multimodal fallback configured.": "未配置多模态回退模型。",
         "PDF input": "PDF 输入",
         "JSON schema response": "JSON Schema 响应",

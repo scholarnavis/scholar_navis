@@ -5,6 +5,7 @@
 """
 
 import datetime
+import html as _html
 import threading
 import time
 
@@ -19,6 +20,38 @@ from src.ui.components.combo import BaseComboBox
 from src.ui.components.dialog import StandardDialog
 
 from src.ui.components.toast import ToastManager
+
+
+#: 多模态 / 图像生成 / 视频生成三个可单独指定（或向上回落）的模型槽位规格。
+_MEDIA_ROLE_SPECS = (
+    {
+        "role": "vision",
+        "id_key": "vision_llm_id",
+        "model_prefix": "vision_model_name",
+        "preset_attr": "combo_vision_preset",
+        "model_attr": "combo_vision_model",
+        "follow_label": "Follow main model",
+        "follow_placeholder": "(follows main model)",
+    },
+    {
+        "role": "image_gen",
+        "id_key": "image_gen_llm_id",
+        "model_prefix": "image_gen_model_name",
+        "preset_attr": "combo_image_gen_preset",
+        "model_attr": "combo_image_gen_model",
+        "follow_label": "Follow multimodal model",
+        "follow_placeholder": "(follows multimodal model)",
+    },
+    {
+        "role": "video_gen",
+        "id_key": "video_gen_llm_id",
+        "model_prefix": "video_gen_model_name",
+        "preset_attr": "combo_video_gen_preset",
+        "model_attr": "combo_video_gen_model",
+        "follow_label": "Follow multimodal model",
+        "follow_placeholder": "(follows multimodal model)",
+    },
+)
 
 
 def parse_optional_positive_int(text) -> int:
@@ -175,26 +208,50 @@ class LlmSectionMixin:
             "Pick 'Supports images' when a text model can read images but is unknown "
             "to litellm."))
 
-        # 多模态模型：主模型读不了图时由它代看。留空 = 跟随主模型。
-        self.combo_vision_preset = BaseComboBox()
-        self.combo_vision_preset.addItem(tr("Follow main model"), "")
-        for conf in self.llm_configs:
-            self.combo_vision_preset.addItem(
-                conf.get("name", tr("Unnamed Provider")), conf.get("id", ""))
-        self.combo_vision_preset.setToolTip(tr(
-            "Optional multimodal model. Used to read attached images when the main "
-            "model cannot, and as the default model for AI image / video generation. "
-            "'Follow main model' falls back to the main model for all three."))
-        # 与主模型下拉同一交互：模型名动辄上百条，弹层内搜索并限高。
-        self.combo_vision_model = BaseComboBox(
-            popup_search=True, max_popup_height=320)
-        self.combo_vision_model.setEnabled(False)
+        # 多模态回退 / 图像生成 / 视频生成三个可选下拉：现代主流模型大多已自带读图能力，
+        # 但生图模型（如 nano-banana）与生视频模型（如 veo / omni）通常各不相同，
+        # 分开选择并在下方给出 LiteLLM 能力提示，避免选了生图模型却误以为它能生视频。
+        self._pending_media_models = {}
+        media_tooltips = {
+            "vision": tr(
+                "Optional multimodal fallback model. Modern chat models handle image input "
+                "natively; set this only if your main model is text-only, or as a default "
+                "fallback for image / video generation when the options below are unset."),
+            "image_gen": tr(
+                "Optional dedicated model for AI image generation (e.g., gemini-nano-banana-3, "
+                "dall-e-3). 'Follow multimodal model' uses the Multimodal Model above, or the "
+                "main model if unset."),
+            "video_gen": tr(
+                "Optional dedicated model for AI video generation (e.g., veo-3.0, "
+                "gemini-omni-1.2-flash). 'Follow multimodal model' uses the Multimodal Model "
+                "above, or the main model if unset."),
+        }
+        row_labels = {
+            "vision": tr("Multimodal Model:"),
+            "image_gen": tr("Image Generation:"),
+            "video_gen": tr("Video Generation:"),
+        }
+        for spec in _MEDIA_ROLE_SPECS:
+            preset_combo = BaseComboBox()
+            preset_combo.setToolTip(media_tooltips[spec["role"]])
+            model_combo = BaseComboBox(popup_search=True, max_popup_height=320)
+            model_combo.setEnabled(False)
+            setattr(self, spec["preset_attr"], preset_combo)
+            setattr(self, spec["model_attr"], model_combo)
 
-        vision_layout = QHBoxLayout()
-        vision_layout.setContentsMargins(0, 0, 0, 0)
-        vision_layout.addWidget(self.combo_vision_preset, stretch=1)
-        vision_layout.addWidget(self.combo_vision_model, stretch=1)
-        layout.addRow(tr("Multimodal Model:"), vision_layout)
+            row_box = QHBoxLayout()
+            row_box.setContentsMargins(0, 0, 0, 0)
+            row_box.addWidget(preset_combo, stretch=1)
+            row_box.addWidget(model_combo, stretch=1)
+            layout.addRow(row_labels[spec["role"]], row_box)
+
+        self.lbl_media_caps = QLabel("")
+        self.lbl_media_caps.setTextFormat(Qt.RichText)
+        self.lbl_media_caps.setWordWrap(True)
+        self.lbl_media_caps.setStyleSheet("font-size: 11px;")
+        self.lbl_media_caps.setVisible(False)
+        layout.addRow("", self.lbl_media_caps)
+
         layout.addRow(tr("Image Input:"), self.combo_vision_mode)
 
         self.layout.addWidget(group)
@@ -214,8 +271,13 @@ class LlmSectionMixin:
 
         self.combo_vision_mode.currentIndexChanged.connect(
             lambda _idx: self._sync_llm_data_debounced())
-        self.combo_vision_preset.currentIndexChanged.connect(self._on_vision_preset_changed)
-        self.combo_vision_model.currentIndexChanged.connect(self._sync_vision_model_choice)
+        for spec in _MEDIA_ROLE_SPECS:
+            preset_combo = getattr(self, spec["preset_attr"])
+            model_combo = getattr(self, spec["model_attr"])
+            preset_combo.currentIndexChanged.connect(
+                lambda _idx, s=spec: self._on_media_preset_changed(s))
+            model_combo.currentIndexChanged.connect(
+                lambda _idx, s=spec: self._sync_media_model_choice(s))
         self._refresh_vision_ui()
         self._update_model_meta_label()
 
@@ -309,6 +371,8 @@ class LlmSectionMixin:
                     tr("Could not refresh LiteLLM model metadata; using the local backup."),
                     "warning")
             self._update_model_meta_label()
+            self._refresh_model_capabilities()
+            self._refresh_media_caps_summary()
 
         QTimer.singleShot(200, poll)
 
@@ -471,88 +535,225 @@ class LlmSectionMixin:
         self.combo_llm_preset.setItemText(idx, conf["name"])
         self.combo_llm_preset.blockSignals(False)
         self._update_current_model_marker(curr_real, mode)
+        self._refresh_media_presets()
 
-    # ---------- Multimodal (image input) ----------
-    def _vision_provider_conf(self):
-        """当前选中的多模态 provider（None = 跟随主模型）。"""
-        pid = str(self.config.user_settings.get("vision_llm_id") or "").strip()
+    # ---------- Multimodal / Image Gen / Video Gen ----------
+    def _seed_pending_media_models(self):
+        """从已保存设置初始化各角色按 provider 记忆的模型名（未保存前不改 user_settings）。"""
+        pending = {}
+        settings = getattr(self.config, "user_settings", None) or {}
+        for spec in _MEDIA_ROLE_SPECS:
+            prefix = f"{spec['model_prefix']}_"
+            for key, val in settings.items():
+                if isinstance(key, str) and key.startswith(prefix):
+                    pid = key[len(prefix):]
+                    clean = str(val or "").strip()
+                    if pid and clean:
+                        pending[(spec["model_prefix"], pid)] = clean
+        self._pending_media_models = pending
+
+    def _provider_conf_by_id(self, pid: str):
+        pid = str(pid or "").strip()
         if not pid:
             return None
-        return next((c for c in self.llm_configs if c.get("id") == pid), None)
+        return next((c for c in self.llm_configs if str(c.get("id") or "") == pid), None)
 
-    def _refresh_vision_ui(self):
-        """按 settings 回填 provider 选择，再按该 provider 回填模型清单。"""
-        self._is_updating_vision_ui = True
-        self.combo_vision_preset.blockSignals(True)
-        vid = str(self.config.user_settings.get("vision_llm_id") or "").strip()
-        idx = self.combo_vision_preset.findData(vid)
-        self.combo_vision_preset.setCurrentIndex(idx if idx >= 0 else 0)
-        self.combo_vision_preset.blockSignals(False)
-        self._is_updating_vision_ui = False
-        self._refresh_vision_models()
-
-    def _refresh_vision_presets(self):
-        """provider 增删后重建选择器；已选中的 id 不存在时回到"跟随主模型"。"""
-        chosen = str(self.config.user_settings.get("vision_llm_id") or "").strip()
-        self.combo_vision_preset.blockSignals(True)
-        self.combo_vision_preset.clear()
-        self.combo_vision_preset.addItem(tr("Follow main model"), "")
+    def _populate_media_preset_combo(self, spec: dict, selected_pid: str):
+        preset_combo = getattr(self, spec["preset_attr"])
+        preset_combo.blockSignals(True)
+        preset_combo.clear()
+        preset_combo.addItem(tr(spec["follow_label"]), "")
         for conf in self.llm_configs:
-            self.combo_vision_preset.addItem(
-                conf.get("name", tr("Unnamed Provider")), conf.get("id", ""))
-        idx = self.combo_vision_preset.findData(chosen)
-        if idx < 0:
-            idx = 0
-            self.config.user_settings["vision_llm_id"] = ""
-        self.combo_vision_preset.setCurrentIndex(idx)
-        self.combo_vision_preset.blockSignals(False)
-        self._refresh_vision_models()
+            preset_combo.addItem(
+                conf.get("name", tr("Unnamed Provider")), str(conf.get("id") or ""))
+        idx = preset_combo.findData(str(selected_pid or "").strip())
+        preset_combo.setCurrentIndex(idx if idx >= 0 else 0)
+        preset_combo.blockSignals(False)
 
-    def _refresh_vision_models(self):
-        """模型清单与被编辑的 provider 同源（fetched_models + models_config）。"""
+    def _refresh_media_models(self, spec: dict):
+        """按所选 provider 回填模型下拉（仅更新控件，不提前改写 user_settings）。"""
+        preset_combo = getattr(self, spec["preset_attr"])
+        model_combo = getattr(self, spec["model_attr"])
+        pid = str(preset_combo.currentData() or "").strip()
+        conf = self._provider_conf_by_id(pid)
+
         self._is_updating_vision_ui = True
-        self.combo_vision_model.blockSignals(True)
-        self.combo_vision_model.clear()
-        conf = self._vision_provider_conf()
+        model_combo.blockSignals(True)
+        model_combo.clear()
         if conf is None:
-            self.combo_vision_model.addItem(tr("(follows main model)"))
-            self.combo_vision_model.setEnabled(False)
+            model_combo.addItem(tr(spec["follow_placeholder"]), "")
+            model_combo.setEnabled(False)
         else:
-            self.combo_vision_model.setEnabled(True)
-            models = [str(m) for m in (conf.get("fetched_models") or []) if str(m).strip()]
+            model_combo.setEnabled(True)
+            models = [str(m).strip() for m in (conf.get("fetched_models") or []) if str(m).strip()]
             for m in (conf.get("models_config") or {}):
-                if m not in models:
-                    models.append(m)
+                clean_m = str(m).strip()
+                if clean_m and clean_m not in models:
+                    models.append(clean_m)
             current = str(conf.get("model_name") or "").strip()
             if current and current not in models:
                 models.insert(0, current)
-            pid = str(conf.get("id") or "")
-            chosen = str(self.config.user_settings.get(f"vision_model_name_{pid}") or current)
+            pending = getattr(self, "_pending_media_models", None) or {}
+            chosen = str(pending.get((spec["model_prefix"], pid))
+                         or self.config.user_settings.get(f"{spec['model_prefix']}_{pid}")
+                         or current).strip()
             for m in models:
-                self.combo_vision_model.addItem(m)
-            idx = self.combo_vision_model.findText(chosen)
+                model_combo.addItem(m, m)
+            idx = model_combo.findText(chosen)
             if idx >= 0:
-                self.combo_vision_model.setCurrentIndex(idx)
-        self.combo_vision_model.blockSignals(False)
+                model_combo.setCurrentIndex(idx)
+        model_combo.blockSignals(False)
         self._is_updating_vision_ui = False
 
-    def _on_vision_preset_changed(self, _index=None):
-        if getattr(self, "_is_updating_vision_ui", False):
+    def _refresh_media_caps_summary(self):
+        """为已选的多模态 / 生图 / 生视频模型给出紧凑的能力校验提示。"""
+        label = getattr(self, "lbl_media_caps", None)
+        if label is None:
             return
-        pid = str(self.combo_vision_preset.currentData() or "").strip()
-        self.config.user_settings["vision_llm_id"] = pid
-        self._refresh_vision_models()
-        self._sync_vision_model_choice()
+        try:
+            from src.core.token_estimator import media_capabilities
+            from src.ui.components.model_selector import CAPABILITY_LABELS
+        except Exception:
+            label.setText("")
+            label.setVisible(False)
+            return
 
-    def _sync_vision_model_choice(self, _index=None):
+        tm = ThemeManager()
+        muted = tm.color("text_muted")
+        warn = tm.color("warning")
+        lines = []
+        for spec in _MEDIA_ROLE_SPECS:
+            preset_combo = getattr(self, spec["preset_attr"], None)
+            model_combo = getattr(self, spec["model_attr"], None)
+            if preset_combo is None or model_combo is None:
+                continue
+            pid = str(preset_combo.currentData() or "").strip()
+            model = model_combo.currentText().strip()
+            if not pid or not model:
+                continue
+            safe_model = _html.escape(model)
+            caps = media_capabilities(model)
+            role = spec["role"]
+            if role == "vision":
+                title = _html.escape(tr("Multimodal"))
+                if caps is None:
+                    lines.append(
+                        f"<span style='color:{muted}'>{title}: {safe_model} "
+                        f"({_html.escape(tr('unknown capability'))})</span>")
+                else:
+                    supported = [tr(name) for key, name in CAPABILITY_LABELS if caps.get(key)]
+                    if supported:
+                        detail = _html.escape(tr("supports {caps}").format(caps=", ".join(supported)))
+                        lines.append(f"<span style='color:{muted}'>{title}: {safe_model} ({detail})</span>")
+                    else:
+                        detail = _html.escape(tr("no media capability listed"))
+                        lines.append(f"<span style='color:{muted}'>{title}: {safe_model} ({detail})</span>")
+            elif role == "image_gen":
+                title = _html.escape(tr("Image Gen"))
+                if caps is None:
+                    lines.append(
+                        f"<span style='color:{muted}'>{title}: {safe_model} "
+                        f"({_html.escape(tr('unknown capability'))})</span>")
+                elif caps.get("image_output"):
+                    lines.append(
+                        f"<span style='color:{muted}'>{title}: {safe_model} "
+                        f"({_html.escape(tr('supports image output'))})</span>")
+                else:
+                    lines.append(
+                        f"<span style='color:{warn}'>{title}: {safe_model} "
+                        f"({_html.escape(tr('does not support image output'))})</span>")
+            elif role == "video_gen":
+                title = _html.escape(tr("Video Gen"))
+                if caps is None:
+                    lines.append(
+                        f"<span style='color:{muted}'>{title}: {safe_model} "
+                        f"({_html.escape(tr('unknown capability'))})</span>")
+                elif caps.get("video_output"):
+                    lines.append(
+                        f"<span style='color:{muted}'>{title}: {safe_model} "
+                        f"({_html.escape(tr('supports video output'))})</span>")
+                else:
+                    lines.append(
+                        f"<span style='color:{warn}'>{title}: {safe_model} "
+                        f"({_html.escape(tr('does not support video output'))})</span>")
+
+        if lines:
+            label.setText("<br>".join(lines))
+            label.setVisible(True)
+        else:
+            label.setText("")
+            label.setVisible(False)
+
+    def _refresh_vision_ui(self):
+        """按 settings 回填多模态 / 生图 / 生视频 provider 与模型选择器（用于初始加载、还原、导入）。"""
+        self._is_updating_vision_ui = True
+        self._seed_pending_media_models()
+        settings = getattr(self.config, "user_settings", None) or {}
+        for spec in _MEDIA_ROLE_SPECS:
+            vid = str(settings.get(spec["id_key"]) or "").strip()
+            self._populate_media_preset_combo(spec, vid)
+            self._refresh_media_models(spec)
+        self._is_updating_vision_ui = False
+        self._refresh_media_caps_summary()
+
+    def _refresh_media_presets(self):
+        """provider 增删改名后重建三个媒体选择器；保留当前 UI 选择（不写 user_settings）。"""
+        self._is_updating_vision_ui = True
+        for spec in _MEDIA_ROLE_SPECS:
+            preset_combo = getattr(self, spec["preset_attr"], None)
+            if preset_combo is None:
+                continue
+            chosen = str(preset_combo.currentData() or "").strip()
+            self._populate_media_preset_combo(spec, chosen)
+            self._refresh_media_models(spec)
+        self._is_updating_vision_ui = False
+        self._refresh_media_caps_summary()
+
+    def _refresh_vision_presets(self):
+        """兼容入口：重建全部媒体回退选择器。"""
+        self._refresh_media_presets()
+
+    def _on_media_preset_changed(self, spec: dict, _index=None):
         if getattr(self, "_is_updating_vision_ui", False):
             return
-        pid = str(self.config.user_settings.get("vision_llm_id") or "").strip()
-        if not pid:
+        self._refresh_media_models(spec)
+        self._sync_media_model_choice(spec)
+        self._refresh_media_caps_summary()
+
+    def _sync_media_model_choice(self, spec: dict, _index=None):
+        if getattr(self, "_is_updating_vision_ui", False):
             return
-        model = self.combo_vision_model.currentText().strip()
-        if model:
-            self.config.user_settings[f"vision_model_name_{pid}"] = model
+        preset_combo = getattr(self, spec["preset_attr"])
+        model_combo = getattr(self, spec["model_attr"])
+        pid = str(preset_combo.currentData() or "").strip()
+        if pid:
+            model = model_combo.currentText().strip()
+            if model:
+                if not hasattr(self, "_pending_media_models"):
+                    self._pending_media_models = {}
+                self._pending_media_models[(spec["model_prefix"], pid)] = model
+        self._refresh_media_caps_summary()
+
+    def _collect_media_settings(self) -> dict:
+        """收集设置页当前的媒体路由配置（仅在保存时写入 user_settings）。"""
+        out = {}
+        valid_pids = {str(c.get("id") or "").strip() for c in self.llm_configs}
+        pending = getattr(self, "_pending_media_models", None) or {}
+        for (prefix, pid), model in pending.items():
+            if pid in valid_pids and model:
+                out[f"{prefix}_{pid}"] = model
+        for spec in _MEDIA_ROLE_SPECS:
+            preset_combo = getattr(self, spec["preset_attr"], None)
+            model_combo = getattr(self, spec["model_attr"], None)
+            if preset_combo is None or model_combo is None:
+                continue
+            pid = str(preset_combo.currentData() or "").strip()
+            out[spec["id_key"]] = pid
+            if pid and pid in valid_pids:
+                model = model_combo.currentText().strip()
+                if model:
+                    out[f"{spec['model_prefix']}_{pid}"] = model
+        return out
 
     # ---------- Provider CRUD ----------
     def _add_llm_provider(self):
@@ -568,7 +769,7 @@ class LlmSectionMixin:
         self.llm_configs.append(new_conf)
         self.combo_llm_preset.addItem(new_conf["name"])
         self.combo_llm_preset.setCurrentIndex(len(self.llm_configs) - 1)
-        self._refresh_vision_presets()
+        self._refresh_media_presets()
 
     def _del_llm_provider(self):
         idx = self.combo_llm_preset.currentIndex()
@@ -586,7 +787,7 @@ class LlmSectionMixin:
 
         del self.llm_configs[idx]
         self.combo_llm_preset.removeItem(idx)
-        self._refresh_vision_presets()
+        self._refresh_media_presets()
 
     def _get_active_llm_id(self):
         idx = self.combo_llm_preset.currentIndex()
