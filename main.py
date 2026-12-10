@@ -144,7 +144,7 @@ class StartupWorker(QThread):
             phase, phase_started = next_phase, now
 
         try:
-            self.sig_progress.emit(5, tr("Detecting hardware info..."))
+            self.sig_progress.emit(5, tr("Initializing engine..."))
             time.sleep(0.1)
             phase_done("model registry import")
 
@@ -161,12 +161,10 @@ class StartupWorker(QThread):
             cfg_mgr = ConfigManager()
             _ = cfg_mgr.user_settings
             setup_global_network_env()
-            phase_done("hardware warmup dispatch")
+            phase_done("workspace gc")
 
             self.sig_progress.emit(25, tr("Preparing the workspace..."))
             time.sleep(0.1)
-            # 硬件预热（原 HardwareInitTask）随本地 ONNX 推理一起下线：它唯一的作用是
-            # 启动时就跑一次执行提供者探针。设置页的硬件面板仍按需检测（HWDetectTask）。
             # 过期内容清理：策略与实现见 src/core/workspace_gc.py；后台线程执行，
             # 内部按间隔节流，不参与启动耗时。
             from src.core.workspace_gc import run_in_background

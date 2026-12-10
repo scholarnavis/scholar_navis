@@ -1,4 +1,4 @@
-"""Settings UI mixin: environment, network, system, credentials and API server sections.
+"""Settings UI mixin: R env, network, system, credentials and API server sections.
 
 拆分自 src/tools/settings_tool.py。所有方法运行于共享的 SettingsTool 实例上，
 通过 `self` 访问其状态（config / layout / 各输入控件）。
@@ -21,58 +21,6 @@ logger = logging.getLogger("Settings.EnvSection")
 
 class EnvSectionMixin:
     """环境、网络、系统与凭据相关的设置区块。"""
-
-    # ---------- Hardware ----------
-    def init_hardware_section(self):
-        self.group_hw = QGroupBox(tr("System Hardware Info"))
-        self.group_hw.setObjectName("group_hw")
-        layout = QVBoxLayout(self.group_hw)
-
-        self.lbl_hw_info = QLabel(tr("Scanning hardware info... Please wait."))
-        self.lbl_hw_info.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        self.lbl_hw_info.setTextFormat(Qt.RichText)
-        layout.addWidget(self.lbl_hw_info)
-
-        self.layout.addWidget(self.group_hw)
-
-    def _on_hw_detected_result(self, result):
-        """硬件检测完成：只渲染 OS / CPU / 内存 / GPU。
-
-        这里不再有"算力设备"下拉框：本地推理（ONNX 嵌入与重排）下线后，设备选择
-        没有消费者，留着只会让用户以为它还能影响什么。
-        """
-        info = (result or {}).get("info", {})
-        if not info:
-            logger.warning("Hardware detection returned no data: %s",
-                           (result or {}).get("msg", ""))
-            return
-        self._cached_hw_info = info
-        self._update_hardware_html()
-
-    def _update_hardware_html(self):
-        if not hasattr(self, 'lbl_hw_info') or not getattr(self, '_cached_hw_info', None): return
-
-        tm = ThemeManager()
-        info = self._cached_hw_info
-        gpu_info_list = info.get('gpu_info', [])
-
-        gpu_str = "<br>".join([
-            f"&nbsp;&nbsp;• {g.get('name', tr('Unknown'))} <span style='color:{tm.color('accent')};'>[{g.get('vram', 'N/A')}]</span>"
-            for g in gpu_info_list
-        ])
-        if not gpu_str: gpu_str = tr("None detected")
-
-        unknown = tr("Unknown")
-
-        html = f"""
-        <div style='font-family: {tm.mono_font_family()}; font-size: 13px; color: {tm.color("text_main")}; line-height: 1.6;'>
-            <b>{tr('OS:')}</b> {info.get('os', unknown)}<br>
-            <b>{tr('CPU:')}</b> {info.get('cpu', unknown)} ({info.get('cpu_cores', unknown)})<br>
-            <b>{tr('RAM:')}</b> {info.get('ram_available', unknown)} / {info.get('ram_total', unknown)}<br>
-            <b>{tr('GPU(s):')}</b><br>{gpu_str}
-        </div>
-        """
-        self.lbl_hw_info.setText(html)
 
     # ---------- R environment ----------
     def init_r_environment_section(self):

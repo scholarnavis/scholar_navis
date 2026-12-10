@@ -571,11 +571,6 @@ class ChatInputContainer(QFrame):
         self.btn_attach.setIcon(tm.icon("link", "text_muted"))
         self.btn_attach.setStyleSheet(tool_btn_style)
 
-        if hasattr(self, 'lbl_hardware_status'):
-            self.lbl_hardware_status.setStyleSheet(
-                f"color: {tm.color('text_muted')}; font-size: 11px; font-weight: {strong_weight_css()}; padding-left: 4px;"
-            )
-
         if hasattr(self, 'btn_ribbon_state'):
             self.btn_ribbon_state.setStyleSheet(f"""
                         QPushButton {{ background: transparent; border: 1px solid {tm.color('border')}; border-radius: 4px; color: {tm.color('text_muted')}; font-size: 11px; padding: 2px 6px; text-align: left;}}

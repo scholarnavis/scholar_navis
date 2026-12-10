@@ -102,7 +102,6 @@ tests/               空目录
 | 文件 | 作用 | 关键入口 |
 |---|---|---|
 | `pdf_text.py` | PDF 正文抽取唯一实现，markdown 失败降级按页纯文本 | `extract_pdf`、`probe_pdf` |
-| `hardware_info.py` | 纯硬件信息采集（OS / CPU / 内存 / GPU），不导入任何推理运行时；设置页硬件面板与 `HWDetectTask` 使用 | `collect`、`gpu_info` |
 | `fulltext_store.py` | DOI 与本地 PDF 关联表，指纹与内容双级校验，校验失败即解除关联 | `resolve`、`link`、`unlink` |
 | `fulltext_bridge.py` | 「同轮等待」通道：Agent 请求全文后挂起，UI 入库后回填，模型带全文续跑同一轮 | `begin`、`wait`、`signal` |
 | `fulltext_samples.py` | 开发者模式取全文自检的样例来源 | `resolve_samples` |

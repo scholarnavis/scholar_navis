@@ -3,7 +3,7 @@
 The original ~2700-line implementation has been split by functional domain
 into the mixins under ``settings_sections/``:
 
-- EnvSectionMixin: hardware / R env / system / network / API keys / API server
+- EnvSectionMixin: R env / system / network / API keys / API server
 - McpSectionMixin: MCP servers & native skills management
 - LlmSectionMixin / LlmModelOpsMixin: LLM providers and model params
 - ConfigTransferMixin: config import / export
@@ -20,11 +20,9 @@ from PySide6.QtWidgets import (QHBoxLayout, QLabel, QPushButton, QScrollArea,
                                QTableWidget, QVBoxLayout, QWidget)
 
 from src.core.config_manager import ConfigManager
-from src.core.core_task import TaskManager, TaskMode
 from src.core.i18n import AUTO, tr
 from src.core.signals import GlobalSignals
 from src.core.theme_manager import ThemeManager, strong_weight_css
-from src.task.settings_tasks import HWDetectTask
 from src.tools.base_tool import BaseTool
 from src.tools.settings_sections import (BackupSectionMixin, ConfigTransferMixin,
                                          EnvSectionMixin, FulltextSectionMixin,
@@ -73,15 +71,13 @@ class FloatingOverlayFilter(QObject):
 class SettingsTool(EnvSectionMixin, McpSectionMixin, LlmSectionMixin,
                    LlmModelOpsMixin, PromptSectionMixin, ConfigTransferMixin,
                    BackupSectionMixin, FulltextSectionMixin, SaveFlowMixin, BaseTool):
-    # 由 UI 构建与硬件探测流程创建，仅作静态检查声明
+    # 由 UI 构建流程创建，仅作静态检查声明
     layout: QVBoxLayout
     btn_undo: QPushButton
     btn_save: QPushButton
     btn_export: QPushButton
     btn_import: QPushButton
     status_timer: QTimer
-    _cached_hw_info: dict
-    hw_task_mgr: TaskManager
 
     def __init__(self):
         super().__init__("Global Settings")
@@ -169,7 +165,6 @@ class SettingsTool(EnvSectionMixin, McpSectionMixin, LlmSectionMixin,
             return
         self._sections_built = True
         try:
-            self.init_hardware_section()
             self.init_fulltext_section()
             self.init_system_section()
             self.init_network_section()
@@ -195,11 +190,6 @@ class SettingsTool(EnvSectionMixin, McpSectionMixin, LlmSectionMixin,
         self.status_timer.timeout.connect(self._refresh_mcp_status)
         self.status_timer.start(5000)
 
-        self._cached_hw_info = {}
-
-        self.hw_task_mgr = TaskManager()
-        self.hw_task_mgr.sig_result.connect(self._on_hw_detected_result)
-        self.hw_task_mgr.start_task(HWDetectTask, "hw_detect", mode=TaskMode.THREAD)
 
     def _setup_change_listeners(self):
         """Attach change listeners on every input widget to track dirty state."""
@@ -319,7 +309,6 @@ class SettingsTool(EnvSectionMixin, McpSectionMixin, LlmSectionMixin,
             self._update_all_styles()
             self._update_all_icons()
 
-        if hasattr(self, '_update_hardware_html'): self._update_hardware_html()
         if hasattr(self, '_update_api_keys_html'): self._update_api_keys_html()
         if hasattr(self, '_refresh_mcp_status'): self._refresh_mcp_status()
 
@@ -344,10 +333,6 @@ class SettingsTool(EnvSectionMixin, McpSectionMixin, LlmSectionMixin,
 
         if hasattr(self, 'btn_copy_params'): self.btn_copy_params.setIcon(tm.icon("copy", "text_main"))
         if hasattr(self, 'btn_chat_typography'): self.btn_chat_typography.setIcon(tm.icon("file-text", "text_main"))
-
-        # Append test_device next to btn_open_cache
-        if hasattr(self, 'btn_open_cache'): self.btn_open_cache.setIcon(tm.icon("folder", "accent"))
-        if hasattr(self, 'btn_test_device'): self.btn_test_device.setIcon(tm.icon("test", "accent"))
 
         if hasattr(self, 'btn_add_mcp'): self.btn_add_mcp.setIcon(tm.icon("add", "success"))
         if hasattr(self, 'btn_import_skill'): self.btn_import_skill.setIcon(tm.icon("download", "warning"))

@@ -235,24 +235,3 @@ class ToolEnvDetectTask(BackgroundTask):
             "problems": list(cat.problems[:10]),
         }
 
-
-class HWDetectTask(BackgroundTask):
-    """后台采集硬件信息（OS / CPU / 内存 / GPU）。
-
-    纯 stdlib + psutil + 系统命令（``nvidia-smi`` / ``lspci`` / WMI），不触碰
-    ``onnxruntime``：本地推理下线后，"ONNX Engine / Providers" 那部分探测没有任何
-    消费者，留在启动与设置页链路上只是让 import 与探针白白发生。
-    """
-
-    def _execute(self):
-        from src.core import hardware_info
-
-        try:
-            info = hardware_info.collect()
-            self.send_log("INFO", f"Hardware: {info.get('cpu', 'unknown CPU')} / "
-                                  f"{info.get('ram_total', 'unknown RAM')} / "
-                                  f"{len(info.get('gpu_info') or [])} GPU(s)")
-            return {"success": True, "info": info}
-        except Exception as e:
-            self.send_log("ERROR", f"Hardware detection failed: {e}")
-            return {"success": False, "info": {}, "msg": str(e)}

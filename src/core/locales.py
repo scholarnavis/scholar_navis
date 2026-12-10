@@ -28,11 +28,9 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         # ================= 启动页（Splash） =================
         "AI-Powered Research Assistant": "AI 驱动的科研助手",
         "Initializing engine...": "正在初始化引擎…",
-        "Detecting hardware info...": "正在检测硬件信息…",
         "Loading model registry framework...": "正在加载模型注册框架…",
         "Loading user settings...": "正在加载用户设置…",
         "Loading system configuration & network profiles...": "正在加载系统配置与网络配置…",
-        "Scanning local hardware & compute engines (Background)...": "正在扫描本地硬件与计算引擎（后台）…",
         "Mounting theme cache and UI assets...": "正在挂载主题缓存与界面资源…",
         "Loading MCP Subsystem metadata...": "正在加载 MCP 子系统元数据…",
         "Pre-loading UI components & ML libraries...": "正在预加载界面组件与机器学习库…",
@@ -52,8 +50,6 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         " Export Config": " 导出配置",
         " Import Config": " 导入配置",
         "Browse...": "浏览…",
-        " Open Model Storage Directory": " 打开模型存储目录",
-        " Test Compute Device": " 测试计算设备",
         " Add MCP Server": " 添加 MCP 服务",
         " Import Native Skill": " 导入原生技能",
         "Import Native Skill": "导入原生技能",
@@ -86,19 +82,6 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "Reset to Default": "重置为默认",
         "Replace the editor content with the built-in default prompt.":
             "用内置默认提示词替换编辑框内容。",
-
-        # ================= 设置页：系统硬件信息 =================
-        "System Hardware Info": "系统硬件信息",
-        "Scanning hardware info... Please wait.": "正在扫描硬件信息，请稍候…",
-        "OS:": "操作系统：",
-        "CPU:": "CPU：",
-        "RAM:": "内存：",
-        "GPU(s):": "GPU：",
-        "ONNX Engine:": "ONNX 引擎：",
-        "Providers:": "执行提供者：",
-        "None detected": "未检测到",
-        "Hardware Accelerated": "硬件加速",
-        "CPU Fallback": "CPU 回退",
 
         # ================= 设置页：R 环境 =================
         "R Environment (Visualization)": "R 环境（可视化）",
