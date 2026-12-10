@@ -200,6 +200,7 @@ class LlmSectionMixin:
         self.layout.addWidget(group)
 
         self.combo_llm_preset.currentIndexChanged.connect(self._on_llm_preset_changed)
+        self.combo_llm_model.currentIndexChanged.connect(self._on_model_index_changed)
         self.input_llm_name.textChanged.connect(self._sync_llm_data_debounced)
         self.input_llm_url.textChanged.connect(self._sync_llm_data_debounced)
         self.input_llm_key.textChanged.connect(self._sync_llm_data_debounced)

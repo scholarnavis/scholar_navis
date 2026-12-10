@@ -86,6 +86,7 @@ class LlmModelOpsMixin:
         conf = self.llm_configs[idx]
 
         real_model_name = self._extract_real_model_name(self.combo_llm_model.itemText(index).strip())
+        conf["model_name"] = real_model_name
         self._load_model_params_to_ui(conf, real_model_name)
         self._refresh_model_capabilities()
 

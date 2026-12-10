@@ -184,13 +184,6 @@ class BaseComboBox(QComboBox):
             container.width(), container.height(), view.width(), view.height(),
             self.maxVisibleItems(), widened)
 
-    def eventFilter(self, obj, event):
-        """项数不足以滚动时，直接吃掉弹层上的滚轮事件。"""
-        if event.type() == QEvent.Wheel and self._block_popup_wheel:
-            event.accept()
-            return True
-        return super().eventFilter(obj, event)
-
     def _row_height(self) -> int:
         """弹层单行高度；行高随图标与字体变化，不用写死值。"""
         view = self.view()
@@ -329,7 +322,7 @@ class BaseComboBox(QComboBox):
         QTimer.singleShot(0, self, edit.setFocus)
 
     def _filter_popup_rows(self, text: str):
-        """按子串隐藏行，并把当前行移到首个命中项上。"""
+        """按子串隐藏行；输入过滤词时把当前行移到首个命中项。"""
         needle = (text or "").strip().lower()
         view = self.view()
         if view is None:
@@ -340,8 +333,13 @@ class BaseComboBox(QComboBox):
             view.setRowHidden(row, hidden)
             if not hidden and first < 0:
                 first = row
-        if first >= 0:
-            view.setCurrentIndex(self.model().index(first, 0))
+        if needle:
+            if first >= 0:
+                view.setCurrentIndex(self.model().index(first, 0))
+        else:
+            cur = view.currentIndex()
+            if (not cur.isValid() or view.isRowHidden(cur.row())) and first >= 0:
+                view.setCurrentIndex(self.model().index(first, 0))
         # 搜索时可见项变少，弹层跟着收；清空搜索时再放回上限行数。
         self._resize_popup_container()
 
@@ -353,7 +351,9 @@ class BaseComboBox(QComboBox):
         for offset in range(1, self.count() + 1):
             row = (current + step * offset) % self.count()
             if not view.isRowHidden(row):
-                view.setCurrentIndex(self.model().index(row, 0))
+                idx = self.model().index(row, 0)
+                view.setCurrentIndex(idx)
+                view.scrollTo(idx)
                 return
 
     def _commit_popup_selection(self):
@@ -370,15 +370,25 @@ class BaseComboBox(QComboBox):
         self.hidePopup()
 
     def hidePopup(self):
+        # Qt 在点击列表项时会先调用 hidePopup() 再读取 view.currentIndex() 激活选中项；
+        # 这里只能清过滤文本和恢复行可见性，绝不能改写 view.currentIndex()，否则点击
+        # 任何项都会被重置回第一行。
         if self._popup_filter is not None:
             edit = self._popup_filter
             edit.blockSignals(True)
             edit.clear()
             edit.blockSignals(False)
-            self._filter_popup_rows("")
+            view = self.view()
+            if view is not None:
+                for row in range(self.count()):
+                    view.setRowHidden(row, False)
         super().hidePopup()
 
     def eventFilter(self, obj, event):
+        """合并弹层滚轮拦截（项数未超上限）与过滤框键盘导航。"""
+        if event.type() == QEvent.Wheel and self._block_popup_wheel:
+            event.accept()
+            return True
         if obj is self._popup_filter and event.type() == QEvent.KeyPress:
             key = event.key()
             if key == Qt.Key_Down:
