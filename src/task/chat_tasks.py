@@ -1063,7 +1063,7 @@ class ChatGenerationTask(BackgroundTask):
             for t in (combined_tools or [])
         )
         lit_retrieval_rule = (
-            f"{lit_retrieval_rule}"
+            "1. LITERATURE RETRIEVAL (CRITICAL): Whenever the question needs published evidence, you MUST invoke search_academic_literature BEFORE answering — never answer from memory and NEVER fabricate citations, DOIs or author lists. Search BROADLY: run SEVERAL differently-worded English queries (synonyms, field jargon, method or author names) instead of one, keep source='auto' so OpenAlex / Crossref / PubMed / Semantic Scholar are all covered (PNAS, Nature, Science, Cell class journals are indexed there — do NOT narrow 'source' unless the user asks for one database), and raise max_results when the topic is wide. Then follow the trail with traverse_citation_graph on the key paper to catch landmark work that keyword search misses.\n"
             if has_lit_retrieval
             else "1. NOTE ON LITERATURE TOOLS: Academic literature search tools are not enabled for this turn. Answer using the enabled tools, attached context, or state clearly if a live literature lookup is needed.\n"
         )
@@ -1078,7 +1078,7 @@ class ChatGenerationTask(BackgroundTask):
             f"{self._reply_lang_instruction()}\n"
             f"{dynamic_tool_prompt}\n\n"
             "TOOL USE PROTOCOL (STRICT)\n"
-            "1. LITERATURE RETRIEVAL (CRITICAL): Whenever the question needs published evidence, you MUST invoke search_academic_literature BEFORE answering — never answer from memory and NEVER fabricate citations, DOIs or author lists. Search BROADLY: run SEVERAL differently-worded English queries (synonyms, field jargon, method or author names) instead of one, keep source='auto' so OpenAlex / Crossref / PubMed / Semantic Scholar are all covered (PNAS, Nature, Science, Cell class journals are indexed there — do NOT narrow 'source' unless the user asks for one database), and raise max_results when the topic is wide. Then follow the trail with traverse_citation_graph on the key paper to catch landmark work that keyword search misses.\n"
+            f"{lit_retrieval_rule}"
             "2. If the provided Context is insufficient, invoke tools IMMEDIATELY.\n"
             "3. SILENT EXECUTION: Never output your reasoning process for choosing a tool. YOU MUST USE THE NATIVE TOOL CALLING API FORMAT.\n"
             "4. FALLBACK TOOL CALLING (CRITICAL FOR REASONING MODELS): If your native function calling API is disabled (e.g., DeepSeek-R1), you MUST invoke tools manually by outputting exactly this JSON block in your response text: ```json {\"name\": \"tool_name\", \"arguments\": {\"arg\": \"value\"}} ```\n"

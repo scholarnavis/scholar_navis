@@ -425,5 +425,74 @@ class TestWebGuideSync(unittest.TestCase):
             bridge._dispatcher = prev_disp
 
 
+    def test_chat_generation_task_builds_lit_retrieval_rule_with_and_without_literature_tools(self):
+        from src.core.agent.runtime import AgentRuntime
+        from src.task.chat_tasks import ChatGenerationTask
+
+        captured_prompts = []
+
+        class StubLLM:
+            model_name = "gpt-4o"
+            base_url = "https://api.openai.com/v1"
+            config_data = {"context_window": 128000}
+
+            def reset(self):
+                pass
+
+            def cancel(self):
+                pass
+
+            def stream_chat(self, *args, **kwargs):
+                return iter(["fallback"])
+
+        def fake_init_llms(task_self):
+            task_self.main_llm = StubLLM()
+            task_self.trans_llm = None
+
+        def fake_agent_run(rt_self, query, rag_messages, system_prompt, candidate_tools, **kwargs):
+            captured_prompts.append((system_prompt, [t.get("function", {}).get("name") for t in candidate_tools]))
+            return "ok"
+
+        class StubMCPManager:
+            def get_all_tools(self):
+                return []
+
+        for academic_tags, expect_lit in (
+            (["Literature"], True),
+            (["Bio"], False),
+        ):
+            captured_prompts.clear()
+            q = queue.Queue()
+            task = ChatGenerationTask(
+                task_id=f"lit-rule-{expect_lit}",
+                task_queue=q,
+                kwargs={
+                    "main_config": {"model_name": "gpt-4o", "base_url": "https://api.openai.com/v1"},
+                    "messages": [{"role": "user", "content": "Test query on Arabidopsis"}],
+                    "use_academic_agent": True,
+                    "academic_tags": academic_tags,
+                    "use_external_tools": False,
+                    "deep_mode": False,
+                },
+            )
+            with (
+                mock.patch.object(ChatGenerationTask, "_init_llms", fake_init_llms),
+                mock.patch("src.task.chat_tasks.MCPManager.get_instance", return_value=StubMCPManager()),
+                mock.patch.object(AgentRuntime, "run", fake_agent_run),
+            ):
+                result = task._execute()
+
+            self.assertIn("ok", result)
+            self.assertEqual(len(captured_prompts), 1)
+            sys_prompt, tool_names = captured_prompts[0]
+            if expect_lit:
+                self.assertIn("search_academic_literature", tool_names)
+                self.assertIn("1. LITERATURE RETRIEVAL (CRITICAL):", sys_prompt)
+                self.assertNotIn("1. NOTE ON LITERATURE TOOLS:", sys_prompt)
+            else:
+                self.assertNotIn("search_academic_literature", tool_names)
+                self.assertIn("1. NOTE ON LITERATURE TOOLS:", sys_prompt)
+                self.assertNotIn("1. LITERATURE RETRIEVAL (CRITICAL):", sys_prompt)
+
 if __name__ == "__main__":
     unittest.main()
