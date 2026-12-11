@@ -7,6 +7,7 @@
 1. 先读「模块地图」定位到目标模块，再读该模块的「文件清单」确定具体文件。
 2. 只读需要的文件片段，不要因为不确定而整文件通读或整目录扫描。
 3. 改动前先读「单一事实源」与「已知坑」两节，多数改错都源于绕过了这两处约定。
+4. 修改与验证遵循「快速修改与分级校验约定」：大文件局部替换、并发读改、按影响面运行 `tests/` 对应分模块测试。
 
 ---
 
@@ -18,7 +19,7 @@ Scholar Navis 是一个基于 PySide6 的本地化学术研究与文献工具桌
 - 依赖管理：uv，`required-version = ">=0.13.0"`
 - 入口：`main.py`（GUI 与 `--api-server` 两种模式）
 - 打包：`build_app.py`（Linux 出源码包，Windows/macOS 出 PyInstaller 冻结包）
-- 无自动化测试：`tests/` 目录存在但为空，全仓无 pytest/unittest
+- 自动化测试：`tests/` 按模块拆分的 `unittest` 套件（见下文「快速修改与分级校验约定」）
 
 ---
 
@@ -42,7 +43,7 @@ src/core/data/       随包内置的静态样例
 Assets/              图标、SVG、前端 JS
 build_support/       打包脚本、许可、发布
 docs/                仅 4 张 README 配图，无文档
-tests/               空目录
+tests/               按模块拆分的 unittest 回归测试（可无头运行）
 ```
 
 分层依赖方向：`src/ui` 与 `src/tools` 依赖 `src/task` 与 `src/core`；`src/task` 依赖 `src/core`；`src/core` 不反向依赖 UI。`src/api` 与 GUI 复用同一个 `ChatGenerationTask`，不另写一份管线。
@@ -341,6 +342,22 @@ tests/               空目录
 
 ---
 
+## 快速修改与分级校验约定
+
+- **局部精准编辑**：大文件（如 `runtime.py`、`chat_bubble.py`、`locales.py`、`attachments.py`、`developer_dialog.py`）的小范围改动优先通过带唯一性断言的局部替换完成，不在不确定行内容时整文件读取或全量覆写。
+- **并发与少轮次**：互相独立的读文件或独立模块编辑尽量同轮并发，减少串行工具往返次数。
+- **测试拆分（`tests/`）**：
+  - `tests/test_i18n.py`：译表结构与关键界面/HITL 文案中英文校验（纯 Python，毫秒级）；
+  - `tests/test_workspace_sandbox.py`：`outputs/` 与 `scratch/` 隔离、路径穿越/符号链接拦截与 `workspace_refs`（纯 Python）；
+  - `tests/test_storage_and_archive.py`：`safe_io` 原子写与 `.schat` 归档往返（纯 Python）；
+  - `tests/test_hitl_cards.py`：`AskUserCardWidget`/`DeepPlanCardWidget`/`PlotPlanCardWidget` 锁定态、光标/禁用 QSS 及导出导入重放（Qt `offscreen`）；
+  - `tests/test_formatting_and_media.py`：`TextFormatter` 卡片标记保留、`tool_pool` 组装与媒体能力查表（Qt `offscreen`）。
+- **分级校验**：
+  - 默认先跑 `.venv/bin/python -m py_compile <改动文件>` + 对应 `tests/test_*.py` 子模块；
+  - 仅在跨模块或涉及 UI/归档/格式化链路改动时运行全套：`QT_QPA_PLATFORM=offscreen .venv/bin/python -m unittest discover -s tests -v`。
+
+---
+
 ## 13. 已知坑
 
 1. `security_analyzer.py` 无任何 import 引用，实际生效的是 UI 侧同名类，改动前先确认是否死代码。
@@ -349,7 +366,7 @@ tests/               空目录
 4. `token_estimator` 与 `model_capabilities` 存在方向性依赖约束，不要反向 import；模型表刷新后由 `clear_static_vision_cache()` 显式清视觉缓存，不要依赖进程重启。
 5. LiteLLM 模型表只采信"完整表"：条目数低于本地表 60% 视为 CDN 截断并丢弃；合并必须逐键进行，`dict.update` 整条替换会抹掉上游缺失而本地已有的 `supports_vision` / `max_input_tokens`。缓存名为 `litellm_model_cost_v2.json`，版本信息在同目录 `litellm_model_cost_v2.meta.json`，改结构时要同步 `build_app.py` 的种子路径。配置束里的模型表只接受更新版本（`apply_model_map_snapshot`），不要改成无条件覆盖。
 6. `dialogs/__init__.py` 与 `dialog.py` 是惰性再导出，静态分析找不到依赖，打包时必须显式收集子模块。
-7. `tests/` 为空，`docs/` 只有图片。不要为了找测试或文档去扫描这两个目录。
+7. `docs/` 只有图片，没有文本设计文档；不要为了找文档去扫描 `docs/`。
 8. 主界面已下线 `ImportTool`，但代码保留；多处硬编码侧边栏索引，0 是聊天、2 是设置。
 9. 侧边栏面板是懒加载的，`main_window` 不会 import 任务层，从窗口往下找任务链路会断在 `ChatTool`。
 10. 会话库升级是自动的：`create_database` 检测到旧版本会先把文件备份为 `<库>.bak_v<版本>` 再补列。回滚即用该备份覆盖回原文件；不要让迁移脚本绕过 `_MIGRATIONS`。
