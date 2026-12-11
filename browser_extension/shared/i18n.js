@@ -1,0 +1,400 @@
+// Multi-language i18n dictionary & hot-switch helpers (auto / zh / en)
+
+export const LANG_KEY = 'navis_language';
+export const SUPPORTED_LANG_PREFS = ['auto', 'zh', 'en'];
+
+export function detectBrowserLanguage(hint = null) {
+  let raw = hint;
+  if (!raw && typeof globalThis !== 'undefined') {
+    try {
+      raw =
+        globalThis.chrome?.i18n?.getUILanguage?.() ||
+        globalThis.navigator?.language ||
+        'en';
+    } catch {
+      raw = 'en';
+    }
+  }
+  const norm = String(raw || 'en').toLowerCase();
+  return norm.startsWith('zh') ? 'zh' : 'en';
+}
+
+export function normalizeLanguagePref(pref) {
+  const norm = String(pref || 'auto').toLowerCase();
+  return SUPPORTED_LANG_PREFS.includes(norm) ? norm : 'auto';
+}
+
+export function resolveLanguage(pref = 'auto', browserHint = null) {
+  const mode = normalizeLanguagePref(pref);
+  if (mode === 'zh' || mode === 'en') return mode;
+  return detectBrowserLanguage(browserHint);
+}
+
+export function nextLanguagePref(currentPref = 'auto') {
+  const mode = normalizeLanguagePref(currentPref);
+  const idx = SUPPORTED_LANG_PREFS.indexOf(mode);
+  return SUPPORTED_LANG_PREFS[(idx + 1) % SUPPORTED_LANG_PREFS.length];
+}
+
+export const TRANSLATIONS = {
+  zh: {
+    app_title: 'Scholar Navis Web Guide',
+    page_unreadable: '当前标签页不可读取',
+    page_none: '未检测到网页',
+
+    // Header actions
+    btn_index_title: '全站工具索引',
+    btn_refresh_title: '重新读取当前页',
+    btn_settings_title: '设置',
+    btn_lang_title: '切换界面语言 (Auto / 中文 / English)',
+    lang_badge_auto: 'AUTO',
+    lang_badge_zh: '中',
+    lang_badge_en: 'EN',
+
+    // Status strip
+    chip_menus: '菜单 {n}',
+    chip_forms: '表单 {n}',
+    chip_frames: 'Frame {n}',
+    chip_index_unknown: '索引: 未知',
+    chip_index_unscanned: '索引: 未扫描',
+    chip_index_count: '索引 {n} 项',
+    chip_index_expired_suffix: ' · 已过期',
+    btn_crawl_site: '扫描全站',
+    btn_crawl_scanning: '扫描中...',
+    crawl_scanning_notice: '正在扫描同域菜单与工具页...',
+    crawl_progress: '正在扫描 ({fetched}/{max} 页)，已发现 {indexed} 个入口...',
+    crawl_done: '扫描完成：抓取 {fetched} 页，索引 {count} 个入口。',
+    crawl_failed: '扫描失败: {err}',
+
+    // Scholar Sync bar
+    sync_disconnected: '未连接',
+    sync_connected_gui: 'GUI 已联动',
+    sync_connected_headless: '无头 API',
+    sync_tab_select_title: '选择同步的 Scholar Navis 对话标签页',
+    sync_tab_empty_option: '暂无标签页，发送时自动新建',
+    sync_tab_tag_web: '网页',
+    sync_tab_tag_gen: '生成中',
+    btn_new_tab: '新建',
+    btn_new_tab_title: '新建对话标签页',
+    btn_sync_ctx: '同步网页',
+    btn_sync_ctx_title: '将当前网页菜单、表单与站点索引保存进该标签页',
+    notice_tab_created: '已新建并同步标签页「{name}」',
+    notice_ctx_synced_new: '已创建标签页并保存当前网页上下文',
+    notice_ctx_synced: '已将当前网页菜单/表单/站点索引同步保存到 Scholar Navis 标签页',
+    notice_not_http: '当前标签页不是常规 http/https 网页，无可同步上下文',
+    err_new_tab_failed: '新建标签页失败: {err}',
+    err_sync_failed: '同步网页上下文失败: {err}',
+    err_sync_create_failed: '同步失败: {err}',
+    pending_scholar_gen: 'Scholar Navis 正在生成回复，桌面端与扩展自动同步',
+
+    // Index drawer
+    drawer_title: '全站工具与入口索引',
+    btn_collapse: '收起',
+    index_filter_placeholder: '筛选工具名、菜单路径或 URL，如 BLAST, QTL, JBrowse',
+    index_empty_filtered: '未找到匹配工具，请调整关键词。',
+    index_empty_unscanned: '尚未建立本站工具索引，请点击顶部「扫描全站」。',
+    btn_open: '打开',
+
+    // Guide bar
+    guide_step_badge: '步骤 {cur} / {total}',
+    guide_summary_default: '操作引导中',
+    btn_stop_guide: '结束',
+    btn_guide_prev: '上一步',
+    btn_guide_relocate: '重新高亮',
+    btn_guide_next: '下一步',
+    btn_guide_finish: '完成引导',
+
+    // Welcome card
+    welcome_title: '科研网页 AI 引导助手',
+    welcome_desc: '已自动读取当前网页与可访问 iframe 的菜单和表单结构。接入 Scholar Navis 后，两边标签页对话与网页上下文将实时同步并持久保存。',
+    quick_blast_label: '序列比对 / BLAST 入口在哪？',
+    quick_blast_prompt: '我想在这个数据库里做序列比对（BLAST），应该从哪个菜单或入口进入？',
+    quick_form_label: '解读当前表单与下拉选项',
+    quick_form_prompt: '请帮我逐项解析当前页面表单和下拉选项（如基因组版本、特征类型）的含义，并推荐常用参数。',
+    quick_map_label: '梳理本网站功能地图',
+    quick_map_prompt: '请总结这个网站有哪些主要生信分析工具、检索入口和数据下载渠道。',
+
+    // Composer & tool switches
+    composer_placeholder: '输入你的科研目标或操作问题...',
+    tool_literature_label: '文献搜索工具',
+    tool_literature_title: '启用 Scholar Navis 学术文献检索与引文图谱工具（默认关闭以加快响应速度）',
+    tool_other_label: '其他工具',
+    tool_other_title: '启用生信数据库、网页抓取与图表分析等工具（默认开启以提高准确性）',
+    tools_disabled_hint: '仅 Scholar Navis 后端可用',
+    btn_clear_chat: '清空对话',
+    btn_clear_chat_title: '清空当前对话',
+    btn_send: '发送引导请求',
+    btn_send_syncing: '同步生成中...',
+    btn_send_analyzing: '分析网页中...',
+
+    // Thinking & Streaming
+    stream_connecting_scholar: '正在连接 Scholar Navis...',
+    stream_analyzing_page: '正在思考并分析网页...',
+    stream_thinking_deep: '正在深度思考...',
+    stream_answering: '正在输出回答...',
+    stream_phase_connecting: '正在连接模型...',
+    stream_phase_thinking: '正在思考并分析网页...',
+    stream_phase_tool: '正在调用科研工具...',
+    stream_phase_tool_detail: '正在调用工具: {detail}',
+    stream_phase_awaiting: '等待补充确认...',
+    stream_generating_guide: '正在生成操作引导步骤...',
+    think_process_label: '思考过程',
+
+    // Assistant Cards
+    card_cited_sources: '引用来源 · {n}',
+    card_recommended_tool: '推荐工具入口',
+    btn_go_to_entry: '前往入口',
+    card_field_recs: '表单与下拉选项建议',
+    btn_locate: '定位',
+    btn_apply: '填入',
+    field_param_fallback: '表单参数',
+    field_suggest_prefix: '推荐选择: {val}',
+    field_suggest_instr: '建议选择: {val}',
+    card_guide_steps: '分步高亮引导 · {n} 步',
+    btn_start_full_guide: '开始全程高亮引导',
+    btn_highlight_step: '高亮定位',
+    btn_jump_continue: '跳转并继续',
+    step_suggested_value: '建议值: {val}',
+
+    // Settings Page
+    btn_back: '返回',
+    btn_back_title: '返回对话',
+    settings_title: 'AI 后端与模型设置',
+    label_language: '界面语言',
+    opt_lang_auto: '跟随浏览器 (Auto)',
+    opt_lang_zh: '简体中文',
+    opt_lang_en: 'English',
+    label_theme: '外观主题',
+    opt_theme_auto: '跟随系统',
+    opt_theme_light: '浅色模式',
+    opt_theme_dark: '深色模式',
+    label_backend: '连接方式',
+    opt_backend_scholar: 'Scholar Navis',
+    opt_backend_openai: 'OpenAI 兼容 API',
+    opt_backend_gemini: 'Google Gemini 原生 REST API',
+    label_scholar_url: '服务地址',
+    label_api_key: 'API Key',
+    ph_scholar_key: '未启用鉴权可留空',
+    label_provider: 'Provider',
+    opt_default_provider: '默认激活配置源',
+    provider_active_suffix: ' · 当前激活',
+    label_model_name: '模型名称',
+    ph_scholar_model: '留空或点击测试自动填入',
+    label_base_url: 'Base URL',
+    label_gemini_endpoint: 'Gemini Endpoint',
+    label_gemini_key: 'Gemini API Key',
+    btn_test_conn: '测试连接并拉取模型',
+    btn_save_settings: '保存设置',
+    btn_view_privacy: '查看隐私与安全说明',
+    status_testing_conn: '正在测试连接...',
+    status_settings_saved: '设置已保存。',
+
+    // Privacy Gate View
+    privacy_title: '隐私与数据安全说明',
+    privacy_subtitle: '在启用 Scholar Navis Web Guide 前，请确认您了解以下数据处理边界：',
+    privacy_point_1_title: '按需读取当前科研网页结构',
+    privacy_point_1_desc: '仅在您激活侧边栏或点击扫描时，读取当前网页（及同源可访问 iframe）的菜单链接、表单结构与下拉框文本选项，自动跳过密码输入框（type="password"）内容。',
+    privacy_point_2_title: '仅发送至您指定的 AI 后端',
+    privacy_point_2_desc: '提取的网页结构摘要与对话消息仅发送给您在设置中选定的本地 Scholar Navis 服务或个人 API 密钥端点，不会上传至任何第三方统计或中间服务器。',
+    privacy_point_3_title: '本地存储与完全可控',
+    privacy_point_3_desc: '站点索引、偏好设置与 API 密钥均保存在浏览器本地存储（chrome.storage.local）中；您可随时清除对话记录、断开连接或更改模型源。',
+    privacy_lang_label: '语言 / Language',
+    btn_accept_privacy: '我已了解并同意启用扩展',
+    privacy_footer_note: '点击同意后才会开始读取当前标签页结构或连接本地 Scholar Navis 服务。',
+
+    // Errors
+    err_request_failed: '请求失败: {err}',
+    err_apply_failed: '未能自动填入该字段',
+    err_clear_failed: '清空失败: {err}',
+    err_empty_response: 'AI 响应为空',
+    err_not_http_dom: '未能读取当前网页 DOM，请确认当前标签页为常规 http/https 网页并重试。',
+    err_create_sync_tab: '无法连接 Scholar Navis 创建同步标签页',
+    err_scholar_gen_failed: 'Scholar Navis 生成失败',
+  },
+  en: {
+    app_title: 'Scholar Navis Web Guide',
+    page_unreadable: 'Current tab unavailable',
+    page_none: 'No webpage detected',
+
+    // Header actions
+    btn_index_title: 'Site Tool Index',
+    btn_refresh_title: 'Re-read current page',
+    btn_settings_title: 'Settings',
+    btn_lang_title: 'Switch UI language (Auto / 中文 / English)',
+    lang_badge_auto: 'AUTO',
+    lang_badge_zh: '中',
+    lang_badge_en: 'EN',
+
+    // Status strip
+    chip_menus: 'Menus {n}',
+    chip_forms: 'Forms {n}',
+    chip_frames: 'Frames {n}',
+    chip_index_unknown: 'Index: Unknown',
+    chip_index_unscanned: 'Index: Not scanned',
+    chip_index_count: 'Indexed {n}',
+    chip_index_expired_suffix: ' · Stale',
+    btn_crawl_site: 'Scan Site',
+    btn_crawl_scanning: 'Scanning...',
+    crawl_scanning_notice: 'Scanning same-origin menus and tool pages...',
+    crawl_progress: 'Scanning ({fetched}/{max} pages), found {indexed} entries...',
+    crawl_done: 'Scan complete: fetched {fetched} pages, indexed {count} entries.',
+    crawl_failed: 'Scan failed: {err}',
+
+    // Scholar Sync bar
+    sync_disconnected: 'Disconnected',
+    sync_connected_gui: 'GUI Synced',
+    sync_connected_headless: 'Headless API',
+    sync_tab_select_title: 'Select synchronized Scholar Navis chat tab',
+    sync_tab_empty_option: 'No tabs yet (auto-created on send)',
+    sync_tab_tag_web: 'Web',
+    sync_tab_tag_gen: 'Running',
+    btn_new_tab: 'New',
+    btn_new_tab_title: 'Create new chat tab',
+    btn_sync_ctx: 'Sync Page',
+    btn_sync_ctx_title: 'Save current page menus, forms, and site index to this tab',
+    notice_tab_created: 'Created and synced tab "{name}"',
+    notice_ctx_synced_new: 'Created tab and saved current webpage context',
+    notice_ctx_synced: 'Saved webpage menus/forms/site index to Scholar Navis tab',
+    notice_not_http: 'Current tab is not a standard http/https page.',
+    err_new_tab_failed: 'Failed to create tab: {err}',
+    err_sync_failed: 'Failed to sync webpage context: {err}',
+    err_sync_create_failed: 'Sync failed: {err}',
+    pending_scholar_gen: 'Scholar Navis is generating a response (synced live)...',
+
+    // Index drawer
+    drawer_title: 'Site Tools & Entry Index',
+    btn_collapse: 'Close',
+    index_filter_placeholder: 'Filter tool name, menu path, or URL (e.g. BLAST, QTL, JBrowse)',
+    index_empty_filtered: 'No matching tools found. Try different keywords.',
+    index_empty_unscanned: 'No site index yet. Click "Scan Site" above.',
+    btn_open: 'Open',
+
+    // Guide bar
+    guide_step_badge: 'Step {cur} / {total}',
+    guide_summary_default: 'Active Guidance',
+    btn_stop_guide: 'Stop',
+    btn_guide_prev: 'Prev',
+    btn_guide_relocate: 'Highlight',
+    btn_guide_next: 'Next',
+    btn_guide_finish: 'Finish',
+
+    // Welcome card
+    welcome_title: 'Research Web AI Assistant',
+    welcome_desc: 'Automatically inspects menus and forms on this page and accessible iframes. When linked with Scholar Navis, chat tabs and web context stay synced across sessions.',
+    quick_blast_label: 'Where is BLAST / Sequence Alignment?',
+    quick_blast_prompt: 'I want to run a sequence alignment (BLAST) in this database. Which menu or entry point should I open?',
+    quick_form_label: 'Explain Current Form & Dropdown Options',
+    quick_form_prompt: 'Please explain each field and dropdown option on this page (such as genome assembly or feature type) and recommend sensible parameters.',
+    quick_map_label: 'Summarize Site Tools Map',
+    quick_map_prompt: 'Please summarize the main bioinformatics tools, search portals, and data download sections on this website.',
+
+    // Composer & tool switches
+    composer_placeholder: 'Describe your research goal or question...',
+    tool_literature_label: 'Literature Search Tools',
+    tool_literature_title: 'Enable Scholar Navis academic literature & citation tools (disabled by default for faster responses)',
+    tool_other_label: 'Other Tools',
+    tool_other_title: 'Enable bioinformatics databases, web fetcher, plotting, and workspace tools (enabled by default for higher accuracy)',
+    tools_disabled_hint: 'Available only when connected to Scholar Navis',
+    btn_clear_chat: 'Clear Chat',
+    btn_clear_chat_title: 'Clear current conversation',
+    btn_send: 'Send Request',
+    btn_send_syncing: 'Syncing...',
+    btn_send_analyzing: 'Analyzing...',
+
+    // Thinking & Streaming
+    stream_connecting_scholar: 'Connecting to Scholar Navis...',
+    stream_analyzing_page: 'Thinking & analyzing page...',
+    stream_thinking_deep: 'Reasoning...',
+    stream_answering: 'Writing response...',
+    stream_phase_connecting: 'Connecting to model...',
+    stream_phase_thinking: 'Thinking & analyzing page...',
+    stream_phase_tool: 'Running research tools...',
+    stream_phase_tool_detail: 'Running tool: {detail}',
+    stream_phase_awaiting: 'Awaiting clarification...',
+    stream_generating_guide: 'Building interactive guide steps...',
+    think_process_label: 'Reasoning',
+
+    // Assistant Cards
+    card_cited_sources: 'Cited Sources · {n}',
+    card_recommended_tool: 'Recommended Entry',
+    btn_go_to_entry: 'Go to Tool',
+    card_field_recs: 'Form & Dropdown Recommendations',
+    btn_locate: 'Locate',
+    btn_apply: 'Apply',
+    field_param_fallback: 'Form Parameter',
+    field_suggest_prefix: 'Recommended: {val}',
+    field_suggest_instr: 'Suggested option: {val}',
+    card_guide_steps: 'Step-by-Step Spotlight Guide · {n} Steps',
+    btn_start_full_guide: 'Start Full Spotlight Guide',
+    btn_highlight_step: 'Highlight',
+    btn_jump_continue: 'Open & Continue',
+    step_suggested_value: 'Suggested: {val}',
+
+    // Settings Page
+    btn_back: 'Back',
+    btn_back_title: 'Back to Chat',
+    settings_title: 'AI Backend & Preferences',
+    label_language: 'Language',
+    opt_lang_auto: 'Browser Default (Auto)',
+    opt_lang_zh: '简体中文',
+    opt_lang_en: 'English',
+    label_theme: 'Theme',
+    opt_theme_auto: 'System Default',
+    opt_theme_light: 'Light Mode',
+    opt_theme_dark: 'Dark Mode',
+    label_backend: 'Backend',
+    opt_backend_scholar: 'Scholar Navis',
+    opt_backend_openai: 'OpenAI-Compatible API',
+    opt_backend_gemini: 'Google Gemini Native REST API',
+    label_scholar_url: 'Server URL',
+    label_api_key: 'API Key',
+    ph_scholar_key: 'Optional if auth disabled',
+    label_provider: 'Provider',
+    opt_default_provider: 'Active Default Provider',
+    provider_active_suffix: ' · Active',
+    label_model_name: 'Model Name',
+    ph_scholar_model: 'Leave blank or click Test to auto-fill',
+    label_base_url: 'Base URL',
+    label_gemini_endpoint: 'Gemini Endpoint',
+    label_gemini_key: 'Gemini API Key',
+    btn_test_conn: 'Test & Fetch Models',
+    btn_save_settings: 'Save Settings',
+    btn_view_privacy: 'View Privacy & Security Notice',
+    status_testing_conn: 'Testing connection...',
+    status_settings_saved: 'Settings saved.',
+
+    // Privacy Gate View
+    privacy_title: 'Privacy & Security Notice',
+    privacy_subtitle: 'Before enabling Scholar Navis Web Guide, please review how page data and credentials are handled:',
+    privacy_point_1_title: 'On-Demand Webpage Structure Inspection',
+    privacy_point_1_desc: 'Only when you use the side panel or scan a site does the extension read menus, forms, and dropdown option labels from the active page (skipping password input values).',
+    privacy_point_2_title: 'Sent Only to Your Configured Backend',
+    privacy_point_2_desc: 'Extracted page digests and prompts are sent strictly to your local Scholar Navis instance or the OpenAI/Gemini API endpoint you configure—never to third-party trackers.',
+    privacy_point_3_title: 'Local Storage & Full User Control',
+    privacy_point_3_desc: 'Site indexes, settings, and API keys are stored locally in chrome.storage.local. You can clear chat history or revoke/change backends at any time.',
+    privacy_lang_label: 'Language / 语言',
+    btn_accept_privacy: 'I Understand & Enable Extension',
+    privacy_footer_note: 'No webpage DOM inspection or backend requests occur until you accept above.',
+
+    // Errors
+    err_request_failed: 'Request failed: {err}',
+    err_apply_failed: 'Failed to apply value to this field',
+    err_clear_failed: 'Failed to clear chat: {err}',
+    err_empty_response: 'AI returned an empty response',
+    err_not_http_dom: 'Cannot read DOM of this tab. Switch to a standard http/https page and retry.',
+    err_create_sync_tab: 'Cannot connect to Scholar Navis to create a synced tab',
+    err_scholar_gen_failed: 'Scholar Navis generation failed',
+  },
+};
+
+export function t(lang, key, vars = null) {
+  const resolved = lang === 'zh' || lang === 'en' ? lang : resolveLanguage(lang);
+  const dict = TRANSLATIONS[resolved] || TRANSLATIONS.en;
+  let template = dict[key] ?? TRANSLATIONS.en[key] ?? key;
+  if (vars && typeof vars === 'object') {
+    for (const [k, v] of Object.entries(vars)) {
+      template = template.replaceAll(`{${k}}`, String(v ?? ''));
+    }
+  }
+  return template;
+}

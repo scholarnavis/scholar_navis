@@ -7,7 +7,7 @@ import logging
 import queue
 import threading
 import uuid
-from typing import Any, Callable, Dict, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from PySide6.QtCore import QObject, Qt, QTimer, Signal, Slot
 
@@ -381,7 +381,9 @@ class GuiChatBridge:
         display_text: Optional[str] = None,
         page_context: Optional[Dict[str, Any]] = None,
         use_academic_agent: Optional[bool] = None,
+        academic_tags: Optional[List[str]] = None,
         use_external_tools: Optional[bool] = None,
+        deep_mode: Optional[bool] = None,
         extra_instruction: str = "",
         with_stream: bool = False,
     ) -> Tuple[str, threading.Event, Optional[queue.Queue]]:
@@ -427,7 +429,9 @@ class GuiChatBridge:
                     display_text=display_text,
                     turn_id=turn_id,
                     use_academic_agent=use_academic_agent,
+                    academic_tags=academic_tags,
                     use_external_tools=use_external_tools,
+                    deep_mode=deep_mode,
                     extra_instruction=extra_instruction,
                 )
 
@@ -444,7 +448,9 @@ class GuiChatBridge:
         display_text: Optional[str] = None,
         page_context: Optional[Dict[str, Any]] = None,
         use_academic_agent: Optional[bool] = None,
+        academic_tags: Optional[List[str]] = None,
         use_external_tools: Optional[bool] = None,
+        deep_mode: Optional[bool] = None,
         extra_instruction: str = "",
     ) -> Tuple[str, threading.Event, queue.Queue]:
         turn_id, evt, stream_q = self._dispatch_turn_to_gui(
@@ -453,7 +459,9 @@ class GuiChatBridge:
             display_text=display_text,
             page_context=page_context,
             use_academic_agent=use_academic_agent,
+            academic_tags=academic_tags,
             use_external_tools=use_external_tools,
+            deep_mode=deep_mode,
             extra_instruction=extra_instruction,
             with_stream=True,
         )
@@ -468,7 +476,9 @@ class GuiChatBridge:
         display_text: Optional[str] = None,
         page_context: Optional[Dict[str, Any]] = None,
         use_academic_agent: Optional[bool] = None,
+        academic_tags: Optional[List[str]] = None,
         use_external_tools: Optional[bool] = None,
+        deep_mode: Optional[bool] = None,
         extra_instruction: str = "",
         timeout: float = 300.0,
     ) -> Dict[str, Any]:
@@ -479,7 +489,9 @@ class GuiChatBridge:
             display_text=display_text,
             page_context=page_context,
             use_academic_agent=use_academic_agent,
+            academic_tags=academic_tags,
             use_external_tools=use_external_tools,
+            deep_mode=deep_mode,
             extra_instruction=extra_instruction,
             with_stream=False,
         )

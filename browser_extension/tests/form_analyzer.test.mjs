@@ -6,6 +6,7 @@ import {
   buildGuideMessages,
   mergeFrameSnapshots,
   parseGuideResponse,
+  resolveSelectLabelsInPlan,
   summarizeWebContextForTab,
 } from '../shared/form_analyzer.js';
 
@@ -64,6 +65,14 @@ test('mergeFrameSnapshots & buildFormDigest combine main page and iframe forms',
   assert.equal(msgs[0].role, 'system');
   assert.match(msgs[msgs.length - 1].content, /Genome Version/);
 
+  const enMsgs = buildGuideMessages({
+    userQuery: 'Which genome assembly should I pick?',
+    pageSnapshot: merged,
+    siteIndex: { tools: [] },
+    language: 'en',
+  });
+  assert.match(enMsgs[0].content, /English/);
+
   const summary = summarizeWebContextForTab({
     pageSnapshot: merged,
     siteIndex: {
@@ -109,7 +118,8 @@ test('parseGuideResponse handles fenced JSON with think block and plain text fal
         "action_type": "select",
         "selector": "#genome",
         "frame_id": 12,
-        "value": "v2"
+        "value": "v2",
+        "value_label": "Ref v2.1 (Latest)"
       }
     ]
   }
@@ -119,6 +129,7 @@ test('parseGuideResponse handles fenced JSON with think block and plain text fal
   assert.equal(parsed.reply, '建议选择最新版 v2.1');
   assert.equal(parsed.field_recommendations[0].frame_id, 12);
   assert.equal(parsed.guide_steps[0].value, 'v2');
+  assert.equal(parsed.guide_steps[0].value_label, 'Ref v2.1 (Latest)');
 
   const fallback = parseGuideResponse('直接去顶部 Tools 菜单点击 Search 即可。');
   assert.equal(fallback.guide_steps.length, 0);
@@ -162,4 +173,53 @@ print("example snippet")
   assert.equal(parsed.recommended_tool.title, 'BLAST+');
   assert.equal(parsed.guide_steps.length, 1);
   assert.equal(parsed.guide_steps[0].selector, '#db');
+});
+
+test('resolveSelectLabelsInPlan replaces raw enum codes with human-readable <option> text', () => {
+  const snapshot = {
+    forms: [
+      {
+        frameId: 0,
+        selects: [
+          {
+            selector: '#genome_id',
+            options: [
+              { value: '14', text: 'Gossypium hirsutum TM-1 v2.1' },
+              { value: '27', text: 'Gossypium barbadense 3-79' },
+            ],
+          },
+        ],
+      },
+    ],
+  };
+  const plan = {
+    reply: '请选择参考基因组。',
+    field_recommendations: [
+      {
+        field_label: 'Genome',
+        selector: '#genome_id',
+        frame_id: 0,
+        recommended_value: '14',
+        recommended_label: '14',
+        reason: 'Standard assembly',
+      },
+    ],
+    guide_steps: [
+      {
+        step_number: 1,
+        title: 'Choose Genome',
+        instruction: 'Select TM-1 v2.1',
+        action_type: 'select',
+        selector: '#genome_id',
+        frame_id: 0,
+        value: '14',
+      },
+    ],
+  };
+
+  const resolved = resolveSelectLabelsInPlan(plan, snapshot);
+  assert.equal(resolved.field_recommendations[0].recommended_value, '14');
+  assert.equal(resolved.field_recommendations[0].recommended_label, 'Gossypium hirsutum TM-1 v2.1');
+  assert.equal(resolved.guide_steps[0].value, '14');
+  assert.equal(resolved.guide_steps[0].value_label, 'Gossypium hirsutum TM-1 v2.1');
 });

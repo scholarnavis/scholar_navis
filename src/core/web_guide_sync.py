@@ -10,6 +10,90 @@ import json
 import re
 from typing import Any, Dict, List, Optional, Tuple
 
+_FALLBACK_NON_LITERATURE_TAGS: Tuple[str, ...] = (
+    "Bioinformatics",
+    "Code",
+    "Ecology",
+    "Enrichment",
+    "Function",
+    "Genomics",
+    "ID Mapping",
+    "Interaction",
+    "Metabolomics",
+    "Phytochemistry",
+    "Proteomics",
+    "Regulatory Genomics",
+    "Sequence",
+    "Structure",
+    "Systems Biology",
+    "Taxonomy",
+    "Tools",
+    "Transcriptomics",
+    "Visualization",
+    "Web",
+)
+
+
+def resolve_web_guide_tool_flags(
+    skill_mgr: Any = None,
+    *,
+    use_literature_tools: Optional[bool] = None,
+    use_other_tools: Optional[bool] = None,
+    use_academic_agent: Optional[bool] = False,
+    use_external_tools: Optional[bool] = False,
+) -> Tuple[bool, List[str], bool]:
+    """Resolve Scholar Navis tool flags for a web-guide sync request.
+
+    Returns ``(use_academic_agent, academic_tags, use_external_tools)``.
+    When neither split switch is supplied, preserves legacy ``use_academic_agent``
+    and ``use_external_tools`` flags verbatim.
+    """
+    if use_literature_tools is None and use_other_tools is None:
+        return bool(use_academic_agent), [], bool(use_external_tools)
+
+    lit_on = bool(use_literature_tools) if use_literature_tools is not None else False
+    other_on = bool(use_other_tools) if use_other_tools is not None else False
+
+    if not lit_on and not other_on:
+        return False, [], False
+    if lit_on and other_on:
+        return True, [], False
+    if lit_on and not other_on:
+        return True, ["Literature"], False
+
+    # Literature OFF, Other tools ON -> collect all non-literature academic tags
+    if skill_mgr is None:
+        try:
+            from src.core.skill_manager import SkillManager
+
+            skill_mgr = SkillManager.get_instance()
+        except Exception:
+            skill_mgr = None
+
+    non_lit_tags: List[str] = []
+    seen = set()
+    schemas = getattr(skill_mgr, "academic_schemas", None) or {}
+    for schema in schemas.values():
+        desc = str((schema.get("function") or {}).get("description") or "")
+        match = re.search(r"\[Tags:\s*(.*?)\]", desc)
+        if not match:
+            continue
+        for raw_tag in match.group(1).split(","):
+            clean = raw_tag.strip()
+            if not clean:
+                continue
+            low = clean.lower()
+            if low == "literature" or low in seen:
+                continue
+            seen.add(low)
+            non_lit_tags.append(clean)
+
+    if not non_lit_tags:
+        non_lit_tags = list(_FALLBACK_NON_LITERATURE_TAGS)
+
+    non_lit_tags.sort()
+    return True, non_lit_tags, False
+
 
 def format_web_context_for_prompt(web_ctx: Optional[Dict[str, Any]]) -> str:
     """Format persisted ``web_guide_context`` into a compact prompt section."""
@@ -53,43 +137,95 @@ def format_web_context_for_prompt(web_ctx: Optional[Dict[str, Any]]) -> str:
         "(persisted across software restarts). If the user asks how to navigate the site, pick "
         "form/<select> parameters, or continue a previous web task, ground your guidance in the "
         "real URLs, selectors, frame_ids, and <select> option values below. When the user asks "
-        "for literature search, bio-databases, plotting, or workspace files, invoke Scholar Navis "
-        "tools normally. Only if the user asks for webpage navigation, menu locations, or form/<select> parameter guidance on this linked site, you may optionally append ONE fenced ```json block with `recommended_tool`, `field_recommendations`, and `guide_steps` at the very end so the browser extension renders interactive highlight/fill cards.\n\n" + "\n\n".join(parts)
+        "for literature search, bio-databases, plotting, or workspace files, invoke enabled Scholar Navis "
+        "tools normally. Only if the user asks for webpage navigation, menu locations, or form/<select> parameter guidance on this linked site, you may optionally append ONE fenced ```json block with `recommended_tool`, `field_recommendations`, and `guide_steps` at the very end so the browser extension renders interactive highlight/fill cards. "
+        "In user-visible text (`reply`, `instruction`, `reason`, `recommended_label`, `value_label`), ALWAYS refer to <select> options by their human-readable display text rather than internal enum numbers or codes.\n\n"
+        + "\n\n".join(parts)
     )
 
 
-def build_web_guide_instruction(use_tools: bool = False) -> str:
+def build_web_guide_instruction(
+    use_tools: bool = False,
+    *,
+    use_literature: Optional[bool] = None,
+    use_other: Optional[bool] = None,
+    language: Optional[str] = None,
+) -> str:
     """Return output-contract guidance for turns triggered from the browser extension."""
+    if use_literature is None and use_other is None:
+        lit_on = bool(use_tools)
+        other_on = bool(use_tools)
+    else:
+        lit_on = bool(use_literature)
+        other_on = bool(use_other)
+        use_tools = lit_on or other_on
+
+    lang_norm = str(language or "").strip().lower()
+    if lang_norm == "en":
+        lang_rule = "Write `reply`, `summary`, `title`, `instruction`, and `reason` in clear English."
+    elif lang_norm == "zh":
+        lang_rule = "请使用清晰友好的简体中文撰写 `reply`、`summary`、`title`、`instruction` 和 `reason`。"
+    else:
+        lang_rule = "用清晰友好的中文（或随用户提问语种）撰写解答与操作说明。"
+
+    select_rule = (
+        "IMPORTANT FOR <select> DROPDOWNS: For `recommended_label` and `value_label`, ALWAYS provide the exact "
+        "human-readable <option> display text (e.g. 'TM-1 v2.1'), NEVER raw internal enum numbers/IDs. "
+        "Put the exact option `value` attribute in `recommended_value` / `value` for auto-fill only, and NEVER "
+        "write internal enum numbers/IDs inside `reply`, `instruction`, or `reason`."
+    )
+
     schema_hint = (
-        '{\n'
-        '  "reply": "清晰友好的中文解答或分析总结",\n'
+        "{\n"
+        '  "reply": "清晰友好的解答或分析总结",\n'
         '  "summary": "简短引导标题（<=20字）",\n'
         '  "recommended_tool": {"title": "工具名", "url": "直达URL", "menu_path": "菜单路径"},\n'
         '  "field_recommendations": [\n'
         '    {"field_label": "字段名", "selector": "CSS选择器", "frame_id": 0, '
-        '"recommended_value": "精确option value或输入值", "recommended_label": "展示名", '
+        '"recommended_value": "精确option value或输入值", "recommended_label": "选项展示文本（非枚举数值）", '
         '"reason": "通俗科研语言解释"}\n'
-        '  ],\n'
+        "  ],\n"
         '  "guide_steps": [\n'
-        '    {"step_number": 1, "title": "步骤标题", "instruction": "气泡提示", '
+        '    {"step_number": 1, "title": "步骤标题", "instruction": "气泡提示（使用可读选项名，不写枚举数值）", '
         '"action_type": "hover|click|select|input|navigate|inspect", '
         '"selector": "CSS选择器", "parent_selectors": [], "target_url": "", '
-        '"url_pattern": "", "frame_id": 0, "frame_url_hint": "", "value": "", "opens_new_tab": false}\n'
-        '  ]\n'
-        '}'
+        '"url_pattern": "", "frame_id": 0, "frame_url_hint": "", "value": "", "value_label": "可读展示名", "opens_new_tab": false}\n'
+        "  ]\n"
+        "}"
     )
+
     if use_tools:
+        if lit_on and other_on:
+            tool_scope = (
+                "You have access to Scholar Navis literature search, bio-databases, R plotting, "
+                "and workspace tools. Use them whenever needed."
+            )
+        elif other_on and not lit_on:
+            tool_scope = (
+                "You have access to Scholar Navis bioinformatics databases, web fetcher/search, R plotting, "
+                "and workspace tools. Academic literature search tools are intentionally DISABLED by the user "
+                "for faster response — do NOT attempt literature search or fabricate paper citations."
+            )
+        else:
+            tool_scope = (
+                "You have access to Scholar Navis academic literature search & citation tools. "
+                "Other database tools are currently disabled."
+            )
         return (
             "\n\n[WEB GUIDE SYNC MODE — WITH SCHOLAR NAVIS TOOLS]\n"
-            "You have full access to Scholar Navis tools (literature search, bio-databases, R plotting, "
-            "workspace files, citations). Use them whenever needed.\n"
+            f"{tool_scope}\n"
+            f"{lang_rule}\n"
+            f"{select_rule}\n"
             "Write a clear Markdown answer first. If the user also needs webpage navigation, menu highlighting, "
             "or form/<select> filling on the linked browser tab, append ONE fenced ```json block at the very end "
             "using only real selectors/frame_ids/values from the attached browser context:\n"
             f"```json\n{schema_hint}\n```"
         )
+
     return (
         "\n\n[WEB GUIDE SYNC MODE — FAST GUIDANCE]\n"
+        f"{lang_rule}\n"
+        f"{select_rule}\n"
         "Use ONLY real selectors, parent_selectors, frame_id, URLs, and <select> option values from the attached "
         "browser context (never invent selectors). Respond with ONE valid JSON object matching:\n"
         f"{schema_hint}"
@@ -177,6 +313,8 @@ def _normalize_plan(parsed: Dict[str, Any], fallback_reply: str = "") -> Dict[st
     for idx, s in enumerate(steps_raw):
         if not isinstance(s, dict):
             continue
+        val_raw = "" if s.get("value") is None else str(s.get("value"))
+        val_label_raw = s.get("value_label") if s.get("value_label") is not None else s.get("valueLabel")
         guide_steps.append(
             {
                 "step_number": int(s.get("step_number") or (idx + 1)),
@@ -189,7 +327,8 @@ def _normalize_plan(parsed: Dict[str, Any], fallback_reply: str = "") -> Dict[st
                 "url_pattern": str(s.get("url_pattern") or ""),
                 "frame_id": int(s.get("frame_id") or 0),
                 "frame_url_hint": str(s.get("frame_url_hint") or ""),
-                "value": "" if s.get("value") is None else str(s.get("value")),
+                "value": val_raw,
+                "value_label": "" if val_label_raw is None else str(val_label_raw),
                 "opens_new_tab": bool(s.get("opens_new_tab")),
             }
         )

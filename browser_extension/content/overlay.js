@@ -5,6 +5,67 @@
   window.__NAVIS_OVERLAY_LOADED__ = true;
 
   const HOST_ID = 'navis-guide-shadow-host';
+  const LANG_KEY = 'navis_language';
+
+  const OVERLAY_I18N = {
+    zh: {
+      stepBadge: '步骤 {cur} / {total}',
+      closeTitle: '关闭高亮',
+      defaultTitle: '操作引导',
+      suggestedValue: '建议值: {val}',
+      applyBtn: '一键填入',
+      prevBtn: '上一步',
+      nextBtn: '下一步',
+      finishBtn: '完成引导',
+      errNoEl: '未找到目标表单元素',
+      errOptionNotFound: '下拉框中未找到匹配选项: {val}',
+      errUnsupportedEl: '元素 <{tag}> 不支持自动填值',
+      toastSelected: '已选择: {label}',
+      toastCheckboxUpdated: '已更新选项状态',
+      toastAppliedValue: '已填入建议值',
+    },
+    en: {
+      stepBadge: 'Step {cur} / {total}',
+      closeTitle: 'Close spotlight',
+      defaultTitle: 'Guide Step',
+      suggestedValue: 'Suggested: {val}',
+      applyBtn: 'Apply',
+      prevBtn: 'Prev',
+      nextBtn: 'Next',
+      finishBtn: 'Finish',
+      errNoEl: 'Target form element not found',
+      errOptionNotFound: 'Matching option not found in dropdown: {val}',
+      errUnsupportedEl: 'Element <{tag}> does not support auto-fill',
+      toastSelected: 'Selected: {label}',
+      toastCheckboxUpdated: 'Updated option state',
+      toastAppliedValue: 'Applied suggested value',
+    },
+  };
+
+  function resolveOverlayLang(pref) {
+    const norm = String(pref || 'auto').toLowerCase();
+    if (norm === 'zh' || norm === 'en') return norm;
+    let raw = 'en';
+    try {
+      raw = chrome?.i18n?.getUILanguage?.() || navigator.language || 'en';
+    } catch {
+      raw = navigator.language || 'en';
+    }
+    return String(raw).toLowerCase().startsWith('zh') ? 'zh' : 'en';
+  }
+
+  let currentLang = resolveOverlayLang('auto');
+
+  function ot(key, vars = null) {
+    const dict = OVERLAY_I18N[currentLang] || OVERLAY_I18N.en;
+    let tpl = dict[key] ?? OVERLAY_I18N.en[key] ?? key;
+    if (vars && typeof vars === 'object') {
+      for (const [k, v] of Object.entries(vars)) {
+        tpl = tpl.replaceAll(`{${k}}`, String(v ?? ''));
+      }
+    }
+    return tpl;
+  }
 
   let shadowRoot = null;
   let hostEl = null;
@@ -22,6 +83,25 @@
   let trackingRaf = null;
   let mutationObserver = null;
   let expandedElements = [];
+
+  try {
+    chrome.storage?.local?.get?.(LANG_KEY, (res) => {
+      if (res && res[LANG_KEY]) {
+        currentLang = resolveOverlayLang(res[LANG_KEY]);
+      }
+    });
+    chrome.storage?.onChanged?.addListener?.((changes, areaName) => {
+      if (areaName === 'local' && changes[LANG_KEY]) {
+        currentLang = resolveOverlayLang(changes[LANG_KEY].newValue);
+        if (activeStepData && bubbleEl) {
+          renderBubbleContent();
+          positionOverlay();
+        }
+      }
+    });
+  } catch {
+    // ignore storage access issues in restricted frames
+  }
 
   function ensureShadowOverlay() {
     if (hostEl && document.documentElement.contains(hostEl)) return;
@@ -358,33 +438,54 @@
     }
   }
 
-  function applyValueToElement(el, value) {
-    if (!el) return { ok: false, error: '未找到目标表单元素' };
+  function findSelectOption(selectEl, rawValue, rawLabel = '') {
+    const opts = Array.from(selectEl?.options || []);
+    if (opts.length === 0) return null;
+
+    const valStr = rawValue !== undefined && rawValue !== null ? String(rawValue).trim() : '';
+    const lblStr = rawLabel !== undefined && rawLabel !== null ? String(rawLabel).trim() : '';
+
+    if (valStr) {
+      const exactVal = opts.find((o) => o.value === valStr);
+      if (exactVal) return exactVal;
+      const lowVal = valStr.toLowerCase();
+      const ciVal = opts.find((o) => o.value.toLowerCase() === lowVal);
+      if (ciVal) return ciVal;
+    }
+
+    for (const cand of [lblStr, valStr]) {
+      if (!cand) continue;
+      const lower = cand.toLowerCase();
+      const exactText = opts.find((o) => o.textContent.trim().toLowerCase() === lower);
+      if (exactText) return exactText;
+    }
+
+    for (const cand of [lblStr, valStr]) {
+      if (!cand || cand.length < 2) continue;
+      const lower = cand.toLowerCase();
+      const partial = opts.find((o) => o.textContent.trim().toLowerCase().includes(lower));
+      if (partial) return partial;
+    }
+
+    return null;
+  }
+
+  function applyValueToElement(el, value, valueLabel = '') {
+    if (!el) return { ok: false, error: ot('errNoEl') };
     const tag = el.tagName.toUpperCase();
 
     if (tag === 'SELECT') {
-      const targetStr = String(value ?? '');
-      const opts = Array.from(el.options || []);
-      let matched = opts.find((o) => o.value === targetStr);
+      const matched = findSelectOption(el, value, valueLabel);
       if (!matched) {
-        const lower = targetStr.toLowerCase();
-        matched = opts.find(
-          (o) => o.value.toLowerCase() === lower || o.textContent.trim().toLowerCase() === lower
-        );
-      }
-      if (!matched) {
-        const lower = targetStr.toLowerCase();
-        matched = opts.find((o) => o.textContent.trim().toLowerCase().includes(lower));
-      }
-      if (!matched) {
-        return { ok: false, error: `下拉框中未找到匹配选项: ${targetStr}` };
+        return { ok: false, error: ot('errOptionNotFound', { val: String(valueLabel || value || '') }) };
       }
       el.value = matched.value;
       matched.selected = true;
       el.dispatchEvent(new Event('input', { bubbles: true }));
       el.dispatchEvent(new Event('change', { bubbles: true }));
-      showToast(`已选择: ${matched.textContent.trim()}`);
-      return { ok: true, applied: matched.value };
+      const label = matched.textContent.trim() || String(valueLabel || matched.value);
+      showToast(ot('toastSelected', { label }));
+      return { ok: true, applied: matched.value, label };
     }
 
     if (tag === 'INPUT' || tag === 'TEXTAREA') {
@@ -392,7 +493,7 @@
       if (type === 'checkbox' || type === 'radio') {
         el.checked = value === undefined ? true : Boolean(value) && value !== 'false';
         el.dispatchEvent(new Event('change', { bubbles: true }));
-        showToast('已更新选项状态');
+        showToast(ot('toastCheckboxUpdated'));
         return { ok: true, applied: el.checked };
       }
       const proto = tag === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
@@ -404,11 +505,23 @@
       }
       el.dispatchEvent(new Event('input', { bubbles: true }));
       el.dispatchEvent(new Event('change', { bubbles: true }));
-      showToast(`已填入建议值`);
+      showToast(ot('toastAppliedValue'));
       return { ok: true, applied: el.value };
     }
 
-    return { ok: false, error: `元素 <${tag}> 不支持自动填值` };
+    return { ok: false, error: ot('errUnsupportedEl', { tag }) };
+  }
+
+  function resolveDisplayValue(step, targetEl) {
+    if (!step) return '';
+    if (targetEl && targetEl.tagName?.toUpperCase() === 'SELECT') {
+      const matched = findSelectOption(targetEl, step.value, step.value_label);
+      if (matched) {
+        const text = matched.textContent.trim();
+        if (text) return text;
+      }
+    }
+    return String(step.value_label || step.value || '').trim();
   }
 
   function renderBubbleContent() {
@@ -420,15 +533,19 @@
 
     const badge = document.createElement('span');
     badge.className = 'badge';
-    badge.textContent = `步骤 ${activeStepIndex + 1} / ${activeTotalSteps || 1}`;
+    badge.textContent = ot('stepBadge', {
+      cur: activeStepIndex + 1,
+      total: activeTotalSteps || 1,
+    });
 
     const closeBtn = document.createElement('button');
     closeBtn.className = 'close-btn';
     closeBtn.style.display = 'inline-flex';
     closeBtn.style.alignItems = 'center';
     closeBtn.style.justifyContent = 'center';
-    closeBtn.innerHTML = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>';
-    closeBtn.title = '关闭高亮';
+    closeBtn.innerHTML =
+      '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>';
+    closeBtn.title = ot('closeTitle');
     closeBtn.addEventListener('click', () => {
       chrome.runtime.sendMessage({ type: 'NAVIS_GUIDE_ACTION', action: 'stop' });
       clearOverlay();
@@ -440,7 +557,7 @@
 
     const title = document.createElement('div');
     title.className = 'title';
-    title.textContent = activeStepData.title || '操作引导';
+    title.textContent = activeStepData.title || ot('defaultTitle');
     bubbleEl.appendChild(title);
 
     const inst = document.createElement('div');
@@ -448,19 +565,32 @@
     inst.textContent = activeStepData.instruction || '';
     bubbleEl.appendChild(inst);
 
-    if (activeStepData.value && activeTargetEl && ['SELECT', 'INPUT', 'TEXTAREA'].includes(activeTargetEl.tagName)) {
+    const hasSuggested =
+      (activeStepData.value !== undefined && activeStepData.value !== null && String(activeStepData.value) !== '') ||
+      Boolean(activeStepData.value_label);
+    if (
+      hasSuggested &&
+      activeTargetEl &&
+      ['SELECT', 'INPUT', 'TEXTAREA'].includes(activeTargetEl.tagName.toUpperCase())
+    ) {
+      const displayVal = resolveDisplayValue(activeStepData, activeTargetEl);
       const valueBox = document.createElement('div');
       valueBox.className = 'value-box';
 
       const valText = document.createElement('span');
       valText.className = 'value-text';
-      valText.textContent = `建议值: ${activeStepData.value}`;
+      valText.title = displayVal;
+      valText.textContent = ot('suggestedValue', { val: displayVal });
 
       const applyBtn = document.createElement('button');
       applyBtn.className = 'btn btn-apply';
-      applyBtn.textContent = '一键填入';
+      applyBtn.textContent = ot('applyBtn');
       applyBtn.addEventListener('click', () => {
-        const res = applyValueToElement(activeTargetEl, activeStepData.value);
+        const res = applyValueToElement(
+          activeTargetEl,
+          activeStepData.value,
+          activeStepData.value_label
+        );
         if (!res.ok) showToast(res.error);
       });
 
@@ -474,7 +604,7 @@
 
     const prevBtn = document.createElement('button');
     prevBtn.className = 'btn';
-    prevBtn.textContent = '上一步';
+    prevBtn.textContent = ot('prevBtn');
     prevBtn.disabled = activeStepIndex <= 0;
     prevBtn.addEventListener('click', () => {
       chrome.runtime.sendMessage({ type: 'NAVIS_GUIDE_ACTION', action: 'prev' });
@@ -487,9 +617,15 @@
     nextBtn.style.alignItems = 'center';
     nextBtn.style.gap = '4px';
     if (isLast) {
-      nextBtn.textContent = '完成引导';
+      nextBtn.textContent = ot('finishBtn');
     } else {
-      nextBtn.innerHTML = '<span>下一步</span><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>';
+      const nextSpan = document.createElement('span');
+      nextSpan.textContent = ot('nextBtn');
+      nextBtn.appendChild(nextSpan);
+      nextBtn.insertAdjacentHTML(
+        'beforeend',
+        '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>'
+      );
     }
     nextBtn.addEventListener('click', () => {
       chrome.runtime.sendMessage({ type: 'NAVIS_GUIDE_ACTION', action: 'next' });
@@ -507,7 +643,6 @@
     const vh = window.innerHeight;
 
     if (!activeTargetEl || !document.contains(activeTargetEl)) {
-      // Center fallback banner when step has no DOM element in this frame
       [backdropTop, backdropBottom, backdropLeft, backdropRight].forEach((p) => {
         p.style.display = 'none';
       });
@@ -643,6 +778,16 @@
   chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     if (!msg || typeof msg !== 'object') return false;
 
+    if (msg.type === 'NAVIS_SET_LANGUAGE') {
+      currentLang = resolveOverlayLang(msg.language);
+      if (activeStepData && bubbleEl) {
+        renderBubbleContent();
+        positionOverlay();
+      }
+      sendResponse({ ok: true });
+      return false;
+    }
+
     if (msg.type === 'NAVIS_HIGHLIGHT_STEP') {
       try {
         highlightStep(msg.step, msg.stepIndex ?? 0, msg.totalSteps ?? 1);
@@ -665,7 +810,7 @@
         if (el) {
           el.scrollIntoView({ behavior: 'smooth', block: 'center' });
         }
-        sendResponse(applyValueToElement(el, msg.value));
+        sendResponse(applyValueToElement(el, msg.value, msg.valueLabel));
       } catch (err) {
         sendResponse({ ok: false, error: err?.message || String(err) });
       }

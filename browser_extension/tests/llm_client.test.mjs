@@ -94,7 +94,7 @@ test('llm_client supports Scholar Navis local HTTP API with academic loop disabl
   assert.equal(sentBody.provider_id, 'p1');
 });
 
-test('llm_client Scholar Navis two-way tab sync endpoints format requests properly', async () => {
+test('llm_client Scholar Navis two-way tab sync endpoints format split tool flags and language properly', async () => {
   const calls = [];
   const settings = {
     backend: 'scholar_navis',
@@ -150,10 +150,12 @@ test('llm_client Scholar Navis two-way tab sync endpoints format requests proper
     settings,
     't2',
     {
-      prompt: '查一下棉花 GhMYB25 文献并告诉我 BLAST 选哪个库',
+      prompt: 'Which BLAST library should I select?',
       webContext: { topUrl: 'https://www.cottongen.org/blast' },
-      useAcademicAgent: true,
+      useLiteratureTools: false,
+      useOtherTools: true,
       useExternalTools: false,
+      language: 'en',
     },
     mockFetch
   );
@@ -163,6 +165,9 @@ test('llm_client Scholar Navis two-way tab sync endpoints format requests proper
   const sendCall = calls.find((c) => c.url.endsWith('/api/chat/tabs/t2/messages'));
   assert.equal(sendCall.headers.Authorization, 'Bearer secret-token');
   assert.equal(sendCall.body.use_academic_agent, true);
+  assert.equal(sendCall.body.use_literature_tools, false);
+  assert.equal(sendCall.body.use_other_tools, true);
+  assert.equal(sendCall.body.language, 'en');
   assert.equal(sendCall.body.provider_id, 'p1');
   assert.equal(sendCall.body.model, 'deepseek-chat');
 
@@ -299,7 +304,7 @@ test('sendScholarTabMessageStream handles SSE chunks and 404 fallback', async ()
   const res = await sendScholarTabMessageStream(
     settings,
     'tab-1',
-    { prompt: 'hi', useAcademicAgent: true },
+    { prompt: 'hi', useLiteratureTools: false, useOtherTools: true, language: 'zh' },
     (ev) => sseChunks.push(ev),
     async () =>
       makeSseResponse([

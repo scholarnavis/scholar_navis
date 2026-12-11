@@ -46,14 +46,18 @@ class ChatSendFlowMixin:
         display_text=None,
         turn_id=None,
         use_academic_agent=None,
+        academic_tags=None,
         use_external_tools=None,
+        deep_mode=None,
         extra_instruction="",
     ):
         """Dispatch a synchronized turn initiated from the browser extension / HTTP API."""
         self._pending_bridge_turn = {
             "turn_id": turn_id,
             "use_academic_agent": use_academic_agent,
+            "academic_tags": list(academic_tags) if isinstance(academic_tags, list) else None,
             "use_external_tools": use_external_tools,
+            "deep_mode": deep_mode,
             "extra_instruction": str(extra_instruction or ""),
         }
         self.process_send(text, display_text=display_text)
@@ -255,17 +259,23 @@ class ChatSendFlowMixin:
         extra_instruction = ""
         if isinstance(self._active_bridge_turn, dict):
             override_acad = self._active_bridge_turn.get("use_academic_agent")
+            override_tags = self._active_bridge_turn.get("academic_tags")
             override_ext = self._active_bridge_turn.get("use_external_tools")
+            override_deep = self._active_bridge_turn.get("deep_mode")
             extra_instruction = str(self._active_bridge_turn.get("extra_instruction") or "")
             if override_acad is not None:
                 use_academic_agent = bool(override_acad)
                 if not use_academic_agent:
                     academic_tags = []
                     deep_mode = False
+                elif isinstance(override_tags, list):
+                    academic_tags = list(override_tags)
             if override_ext is not None:
                 use_external_tools = bool(override_ext)
                 if not use_external_tools:
                     external_names = []
+            if override_deep is not None:
+                deep_mode = bool(override_deep)
 
         if main_config:
             actual_model = main_config.get("model_name", "").strip()

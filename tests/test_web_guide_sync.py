@@ -21,6 +21,7 @@ from src.core.web_guide_sync import (
     format_web_context_for_prompt,
     parse_web_guide_plan,
     render_plan_markdown,
+    resolve_web_guide_tool_flags,
 )
 
 
@@ -54,6 +55,47 @@ class TestWebGuideSync(unittest.TestCase):
             finally:
                 reopened.close()
 
+    def test_web_guide_tool_flags_split_partition(self):
+        class FakeSkillMgr:
+            academic_schemas = {
+                "search_academic_literature": {
+                    "function": {"description": "Search papers [Tags: Literature]"}
+                },
+                "query_uniprot": {
+                    "function": {"description": "Query UniProt [Tags: Bioinformatics, Proteomics]"}
+                },
+                "plot_chart": {
+                    "function": {"description": "Render plot [Tags: Visualization]"}
+                },
+            }
+
+        mgr = FakeSkillMgr()
+
+        # Legacy fallback when split flags are omitted
+        self.assertEqual(
+            resolve_web_guide_tool_flags(mgr, use_academic_agent=True, use_external_tools=False),
+            (True, [], False),
+        )
+        self.assertEqual(
+            resolve_web_guide_tool_flags(mgr, use_literature_tools=False, use_other_tools=False),
+            (False, [], False),
+        )
+        self.assertEqual(
+            resolve_web_guide_tool_flags(mgr, use_literature_tools=True, use_other_tools=False),
+            (True, ["Literature"], False),
+        )
+        self.assertEqual(
+            resolve_web_guide_tool_flags(mgr, use_literature_tools=True, use_other_tools=True),
+            (True, [], False),
+        )
+        use_acad, tags, use_ext = resolve_web_guide_tool_flags(
+            mgr, use_literature_tools=False, use_other_tools=True
+        )
+        self.assertTrue(use_acad)
+        self.assertFalse(use_ext)
+        self.assertNotIn("Literature", tags)
+        self.assertEqual(tags, ["Bioinformatics", "Proteomics", "Visualization"])
+
     def test_web_guide_sync_parsing_and_formatting(self):
         ctx = {
             "topUrl": "https://www.cottongen.org/blast",
@@ -68,16 +110,25 @@ class TestWebGuideSync(unittest.TestCase):
         self.assertIn("CottonGen BLAST", prompt_block)
         self.assertIn("TM-1 v2.1", prompt_block)
         self.assertIn("step 1/1", prompt_block)
+        self.assertIn("human-readable display text", prompt_block)
 
         self.assertIn("WEB GUIDE SYNC MODE — WITH SCHOLAR NAVIS TOOLS", build_web_guide_instruction(use_tools=True))
         self.assertIn("WEB GUIDE SYNC MODE — FAST GUIDANCE", build_web_guide_instruction(use_tools=False))
 
-        # Pure JSON plan
-        pure_json = """<think>check</think>{"reply": "请选择 TM-1 v2.1", "summary": "运行 BLAST", "field_recommendations": [{"field_label": "Database", "selector": "#db", "frame_id": 0, "recommended_value": "tm1_v2", "recommended_label": "TM-1 v2.1", "reason": "最新版参考基因组"}], "guide_steps": [{"step_number": 1, "title": "选库", "instruction": "选 TM-1 v2.1", "action_type": "select", "selector": "#db", "value": "tm1_v2"}]}"""
+        en_no_lit = build_web_guide_instruction(
+            use_tools=True, use_literature=False, use_other=True, language="en"
+        )
+        self.assertIn("DISABLED by the user", en_no_lit)
+        self.assertIn("in clear English", en_no_lit)
+        self.assertIn("NEVER raw internal enum numbers", en_no_lit)
+
+        # Pure JSON plan with value_label preserved
+        pure_json = """<think>check</think>{"reply": "请选择 TM-1 v2.1", "summary": "运行 BLAST", "field_recommendations": [{"field_label": "Database", "selector": "#db", "frame_id": 0, "recommended_value": "tm1_v2", "recommended_label": "TM-1 v2.1", "reason": "最新版参考基因组"}], "guide_steps": [{"step_number": 1, "title": "选库", "instruction": "选 TM-1 v2.1", "action_type": "select", "selector": "#db", "value": "tm1_v2", "value_label": "TM-1 v2.1"}]}"""
         plan1, prose1 = parse_web_guide_plan(pure_json)
         self.assertIsNotNone(plan1)
         self.assertEqual(prose1, "")
         self.assertEqual(plan1["field_recommendations"][0]["recommended_value"], "tm1_v2")
+        self.assertEqual(plan1["guide_steps"][0]["value_label"], "TM-1 v2.1")
         md1 = render_plan_markdown(plan1, prose1)
         self.assertIn("请选择 TM-1 v2.1", md1)
         self.assertIn("### 表单参数建议", md1)
@@ -172,7 +223,7 @@ class TestWebGuideSync(unittest.TestCase):
                         "{\n"
                         '  "summary": "CottonGen 基因比对",\n'
                         '  "recommended_tool": {"title": "BLAST+", "url": "https://www.cottongen.org/blast", "menu_path": "Tools > BLAST+"},\n'
-                        '  "guide_steps": [{"step_number": 1, "title": "选库", "instruction": "选择 TM-1 v2.1", "selector": "#db", "frame_id": 0, "value": "tm1_v2"}]\n'
+                        '  "guide_steps": [{"step_number": 1, "title": "选库", "instruction": "选择 TM-1 v2.1", "selector": "#db", "frame_id": 0, "value": "tm1_v2", "value_label": "TM-1 v2.1"}]\n'
                         "}\n"
                         "```"
                     )
@@ -218,7 +269,7 @@ class TestWebGuideSync(unittest.TestCase):
                 self.assertTrue(tab_entry["has_web_context"])
                 self.assertEqual(tab_entry["web_site"], "CottonGen Home")
 
-                # 4. Update web context & send turn with academic tools enabled
+                # 4. Update web context & send turn with split tools (Literature OFF, Other ON)
                 updated_ctx = {**web_ctx, "topUrl": "https://www.cottongen.org/blast"}
                 ctx_res = client.post(
                     f"/api/chat/tabs/{tab_id}/web_context",
@@ -230,18 +281,24 @@ class TestWebGuideSync(unittest.TestCase):
                     f"/api/chat/tabs/{tab_id}/messages",
                     json={
                         "prompt": "帮我查 GhMYB25 并指导我用 BLAST+",
-                        "use_academic_agent": True,
-                        "use_external_tools": False,
+                        "use_literature_tools": False,
+                        "use_other_tools": True,
+                        "language": "en",
                     },
                 )
                 self.assertEqual(msg_res.status_code, 200)
                 payload = msg_res.json()
                 self.assertTrue(payload["ok"])
                 self.assertEqual(payload["message"]["web_guide_plan"]["recommended_tool"]["title"], "BLAST+")
+                self.assertEqual(payload["message"]["web_guide_plan"]["guide_steps"][0]["value_label"], "TM-1 v2.1")
                 self.assertIn("根据文献，GhMYB25 参与棉纤维起始调控", payload["message"]["content"])
                 self.assertTrue(FakeChatTask.captured_kwargs)
-                self.assertEqual(FakeChatTask.captured_kwargs[-1]["use_academic_agent"], True)
-                self.assertEqual(FakeChatTask.captured_kwargs[-1]["web_guide_context"]["topUrl"], "https://www.cottongen.org/blast")
+                last_kwargs = FakeChatTask.captured_kwargs[-1]
+                self.assertEqual(last_kwargs["use_academic_agent"], True)
+                self.assertEqual(last_kwargs["deep_mode"], False)
+                self.assertTrue(last_kwargs["academic_tags"])
+                self.assertNotIn("Literature", last_kwargs["academic_tags"])
+                self.assertEqual(last_kwargs["web_guide_context"]["topUrl"], "https://www.cottongen.org/blast")
 
                 # 5. Simulate restart recovery: clear in-memory version cache & read from SQLite via GET /api/chat/tabs/{tab_id}
                 bridge._tab_versions.clear()
@@ -283,8 +340,11 @@ class TestWebGuideSync(unittest.TestCase):
                     return cfg.get("model_name") or "mock-model"
 
             class StreamingFakeTask:
+                captured_kwargs = []
+
                 def __init__(self, task_id, task_queue, kwargs):
                     self.q = task_queue
+                    StreamingFakeTask.captured_kwargs.append(kwargs)
 
                 def run(self):
                     for tok in (
@@ -328,7 +388,11 @@ class TestWebGuideSync(unittest.TestCase):
                 with client.stream(
                     "POST",
                     f"/api/chat/tabs/{tab_id}/messages/stream",
-                    json={"prompt": "帮我选基因组库"},
+                    json={
+                        "prompt": "帮我选基因组库",
+                        "use_literature_tools": False,
+                        "use_other_tools": True,
+                    },
                 ) as resp:
                     self.assertEqual(resp.status_code, 200)
                     self.assertIn("text/event-stream", resp.headers.get("content-type", ""))
@@ -352,6 +416,8 @@ class TestWebGuideSync(unittest.TestCase):
                 done_ev = next(e for e in events if e.get("event") == "done")
                 self.assertTrue(done_ev["result"]["ok"])
                 self.assertEqual(done_ev["result"]["message"]["web_guide_plan"]["summary"], "选择基因组")
+                self.assertTrue(StreamingFakeTask.captured_kwargs)
+                self.assertNotIn("Literature", StreamingFakeTask.captured_kwargs[-1]["academic_tags"])
 
                 persisted = client.get(f"/api/chat/tabs/{tab_id}").json()
                 self.assertEqual(len(persisted["messages"]), 2)

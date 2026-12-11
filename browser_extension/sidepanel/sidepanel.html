@@ -9,28 +9,162 @@
   <body>
     <div class="app-shell">
       <!-- ================================================================ -->
+      <!-- View 0: First-Launch Privacy & Security Gate                     -->
+      <!-- ================================================================ -->
+      <section id="privacyView" class="view-pane privacy-page hidden" aria-label="隐私与数据安全说明">
+        <div class="privacy-top-row">
+          <button id="btnPrivacyBack" class="back-btn hidden" title="返回" data-i18n-title="btn_back_title">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="m12 19-7-7 7-7" />
+              <path d="M19 12H5" />
+            </svg>
+            <span data-i18n="btn_back">返回</span>
+          </button>
+          <div class="privacy-lang-wrap">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="10" />
+              <path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20" />
+              <path d="M2 12h20" />
+            </svg>
+            <select id="privacyLangSelect" class="privacy-lang-select" aria-label="Language">
+              <option value="auto" data-i18n="opt_lang_auto">跟随浏览器 (Auto)</option>
+              <option value="zh" data-i18n="opt_lang_zh">简体中文</option>
+              <option value="en" data-i18n="opt_lang_en">English</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="privacy-body">
+          <div class="privacy-hero">
+            <div class="privacy-hero-icon">
+              <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z" />
+                <path d="m9 12 2 2 4-4" />
+              </svg>
+            </div>
+            <h1 class="privacy-title" data-i18n="privacy_title">隐私与数据安全说明</h1>
+            <p class="privacy-subtitle" data-i18n="privacy_subtitle">
+              在启用 Scholar Navis Web Guide 前，请确认您了解以下数据处理边界：
+            </p>
+          </div>
+
+          <div class="privacy-points">
+            <div class="privacy-card">
+              <div class="privacy-card-icon">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <circle cx="11" cy="11" r="8" />
+                  <path d="m21 21-4.3-4.3" />
+                </svg>
+              </div>
+              <div class="privacy-card-body">
+                <div class="privacy-card-title" data-i18n="privacy_point_1_title">按需读取当前科研网页结构</div>
+                <div class="privacy-card-desc" data-i18n="privacy_point_1_desc">
+                  仅在您激活侧边栏或点击扫描时，读取当前网页（及同源可访问 iframe）的菜单链接、表单结构与下拉框文本选项，自动跳过密码输入框（type="password"）内容。
+                </div>
+              </div>
+            </div>
+
+            <div class="privacy-card">
+              <div class="privacy-card-icon">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <rect width="18" height="11" x="3" y="11" rx="2" ry="2" />
+                  <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+                </svg>
+              </div>
+              <div class="privacy-card-body">
+                <div class="privacy-card-title" data-i18n="privacy_point_2_title">仅发送至您指定的 AI 后端</div>
+                <div class="privacy-card-desc" data-i18n="privacy_point_2_desc">
+                  提取的网页结构摘要与对话消息仅发送给您在设置中选定的本地 Scholar Navis 服务或个人 API 密钥端点，不会上传至任何第三方统计或中间服务器。
+                </div>
+              </div>
+            </div>
+
+            <div class="privacy-card">
+              <div class="privacy-card-icon">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <line x1="4" y1="21" x2="4" y2="14" />
+                  <line x1="4" y1="10" x2="4" y2="3" />
+                  <line x1="12" y1="21" x2="12" y2="12" />
+                  <line x1="12" y1="8" x2="12" y2="3" />
+                  <line x1="20" y1="21" x2="20" y2="16" />
+                  <line x1="20" y1="12" x2="20" y2="3" />
+                  <line x1="2" y1="14" x2="6" y2="14" />
+                  <line x1="10" y1="8" x2="14" y2="8" />
+                  <line x1="18" y1="16" x2="22" y2="16" />
+                </svg>
+              </div>
+              <div class="privacy-card-body">
+                <div class="privacy-card-title" data-i18n="privacy_point_3_title">本地存储与完全可控</div>
+                <div class="privacy-card-desc" data-i18n="privacy_point_3_desc">
+                  站点索引、偏好设置与 API 密钥均保存在浏览器本地存储（chrome.storage.local）中；您可随时清除对话记录、断开连接或更改模型源。
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <footer class="privacy-footer">
+          <button id="btnAcceptPrivacy" class="btn-primary privacy-accept-btn" data-i18n="btn_accept_privacy">
+            我已了解并同意启用扩展
+          </button>
+          <div class="privacy-footer-note" data-i18n="privacy_footer_note">
+            点击同意后才会开始读取当前标签页结构或连接本地 Scholar Navis 服务。
+          </div>
+        </footer>
+      </section>
+
+      <!-- ================================================================ -->
       <!-- View 1: Main Chat & Web Guidance View                            -->
       <!-- ================================================================ -->
-      <div id="chatView" class="view-pane">
+      <div id="chatView" class="view-pane hidden">
         <!-- Top Bar -->
         <header class="top-bar">
           <div class="brand-row">
             <div class="brand-title">
               <img src="../icons/icon48.png" alt="Scholar Navis" class="brand-icon" />
               <div class="brand-meta">
-                <div class="title-text">Scholar Navis Web Guide</div>
-                <div class="subtitle-text" id="pageDomain">未检测到网页</div>
+                <div class="title-text" data-i18n="app_title">Scholar Navis Web Guide</div>
+                <div class="subtitle-text" id="pageDomain" data-i18n="page_none">未检测到网页</div>
               </div>
             </div>
             <div class="top-actions">
-              <button id="btnIndexToggle" class="icon-btn" title="全站工具索引" aria-label="全站工具索引">
+              <button
+                id="btnQuickLang"
+                class="lang-chip-btn"
+                title="切换界面语言 (Auto / 中文 / English)"
+                aria-label="切换界面语言 (Auto / 中文 / English)"
+                data-i18n-title="btn_lang_title"
+                data-i18n-aria="btn_lang_title"
+              >
+                <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <circle cx="12" cy="12" r="10" />
+                  <path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20" />
+                  <path d="M2 12h20" />
+                </svg>
+                <span id="quickLangBadge">AUTO</span>
+              </button>
+              <button
+                id="btnIndexToggle"
+                class="icon-btn"
+                title="全站工具索引"
+                aria-label="全站工具索引"
+                data-i18n-title="btn_index_title"
+                data-i18n-aria="btn_index_title"
+              >
                 <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <polygon points="3 6 9 3 15 6 21 3 21 18 15 21 9 18 3 21" />
                   <line x1="9" y1="3" x2="9" y2="18" />
                   <line x1="15" y1="6" x2="15" y2="21" />
                 </svg>
               </button>
-              <button id="btnRefreshDom" class="icon-btn" title="重新读取当前页" aria-label="重新读取当前页">
+              <button
+                id="btnRefreshDom"
+                class="icon-btn"
+                title="重新读取当前页"
+                aria-label="重新读取当前页"
+                data-i18n-title="btn_refresh_title"
+                data-i18n-aria="btn_refresh_title"
+              >
                 <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8" />
                   <path d="M21 3v5h-5" />
@@ -38,7 +172,14 @@
                   <path d="M8 16H3v5" />
                 </svg>
               </button>
-              <button id="btnSettingsToggle" class="icon-btn" title="设置" aria-label="设置">
+              <button
+                id="btnSettingsToggle"
+                class="icon-btn"
+                title="设置"
+                aria-label="设置"
+                data-i18n-title="btn_settings_title"
+                data-i18n-aria="btn_settings_title"
+              >
                 <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z" />
                   <circle cx="12" cy="12" r="3" />
@@ -52,33 +193,40 @@
             <span class="chip" id="chipForms">表单 0</span>
             <span class="chip" id="chipFrames">Frame 0</span>
             <span class="chip chip-accent" id="chipIndex">索引: 未扫描</span>
-            <button id="btnCrawlSite" class="mini-btn">扫描全站</button>
+            <button id="btnCrawlSite" class="mini-btn" data-i18n="btn_crawl_site">扫描全站</button>
           </div>
 
           <div id="scholarSyncBar" class="scholar-sync-bar hidden">
-            <span id="scholarSyncBadge" class="sync-badge disconnected">未连接</span>
+            <span id="scholarSyncBadge" class="sync-badge disconnected" data-i18n="sync_disconnected">未连接</span>
             <select
               id="scholarTabSelect"
               class="sync-tab-select"
               title="选择同步的 Scholar Navis 对话标签页"
+              data-i18n-title="sync_tab_select_title"
             ></select>
-            <button id="btnNewScholarTab" class="mini-btn btn-with-icon" title="新建对话标签页">
+            <button
+              id="btnNewScholarTab"
+              class="mini-btn btn-with-icon"
+              title="新建对话标签页"
+              data-i18n-title="btn_new_tab_title"
+            >
               <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M5 12h14" />
                 <path d="M12 5v14" />
               </svg>
-              <span>新建</span>
+              <span data-i18n="btn_new_tab">新建</span>
             </button>
             <button
               id="btnSyncWebCtx"
               class="mini-btn btn-with-icon"
               title="将当前网页菜单、表单与站点索引保存进该标签页"
+              data-i18n-title="btn_sync_ctx_title"
             >
               <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
                 <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
               </svg>
-              <span>同步网页</span>
+              <span data-i18n="btn_sync_ctx">同步网页</span>
             </button>
           </div>
 
@@ -88,14 +236,15 @@
         <!-- Collapsible Universal Site Tool Index Explorer -->
         <section id="indexDrawer" class="drawer hidden">
           <div class="drawer-head">
-            <strong>全站工具与入口索引</strong>
-            <button id="btnCloseIndex" class="text-btn">收起</button>
+            <strong data-i18n="drawer_title">全站工具与入口索引</strong>
+            <button id="btnCloseIndex" class="text-btn" data-i18n="btn_collapse">收起</button>
           </div>
           <input
             id="indexFilterInput"
             type="search"
             class="input-control"
             placeholder="筛选工具名、菜单路径或 URL，如 BLAST, QTL, JBrowse"
+            data-i18n-placeholder="index_filter_placeholder"
           />
           <div id="indexList" class="index-list"></div>
         </section>
@@ -104,47 +253,59 @@
         <section id="guideBar" class="guide-bar hidden">
           <div class="guide-bar-top">
             <span class="guide-badge" id="guideStepBadge">步骤 1 / 1</span>
-            <span class="guide-summary" id="guideSummaryText">操作引导</span>
-            <button id="btnStopGuide" class="text-btn">结束</button>
+            <span class="guide-summary" id="guideSummaryText" data-i18n="guide_summary_default">操作引导</span>
+            <button id="btnStopGuide" class="text-btn" data-i18n="btn_stop_guide">结束</button>
           </div>
           <div id="guideStepTitle" class="guide-step-title"></div>
           <div id="guideStepInst" class="guide-step-inst"></div>
           <div class="guide-bar-actions">
-            <button id="btnGuidePrev" class="mini-btn">上一步</button>
-            <button id="btnGuideRelocate" class="mini-btn">重新高亮</button>
-            <button id="btnGuideNext" class="mini-btn mini-btn-primary">下一步</button>
+            <button id="btnGuidePrev" class="mini-btn" data-i18n="btn_guide_prev">上一步</button>
+            <button id="btnGuideRelocate" class="mini-btn" data-i18n="btn_guide_relocate">重新高亮</button>
+            <button id="btnGuideNext" class="mini-btn mini-btn-primary" data-i18n="btn_guide_next">下一步</button>
           </div>
         </section>
 
         <!-- Main Conversation Area -->
         <main id="chatContainer" class="chat-container">
           <div id="welcomeCard" class="welcome-card">
-            <div class="welcome-title">科研网页 AI 引导助手</div>
-            <p class="welcome-desc">
+            <div class="welcome-title" data-i18n="welcome_title">科研网页 AI 引导助手</div>
+            <p class="welcome-desc" data-i18n="welcome_desc">
               已自动读取当前网页与可访问 iframe 的菜单和表单结构。接入 Scholar Navis 后，两边标签页对话与网页上下文将实时同步并持久保存。
             </p>
             <div class="quick-prompts">
-              <button class="prompt-chip" data-prompt="我想在这个数据库里做序列比对（BLAST），应该从哪个菜单或入口进入？">
+              <button
+                class="prompt-chip"
+                data-prompt="我想在这个数据库里做序列比对（BLAST），应该从哪个菜单或入口进入？"
+                data-i18n-prompt="quick_blast_prompt"
+              >
                 <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <circle cx="11" cy="11" r="8" />
                   <path d="m21 21-4.3-4.3" />
                 </svg>
-                <span>序列比对 / BLAST 入口在哪？</span>
+                <span data-i18n="quick_blast_label">序列比对 / BLAST 入口在哪？</span>
               </button>
-              <button class="prompt-chip" data-prompt="请帮我逐项解析当前页面表单和下拉选项（如基因组版本、特征类型）的含义，并推荐常用参数。">
+              <button
+                class="prompt-chip"
+                data-prompt="请帮我逐项解析当前页面表单和下拉选项（如基因组版本、特征类型）的含义，并推荐常用参数。"
+                data-i18n-prompt="quick_form_prompt"
+              >
                 <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <path d="M10 2v7.527a2 2 0 0 1-.211.896L4.72 20.55a1 1 0 0 0 .9 1.45h12.76a1 1 0 0 0 .9-1.45l-5.069-10.127A2 2 0 0 1 14 9.527V2" />
                   <path d="M8.5 2h7" />
                   <path d="M7 16h10" />
                 </svg>
-                <span>解读当前表单与下拉选项</span>
+                <span data-i18n="quick_form_label">解读当前表单与下拉选项</span>
               </button>
-              <button class="prompt-chip" data-prompt="请总结这个网站有哪些主要生信分析工具、检索入口和数据下载渠道。">
+              <button
+                class="prompt-chip"
+                data-prompt="请总结这个网站有哪些主要生信分析工具、检索入口和数据下载渠道。"
+                data-i18n-prompt="quick_map_prompt"
+              >
                 <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <circle cx="12" cy="12" r="10" />
                   <polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76" />
                 </svg>
-                <span>梳理本网站功能地图</span>
+                <span data-i18n="quick_map_label">梳理本网站功能地图</span>
               </button>
             </div>
           </div>
@@ -157,32 +318,53 @@
               id="userInput"
               rows="2"
               placeholder="输入你的科研目标或操作问题..."
+              data-i18n-placeholder="composer_placeholder"
             ></textarea>
-            <div id="composerOpts" class="composer-opts hidden">
-              <label
-                id="scholarToolsToggleWrap"
-                class="tool-toggle"
-                title="开启后可在引导网页的同时调用 Scholar Navis 文献检索、生信库、R 绘图与写文件等全部功能"
-              >
-                <input type="checkbox" id="chkScholarTools" checked />
-                <span>启用 Scholar Navis 工具</span>
-              </label>
+            <div id="composerOpts" class="composer-opts">
+              <div class="composer-toggles">
+                <label
+                  id="scholarLitToggleWrap"
+                  class="tool-toggle"
+                  title="启用 Scholar Navis 学术文献检索与引文图谱工具（默认关闭以加快响应速度）"
+                  data-i18n-title="tool_literature_title"
+                >
+                  <input type="checkbox" id="chkScholarLiterature" />
+                  <span data-i18n="tool_literature_label">文献搜索工具</span>
+                </label>
+                <label
+                  id="scholarOtherToggleWrap"
+                  class="tool-toggle"
+                  title="启用生信数据库、网页抓取与图表分析等工具（默认开启以提高准确性）"
+                  data-i18n-title="tool_other_title"
+                >
+                  <input type="checkbox" id="chkScholarOtherTools" checked />
+                  <span data-i18n="tool_other_label">其他工具</span>
+                </label>
+              </div>
+              <span id="scholarToolsHint" class="tools-disabled-hint hidden" data-i18n="tools_disabled_hint">
+                仅 Scholar Navis 后端可用
+              </span>
             </div>
             <div class="composer-actions">
-              <button id="btnClearChat" class="text-btn btn-with-icon" title="清空当前对话">
+              <button
+                id="btnClearChat"
+                class="text-btn btn-with-icon"
+                title="清空当前对话"
+                data-i18n-title="btn_clear_chat_title"
+              >
                 <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <path d="M3 6h18" />
                   <path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6" />
                   <path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2" />
                 </svg>
-                <span>清空对话</span>
+                <span data-i18n="btn_clear_chat">清空对话</span>
               </button>
               <button id="btnSend" class="btn-primary btn-with-icon">
                 <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <path d="m22 2-7 20-4-9-9-4Z" />
                   <path d="M22 2 11 13" />
                 </svg>
-                <span>发送引导请求</span>
+                <span data-i18n="btn_send">发送引导请求</span>
               </button>
             </div>
           </div>
@@ -194,33 +376,42 @@
       <!-- ================================================================ -->
       <section id="settingsView" class="view-pane settings-page hidden" aria-label="设置">
         <header class="settings-header">
-          <button id="btnCloseSettings" class="back-btn" title="返回对话">
+          <button id="btnCloseSettings" class="back-btn" title="返回对话" data-i18n-title="btn_back_title">
             <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="m12 19-7-7 7-7" />
               <path d="M19 12H5" />
             </svg>
-            <span>返回</span>
+            <span data-i18n="btn_back">返回</span>
           </button>
-          <div class="settings-title">AI 后端与模型设置</div>
+          <div class="settings-title" data-i18n="settings_title">AI 后端与模型设置</div>
         </header>
 
         <div class="settings-body">
           <div class="settings-card">
             <label class="field-label">
-              <span>外观主题</span>
-              <select id="cfgTheme" class="input-control">
-                <option value="auto">跟随系统</option>
-                <option value="light">浅色模式</option>
-                <option value="dark">深色模式</option>
+              <span data-i18n="label_language">界面语言</span>
+              <select id="cfgLanguage" class="input-control">
+                <option value="auto" data-i18n="opt_lang_auto">跟随浏览器 (Auto)</option>
+                <option value="zh" data-i18n="opt_lang_zh">简体中文</option>
+                <option value="en" data-i18n="opt_lang_en">English</option>
               </select>
             </label>
 
             <label class="field-label">
-              <span>连接方式</span>
+              <span data-i18n="label_theme">外观主题</span>
+              <select id="cfgTheme" class="input-control">
+                <option value="auto" data-i18n="opt_theme_auto">跟随系统</option>
+                <option value="light" data-i18n="opt_theme_light">浅色模式</option>
+                <option value="dark" data-i18n="opt_theme_dark">深色模式</option>
+              </select>
+            </label>
+
+            <label class="field-label">
+              <span data-i18n="label_backend">连接方式</span>
               <select id="cfgBackend" class="input-control">
-                <option value="scholar_navis">Scholar Navis</option>
-                <option value="openai">OpenAI 兼容 API</option>
-                <option value="gemini">Google Gemini 原生 REST API</option>
+                <option value="scholar_navis" data-i18n="opt_backend_scholar">Scholar Navis</option>
+                <option value="openai" data-i18n="opt_backend_openai">OpenAI 兼容 API</option>
+                <option value="gemini" data-i18n="opt_backend_gemini">Google Gemini 原生 REST API</option>
               </select>
             </label>
           </div>
@@ -228,37 +419,49 @@
           <!-- Scholar Navis Config -->
           <div id="panelScholar" class="settings-card backend-fields">
             <label class="field-label">
-              <span>服务地址</span>
+              <span data-i18n="label_scholar_url">服务地址</span>
               <input id="cfgScholarUrl" type="text" class="input-control" placeholder="http://127.0.0.1:48600" />
             </label>
             <label class="field-label">
-              <span>API Key</span>
-              <input id="cfgScholarKey" type="password" class="input-control" placeholder="未启用鉴权可留空" />
+              <span data-i18n="label_api_key">API Key</span>
+              <input
+                id="cfgScholarKey"
+                type="password"
+                class="input-control"
+                placeholder="未启用鉴权可留空"
+                data-i18n-placeholder="ph_scholar_key"
+              />
             </label>
             <label class="field-label">
-              <span>Provider</span>
+              <span data-i18n="label_provider">Provider</span>
               <select id="cfgScholarProvider" class="input-control">
-                <option value="">默认激活配置源</option>
+                <option value="" data-i18n="opt_default_provider">默认激活配置源</option>
               </select>
             </label>
             <label class="field-label">
-              <span>模型名称</span>
-              <input id="cfgScholarModel" type="text" class="input-control" placeholder="留空或点击测试自动填入" />
+              <span data-i18n="label_model_name">模型名称</span>
+              <input
+                id="cfgScholarModel"
+                type="text"
+                class="input-control"
+                placeholder="留空或点击测试自动填入"
+                data-i18n-placeholder="ph_scholar_model"
+              />
             </label>
           </div>
 
           <!-- OpenAI Config -->
           <div id="panelOpenai" class="settings-card backend-fields hidden">
             <label class="field-label">
-              <span>Base URL</span>
+              <span data-i18n="label_base_url">Base URL</span>
               <input id="cfgOpenaiUrl" type="text" class="input-control" placeholder="https://api.openai.com/v1" />
             </label>
             <label class="field-label">
-              <span>API Key</span>
+              <span data-i18n="label_api_key">API Key</span>
               <input id="cfgOpenaiKey" type="password" class="input-control" placeholder="sk-..." />
             </label>
             <label class="field-label">
-              <span>模型名称</span>
+              <span data-i18n="label_model_name">模型名称</span>
               <input id="cfgOpenaiModel" type="text" class="input-control" placeholder="gpt-4o-mini / deepseek-chat" />
             </label>
           </div>
@@ -266,7 +469,7 @@
           <!-- Gemini Config -->
           <div id="panelGemini" class="settings-card backend-fields hidden">
             <label class="field-label">
-              <span>Gemini Endpoint</span>
+              <span data-i18n="label_gemini_endpoint">Gemini Endpoint</span>
               <input
                 id="cfgGeminiUrl"
                 type="text"
@@ -275,21 +478,31 @@
               />
             </label>
             <label class="field-label">
-              <span>Gemini API Key</span>
+              <span data-i18n="label_gemini_key">Gemini API Key</span>
               <input id="cfgGeminiKey" type="password" class="input-control" placeholder="AIza..." />
             </label>
             <label class="field-label">
-              <span>模型名称</span>
+              <span data-i18n="label_model_name">模型名称</span>
               <input id="cfgGeminiModel" type="text" class="input-control" placeholder="gemini-2.5-flash" />
             </label>
+          </div>
+
+          <div class="settings-links">
+            <button id="btnViewPrivacy" class="text-btn btn-with-icon">
+              <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z" />
+                <path d="m9 12 2 2 4-4" />
+              </svg>
+              <span data-i18n="btn_view_privacy">查看隐私与安全说明</span>
+            </button>
           </div>
 
           <div id="settingsStatus" class="settings-status"></div>
         </div>
 
         <footer class="settings-footer">
-          <button id="btnTestConn" class="btn-secondary">测试连接并拉取模型</button>
-          <button id="btnSaveSettings" class="btn-primary">保存设置</button>
+          <button id="btnTestConn" class="btn-secondary" data-i18n="btn_test_conn">测试连接并拉取模型</button>
+          <button id="btnSaveSettings" class="btn-primary" data-i18n="btn_save_settings">保存设置</button>
         </footer>
       </section>
     </div>

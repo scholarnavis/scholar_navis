@@ -1052,6 +1052,15 @@ class ChatGenerationTask(BackgroundTask):
         except Exception as e:
             self.logger.debug(f"Generation parameter guide skipped: {e}")
         gen_param_block = f"{gen_param_guide}\n\n" if gen_param_guide else ""
+        has_lit_retrieval = any(
+            (t.get("function") or {}).get("name") == "search_academic_literature"
+            for t in (combined_tools or [])
+        )
+        lit_retrieval_rule = (
+            f"{lit_retrieval_rule}"
+            if has_lit_retrieval
+            else "1. NOTE ON LITERATURE TOOLS: Academic literature search tools are not enabled for this turn. Answer using the enabled tools, attached context, or state clearly if a live literature lookup is needed.\n"
+        )
 
         system_prompt = (
             f"You are a Senior Research Scientist specializing in {domain}. "

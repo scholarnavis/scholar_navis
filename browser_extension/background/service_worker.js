@@ -139,6 +139,19 @@ async function clearTabHighlights(tabId) {
   );
 }
 
+async function broadcastLanguageToActiveTab(language) {
+  const tab = await getActiveTab();
+  if (!tab?.id || !/^https?:/i.test(tab.url || '')) return;
+  const frames = await getAllFramesSafe(tab.id);
+  await Promise.all(
+    frames.map((f) =>
+      chrome.tabs
+        .sendMessage(tab.id, { type: 'NAVIS_SET_LANGUAGE', language }, { frameId: f.frameId })
+        .catch(() => {})
+    )
+  );
+}
+
 async function highlightCurrentStepOnTab(tabId, state) {
   if (!tabId) return { ok: false };
   await clearTabHighlights(tabId);
@@ -292,8 +305,11 @@ chrome.runtime.onConnect.addListener((port) => {
             prompt: msg.prompt,
             displayText: msg.displayText,
             webContext: msg.webContext || null,
-            useAcademicAgent: Boolean(msg.useAcademicAgent),
+            useAcademicAgent: msg.useAcademicAgent,
+            useLiteratureTools: msg.useLiteratureTools,
+            useOtherTools: msg.useOtherTools,
             useExternalTools: Boolean(msg.useExternalTools),
+            language: msg.language,
           },
           (chunk) => {
             if (chunk.type === 'status') {
@@ -429,10 +445,21 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         await ensureContentScripts(tab.id);
         const res = await chrome.tabs.sendMessage(
           tab.id,
-          { type: 'NAVIS_APPLY_VALUE', selector: msg.selector, value: msg.value },
+          {
+            type: 'NAVIS_APPLY_VALUE',
+            selector: msg.selector,
+            value: msg.value,
+            valueLabel: msg.valueLabel || '',
+          },
           { frameId: msg.frameId ?? 0 }
         );
         sendResponse(res);
+        return;
+      }
+
+      case 'NAVIS_SET_LANGUAGE': {
+        await broadcastLanguageToActiveTab(msg.language);
+        sendResponse({ ok: true });
         return;
       }
 
@@ -509,8 +536,11 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
           prompt: msg.prompt,
           displayText: msg.displayText,
           webContext: msg.webContext || null,
-          useAcademicAgent: Boolean(msg.useAcademicAgent),
+          useAcademicAgent: msg.useAcademicAgent,
+          useLiteratureTools: msg.useLiteratureTools,
+          useOtherTools: msg.useOtherTools,
           useExternalTools: Boolean(msg.useExternalTools),
+          language: msg.language,
         });
         sendResponse({ ok: true, result: res });
         return;

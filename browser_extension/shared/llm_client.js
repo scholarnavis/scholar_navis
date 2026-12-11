@@ -347,14 +347,29 @@ export async function saveScholarWebContext(settings, tabId, webContext, fetchIm
 }
 
 function buildScholarTabMessageBody(cfg, payload) {
+  const hasSplitFlags =
+    payload.useLiteratureTools !== undefined || payload.useOtherTools !== undefined;
+  const legacyAcademic = hasSplitFlags
+    ? Boolean(payload.useLiteratureTools || payload.useOtherTools || payload.useAcademicAgent)
+    : Boolean(payload.useAcademicAgent);
+
   const body = {
     prompt: payload.prompt,
     display_text: payload.displayText || payload.prompt,
     web_context: payload.webContext ?? null,
-    use_academic_agent: Boolean(payload.useAcademicAgent),
+    use_academic_agent: legacyAcademic,
     use_external_tools: Boolean(payload.useExternalTools),
     model: cfg.scholarModel || 'default',
   };
+  if (payload.useLiteratureTools !== undefined) {
+    body.use_literature_tools = Boolean(payload.useLiteratureTools);
+  }
+  if (payload.useOtherTools !== undefined) {
+    body.use_other_tools = Boolean(payload.useOtherTools);
+  }
+  if (payload.language) {
+    body.language = String(payload.language);
+  }
   if (cfg.scholarProviderId) body.provider_id = cfg.scholarProviderId;
   return body;
 }
@@ -367,7 +382,10 @@ export async function sendScholarTabMessage(
     displayText = null,
     webContext = null,
     useAcademicAgent = false,
+    useLiteratureTools = undefined,
+    useOtherTools = undefined,
     useExternalTools = false,
+    language = undefined,
   },
   fetchImpl = fetch
 ) {
@@ -378,7 +396,10 @@ export async function sendScholarTabMessage(
     displayText,
     webContext,
     useAcademicAgent,
+    useLiteratureTools,
+    useOtherTools,
     useExternalTools,
+    language,
   });
 
   const res = await fetchImpl(`${base}/api/chat/tabs/${encodeURIComponent(tabId)}/messages`, {

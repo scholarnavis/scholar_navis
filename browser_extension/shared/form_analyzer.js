@@ -164,7 +164,13 @@ export function buildGuideMessages({
   siteIndex,
   history = [],
   activeGuide = null,
+  language = 'zh',
 }) {
+  const langRule =
+    language === 'en'
+      ? 'Respond in clear, helpful English for all user-facing text (`reply`, `summary`, `title`, `instruction`, `reason`).'
+      : '请使用清晰、友好的简体中文撰写所有面向用户的文本（`reply`、`summary`、`title`、`instruction`、`reason`）。';
+
   const systemPrompt = `你是嵌入在浏览器右侧边栏中的“科研与生信网页操作引导助手”（Scholar Navis Web Guide）。
 你的职责是帮助科研人员在陌生或复杂的生物信息学数据库与科研门户（如 CottonGen、TAIR、NCBI、Ensembl、Phytozome 等任意网站）中：
 1. 根据【全站工具索引】和【当前页面导航菜单】，精准定位用户要找的工具入口、菜单层级路径或直达 URL；
@@ -172,12 +178,14 @@ export function buildGuideMessages({
 3. 生成分步骤、可执行的视觉高亮引导计划（guide_steps），使插件能够自动展开折叠菜单、滚动定位、渲染动态聚光灯高亮框、并在跨页跳转或新标签页打开后继续下一步。
 
 严格约束：
+- ${langRule}
 - 只能使用下方上下文中真实存在的 selector、parent_selectors、frame_id、url 和 <select> option value；绝对不要编造不存在的 CSS 选择器或下拉值。
+- 【关键可读性要求】对于所有 <select> 下拉框：\`recommended_label\` 和 \`value_label\` 必须填写界面上可见的选项文本（例如 "Gossypium hirsutum TM-1 v2.1"），绝不要填写内部枚举数字或后台编码（如 "14"、"tm1_v2"）；同时在 \`reply\`、\`instruction\`、\`reason\` 中也一律使用可读的选项文本，不要直接对用户展示内部枚举值！内部 value 仅放入 \`recommended_value\` / \`value\` 用于程序自动填入。
 - 如果所需工具不在当前页面而在【全站工具索引】的其他 URL 中，第一步 action_type 设为 "navigate"（或先点击对应菜单项并设置 target_url），并告知用户跳转后助手会自动续接。
 - 如果元素位于悬停/折叠下拉菜单中，请原样保留上下文提供的 parent_selectors 数组，插件会依次触发悬停/点击展开。
 - 输出必须是单个合法 JSON 对象（不要用多余解释包裹），字段规范如下：
 {
-  "reply": "用清晰、友好的中文（或随用户提问语种）给出操作建议、菜单路径和参数含义解读",
+  "reply": "给出清晰的操作建议、菜单路径和参数含义解读（写可读选项名，不写枚举数值）",
   "summary": "简短的引导流程标题（不超过20字）",
   "recommended_tool": {
     "title": "推荐工具名（可选）",
@@ -190,7 +198,7 @@ export function buildGuideMessages({
       "selector": "准确 CSS selector",
       "frame_id": 0,
       "recommended_value": "精确匹配 <select> option 的 value，或建议填入的文本",
-      "recommended_label": "选项展示文本",
+      "recommended_label": "用户可见的选项文本（必填，不要填枚举数值）",
       "reason": "通俗科研语言解释为什么推荐这一项"
     }
   ],
@@ -198,7 +206,7 @@ export function buildGuideMessages({
     {
       "step_number": 1,
       "title": "步骤标题",
-      "instruction": "气泡里展示给用户的具体操作提示",
+      "instruction": "气泡里展示给用户的具体操作提示（写可读选项名，不写枚举数值）",
       "action_type": "hover|click|select|input|navigate|inspect",
       "selector": "准确 CSS selector（navigate 时可空）",
       "parent_selectors": ["祖先悬停菜单 selector"],
@@ -206,7 +214,8 @@ export function buildGuideMessages({
       "url_pattern": "跳转后目标页 URL 包含的子串，用于跨页状态机匹配（可选）",
       "frame_id": 0,
       "frame_url_hint": "若在 iframe 内，填 iframe URL 子串（可选）",
-      "value": "select/input 建议值（可选）",
+      "value": "select/input 精确匹配值（可选）",
+      "value_label": "若为 select，必填可见选项展示文本（可选）",
       "opens_new_tab": false
     }
   ]
@@ -348,6 +357,12 @@ export function parseGuideResponse(rawText) {
           frame_id: Number.isFinite(Number(s.frame_id)) ? Number(s.frame_id) : 0,
           frame_url_hint: s.frame_url_hint ? String(s.frame_url_hint) : '',
           value: s.value !== undefined && s.value !== null ? String(s.value) : '',
+          value_label:
+            s.value_label !== undefined && s.value_label !== null
+              ? String(s.value_label)
+              : s.valueLabel !== undefined && s.valueLabel !== null
+                ? String(s.valueLabel)
+                : '',
           opens_new_tab: Boolean(s.opens_new_tab),
         }))
     : [];
@@ -383,6 +398,101 @@ export function parseGuideResponse(rawText) {
             menu_path: String(parsed.recommended_tool.menu_path || ''),
           }
         : null,
+    field_recommendations: fieldRecs,
+    guide_steps: guideSteps,
+  };
+}
+
+function findMatchingSelectInSnapshot(snapshot, selector, frameId = 0) {
+  if (!snapshot || !selector || !Array.isArray(snapshot.forms)) return null;
+  let fallback = null;
+  for (const form of snapshot.forms) {
+    const fId = Number.isFinite(Number(form.frameId)) ? Number(form.frameId) : 0;
+    for (const sel of form.selects || []) {
+      if (sel.selector === selector) {
+        if (fId === Number(frameId ?? 0)) return sel;
+        if (!fallback) fallback = sel;
+      }
+    }
+  }
+  return fallback;
+}
+
+function matchSelectOption(selectObj, rawValue, rawLabel = '') {
+  const opts = Array.isArray(selectObj?.options) ? selectObj.options : [];
+  if (opts.length === 0) return null;
+
+  const valStr = rawValue !== undefined && rawValue !== null ? String(rawValue).trim() : '';
+  const lblStr = rawLabel !== undefined && rawLabel !== null ? String(rawLabel).trim() : '';
+
+  if (valStr) {
+    const exactVal = opts.find((o) => String(o.value ?? '') === valStr);
+    if (exactVal) return exactVal;
+    const lowVal = valStr.toLowerCase();
+    const ciVal = opts.find((o) => String(o.value ?? '').toLowerCase() === lowVal);
+    if (ciVal) return ciVal;
+  }
+
+  for (const cand of [lblStr, valStr]) {
+    if (!cand) continue;
+    const low = cand.toLowerCase();
+    const exactText = opts.find((o) => String(o.text || '').trim().toLowerCase() === low);
+    if (exactText) return exactText;
+  }
+
+  for (const cand of [lblStr, valStr]) {
+    if (!cand || cand.length < 2) continue;
+    const low = cand.toLowerCase();
+    const partial = opts.find((o) => String(o.text || '').trim().toLowerCase().includes(low));
+    if (partial) return partial;
+  }
+
+  return null;
+}
+
+/**
+ * Resolve human-readable <option> labels from the live DOM snapshot for all
+ * `field_recommendations` and `guide_steps`, ensuring internal enum IDs/numbers
+ * never leak into visible cards or spotlight bubbles.
+ */
+export function resolveSelectLabelsInPlan(plan, pageSnapshot) {
+  if (!plan || typeof plan !== 'object') return plan;
+  if (!pageSnapshot || !Array.isArray(pageSnapshot.forms)) return plan;
+
+  const fieldRecs = Array.isArray(plan.field_recommendations)
+    ? plan.field_recommendations.map((rec) => {
+        if (!rec || !rec.selector) return rec;
+        const sel = findMatchingSelectInSnapshot(pageSnapshot, rec.selector, rec.frame_id);
+        if (!sel) return rec;
+        const opt = matchSelectOption(sel, rec.recommended_value, rec.recommended_label);
+        if (!opt) return rec;
+        const text = String(opt.text || '').trim();
+        return {
+          ...rec,
+          recommended_value: opt.value !== undefined && opt.value !== null ? String(opt.value) : rec.recommended_value,
+          recommended_label: text || rec.recommended_label || rec.recommended_value,
+        };
+      })
+    : [];
+
+  const guideSteps = Array.isArray(plan.guide_steps)
+    ? plan.guide_steps.map((step) => {
+        if (!step || !step.selector) return step;
+        const sel = findMatchingSelectInSnapshot(pageSnapshot, step.selector, step.frame_id);
+        if (!sel) return step;
+        const opt = matchSelectOption(sel, step.value, step.value_label);
+        if (!opt) return step;
+        const text = String(opt.text || '').trim();
+        return {
+          ...step,
+          value: opt.value !== undefined && opt.value !== null ? String(opt.value) : step.value,
+          value_label: text || step.value_label || step.value,
+        };
+      })
+    : [];
+
+  return {
+    ...plan,
     field_recommendations: fieldRecs,
     guide_steps: guideSteps,
   };

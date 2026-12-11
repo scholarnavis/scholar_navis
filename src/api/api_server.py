@@ -308,8 +308,17 @@ class TabMessageRequest(BaseModel):
     prompt: str = Field(..., min_length=1, description="User prompt text.")
     display_text: Optional[str] = Field(None, description="Optional clean display text for chat bubble.")
     web_context: Optional[Dict[str, Any]] = Field(None, description="Latest browser context to update on this tab.")
-    use_academic_agent: Optional[bool] = Field(False, description="Enable Scholar Navis academic/bio/plotting tools.")
+    use_academic_agent: Optional[bool] = Field(False, description="Legacy combined toggle for Scholar Navis tools.")
+    use_literature_tools: Optional[bool] = Field(
+        None,
+        description="Enable Scholar Navis academic literature search & citation tools (default OFF in web guide for speed).",
+    )
+    use_other_tools: Optional[bool] = Field(
+        None,
+        description="Enable Scholar Navis bio-database, web fetch, plotting & workspace tools (default ON in web guide).",
+    )
     use_external_tools: Optional[bool] = Field(False, description="Enable external local Skills/MCP tools.")
+    language: Optional[str] = Field(None, description="Preferred reply language ('zh' or 'en').")
     model: Optional[str] = Field("default", description="Model name (headless mode fallback).")
     provider_id: Optional[str] = Field(None, description="Provider ID (headless mode fallback).")
 
@@ -1004,10 +1013,38 @@ def _resolve_main_and_trans_configs(provider_id: Optional[str] = None, model: Op
     return config_mgr, main_config, trans_config
 
 
+def _resolve_tab_message_tools(body: TabMessageRequest):
+    from src.core.skill_manager import SkillManager
+    from src.core.web_guide_sync import resolve_web_guide_tool_flags
+
+    skill_mgr = SkillManager.get_instance()
+    use_acad, acad_tags, use_ext = resolve_web_guide_tool_flags(
+        skill_mgr,
+        use_literature_tools=body.use_literature_tools,
+        use_other_tools=body.use_other_tools,
+        use_academic_agent=body.use_academic_agent,
+        use_external_tools=body.use_external_tools,
+    )
+    if body.use_literature_tools is None and body.use_other_tools is None:
+        lit_on = bool(use_acad)
+        other_on = bool(use_acad)
+    else:
+        lit_on = bool(body.use_literature_tools) if body.use_literature_tools is not None else False
+        other_on = bool(body.use_other_tools) if body.use_other_tools is not None else False
+    # Disable deep-research multi-agent breakdown when literature search is off
+    deep_mode_override = False if (not use_acad or not lit_on) else None
+    return use_acad, acad_tags, use_ext, lit_on, other_on, deep_mode_override
+
+
 def _prepare_headless_tab_task(
     tab_id: str,
     body: TabMessageRequest,
     extra_instruction: str,
+    *,
+    use_academic_agent: Optional[bool] = None,
+    academic_tags: Optional[List[str]] = None,
+    use_external_tools: Optional[bool] = None,
+    deep_mode: Optional[bool] = None,
 ):
     from src.api.gui_chat_bridge import GuiChatBridge
     from src.core import chat_session
@@ -1038,8 +1075,10 @@ def _prepare_headless_tab_task(
     bridge.bump_tab_version(tab_id)
 
     task_queue: queue.Queue = queue.Queue()
-    use_acad = bool(body.use_academic_agent)
-    use_ext = bool(body.use_external_tools)
+    use_acad = bool(body.use_academic_agent) if use_academic_agent is None else bool(use_academic_agent)
+    acad_tags = list(academic_tags) if isinstance(academic_tags, list) else []
+    use_ext = bool(body.use_external_tools) if use_external_tools is None else bool(use_external_tools)
+    resolved_deep = (False if not use_acad else None) if deep_mode is None else deep_mode
     task_kwargs = {
         "main_config": main_config,
         "trans_config": trans_config,
@@ -1050,10 +1089,10 @@ def _prepare_headless_tab_task(
         "requires_translation": False,
         "external_files": [],
         "use_academic_agent": use_acad,
-        "academic_tags": [],
+        "academic_tags": acad_tags,
         "use_external_tools": use_ext,
         "external_tool_names": [],
-        "deep_mode": False if not use_acad else None,
+        "deep_mode": resolved_deep,
         "extra_instruction": extra_instruction,
         "web_guide_context": web_ctx,
     }
@@ -1125,9 +1164,20 @@ def _run_headless_tab_message(
     tab_id: str,
     body: TabMessageRequest,
     extra_instruction: str,
+    *,
+    use_academic_agent: Optional[bool] = None,
+    academic_tags: Optional[List[str]] = None,
+    use_external_tools: Optional[bool] = None,
+    deep_mode: Optional[bool] = None,
 ) -> Dict[str, Any]:
     bridge, tab_name, history, task_queue = _prepare_headless_tab_task(
-        tab_id, body, extra_instruction
+        tab_id,
+        body,
+        extra_instruction,
+        use_academic_agent=use_academic_agent,
+        academic_tags=academic_tags,
+        use_external_tools=use_external_tools,
+        deep_mode=deep_mode,
     )
 
     answer_final_text = ""
@@ -1290,8 +1340,18 @@ async def api_send_tab_message(
 
     bridge = GuiChatBridge.instance()
     has_ctx = bool(body.web_context) or bool(chat_session.load_tab_payload(tab_id, "web_guide_context"))
-    use_tools = bool(body.use_academic_agent) or bool(body.use_external_tools)
-    extra_instruction = build_web_guide_instruction(use_tools=use_tools) if has_ctx else ""
+    use_acad, acad_tags, use_ext, lit_on, other_on, deep_mode_override = _resolve_tab_message_tools(body)
+    use_tools = bool(use_acad) or bool(use_ext)
+    extra_instruction = (
+        build_web_guide_instruction(
+            use_tools=use_tools,
+            use_literature=lit_on,
+            use_other=other_on,
+            language=body.language,
+        )
+        if has_ctx
+        else ""
+    )
 
     if bridge.is_gui_attached():
         result = await asyncio.to_thread(
@@ -1300,8 +1360,10 @@ async def api_send_tab_message(
             body.prompt,
             display_text=body.display_text or body.prompt,
             page_context=body.web_context,
-            use_academic_agent=bool(body.use_academic_agent),
-            use_external_tools=bool(body.use_external_tools),
+            use_academic_agent=use_acad,
+            academic_tags=acad_tags,
+            use_external_tools=use_ext,
+            deep_mode=deep_mode_override,
             extra_instruction=extra_instruction,
         )
         if not result.get("ok"):
@@ -1312,7 +1374,16 @@ async def api_send_tab_message(
             )
         return result
 
-    return await asyncio.to_thread(_run_headless_tab_message, tab_id, body, extra_instruction)
+    return await asyncio.to_thread(
+        _run_headless_tab_message,
+        tab_id,
+        body,
+        extra_instruction,
+        use_academic_agent=use_acad,
+        academic_tags=acad_tags,
+        use_external_tools=use_ext,
+        deep_mode=deep_mode_override,
+    )
 
 
 def _format_sse(payload: Dict[str, Any]) -> str:
@@ -1339,8 +1410,18 @@ async def api_stream_tab_message(
 
     bridge = GuiChatBridge.instance()
     has_ctx = bool(body.web_context) or bool(chat_session.load_tab_payload(tab_id, "web_guide_context"))
-    use_tools = bool(body.use_academic_agent) or bool(body.use_external_tools)
-    extra_instruction = build_web_guide_instruction(use_tools=use_tools) if has_ctx else ""
+    use_acad, acad_tags, use_ext, lit_on, other_on, deep_mode_override = _resolve_tab_message_tools(body)
+    use_tools = bool(use_acad) or bool(use_ext)
+    extra_instruction = (
+        build_web_guide_instruction(
+            use_tools=use_tools,
+            use_literature=lit_on,
+            use_other=other_on,
+            language=body.language,
+        )
+        if has_ctx
+        else ""
+    )
 
     if bridge.is_gui_attached():
         turn_id, _evt, stream_q = await asyncio.to_thread(
@@ -1349,8 +1430,10 @@ async def api_stream_tab_message(
             body.prompt,
             display_text=body.display_text or body.prompt,
             page_context=body.web_context,
-            use_academic_agent=bool(body.use_academic_agent),
-            use_external_tools=bool(body.use_external_tools),
+            use_academic_agent=use_acad,
+            academic_tags=acad_tags,
+            use_external_tools=use_ext,
+            deep_mode=deep_mode_override,
             extra_instruction=extra_instruction,
         )
 
@@ -1377,7 +1460,15 @@ async def api_stream_tab_message(
 
     # Headless mode streaming
     bridge, tab_name, history, task_queue = await asyncio.to_thread(
-        _prepare_headless_tab_task, tab_id, body, extra_instruction
+        lambda: _prepare_headless_tab_task(
+            tab_id,
+            body,
+            extra_instruction,
+            use_academic_agent=use_acad,
+            academic_tags=acad_tags,
+            use_external_tools=use_ext,
+            deep_mode=deep_mode_override,
+        )
     )
 
     async def _headless_sse_gen():
