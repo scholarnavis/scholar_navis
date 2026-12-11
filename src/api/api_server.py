@@ -10,6 +10,7 @@ from typing import List, Dict, Optional, Any
 
 import uvicorn
 from fastapi import FastAPI, Request, Depends, Body
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse, JSONResponse
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from pydantic import BaseModel, Field
@@ -34,8 +35,15 @@ app = FastAPI(
         {"name": "Models & Providers", "description": "List available models and providers"},
         {"name": "MCP Tools", "description": "Model Context Protocol tool discovery and filtering"},
         {"name": "Knowledge Bases", "description": "RAG knowledge-base management"},
+        {"name": "Chat Sync", "description": "Two-way synchronized chat tabs & web guidance context"},
         {"name": "System", "description": "System state and health"},
     ],
+)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["*"],
+    allow_headers=["*"],
 )
 logger = logging.getLogger("API_Server")
 security = HTTPBearer(auto_error=False)
@@ -282,6 +290,28 @@ class ModelListPayload(BaseModel):
 
 class SystemStateResponse(BaseModel):
     mcp_tools: int = Field(..., description="Number of registered MCP tools.")
+    gui_attached: bool = Field(False, description="Whether live Qt GUI ChatTool is attached.")
+    active_tab_id: Optional[str] = Field(None, description="Currently active chat tab ID.")
+    version: Optional[str] = Field(None, description="Scholar Navis version.")
+
+
+class CreateChatTabRequest(BaseModel):
+    name: Optional[str] = Field(None, description="Optional tab display name.")
+    web_context: Optional[Dict[str, Any]] = Field(None, description="Optional initial browser page/site context.")
+
+
+class WebContextPayload(BaseModel):
+    web_context: Dict[str, Any] = Field(..., description="Browser page/site/form digest to persist on the tab.")
+
+
+class TabMessageRequest(BaseModel):
+    prompt: str = Field(..., min_length=1, description="User prompt text.")
+    display_text: Optional[str] = Field(None, description="Optional clean display text for chat bubble.")
+    web_context: Optional[Dict[str, Any]] = Field(None, description="Latest browser context to update on this tab.")
+    use_academic_agent: Optional[bool] = Field(False, description="Enable Scholar Navis academic/bio/plotting tools.")
+    use_external_tools: Optional[bool] = Field(False, description="Enable external local Skills/MCP tools.")
+    model: Optional[str] = Field("default", description="Model name (headless mode fallback).")
+    provider_id: Optional[str] = Field(None, description="Provider ID (headless mode fallback).")
 
 
 class ProviderInfo(BaseModel):
@@ -692,11 +722,16 @@ async def chat_completions(
     response_model=SystemStateResponse,
     tags=["System"],
     summary="Get system state",
-    description="Returns the registered MCP tool count.",
+    description="Returns registered MCP tool count and live GUI bridge status.",
 )
 def get_system_state():
+    from src.api.gui_chat_bridge import GuiChatBridge
+    bridge = GuiChatBridge.instance()
     return {
         "mcp_tools": len(MCPManager.get_instance().get_all_tools_schema()),
+        "gui_attached": bridge.is_gui_attached(),
+        "active_tab_id": bridge.active_tab_id_fast(),
+        "version": __version__,
     }
 
 
@@ -946,8 +981,365 @@ def corresponding_source():
 
 
 # ==========================================
+# Two-Way Chat Tab Sync Endpoints
+# ==========================================
+
+def _resolve_main_and_trans_configs(provider_id: Optional[str] = None, model: Optional[str] = "default"):
+    config_mgr = ConfigManager()
+    pid = provider_id or config_mgr.user_settings.get("chat_llm_id")
+    llm_configs = config_mgr.load_llm_configs()
+    main_config = next((c.copy() for c in llm_configs if c.get("id") == pid), None)
+    if not main_config:
+        raise OpenAIException(f"Main Model Provider '{pid}' not found.", status_code=404)
+    if model and model != "default":
+        main_config["model_name"] = model
+    if not str(main_config.get("model_name") or "").strip():
+        main_config["model_name"] = config_mgr.effective_model_name(main_config, pid)
+    trans_pid = config_mgr.user_settings.get("chat_trans_llm_id")
+    trans_config = next((c.copy() for c in llm_configs if c.get("id") == trans_pid), None)
+    if trans_config:
+        m = config_mgr.user_settings.get(f"chat_trans_model_name_{trans_pid}")
+        if m:
+            trans_config["model_name"] = str(m).strip()
+    return config_mgr, main_config, trans_config
+
+
+def _run_headless_tab_message(
+    tab_id: str,
+    body: TabMessageRequest,
+    extra_instruction: str,
+) -> Dict[str, Any]:
+    from src.api.gui_chat_bridge import GuiChatBridge
+    from src.core import chat_session
+    from src.core.follow_ups import split_follow_ups
+    from src.core.web_guide_sync import parse_web_guide_plan, render_plan_markdown
+
+    _active_id, entries = chat_session.load_manifest()
+    tab_entry = next((e for e in entries if e["id"] == tab_id), None)
+    if tab_entry is None:
+        raise OpenAIException(f"Chat tab '{tab_id}' not found.", status_code=404)
+    tab_name = tab_entry["name"]
+
+    if isinstance(body.web_context, dict) and body.web_context:
+        chat_session.save_tab_payload(tab_id, "web_guide_context", body.web_context)
+    web_ctx = body.web_context or chat_session.load_tab_payload(tab_id, "web_guide_context")
+
+    _config_mgr, main_config, trans_config = _resolve_main_and_trans_configs(
+        provider_id=body.provider_id, model=body.model
+    )
+
+    history = chat_session.load_tab(tab_id)
+    user_entry = {
+        "role": "user",
+        "content": body.prompt,
+        "display_text": body.display_text or body.prompt,
+    }
+    history.append(user_entry)
+    chat_session.save_tab(tab_id, history, name=tab_name)
+    bridge = GuiChatBridge.instance()
+    bridge.bump_tab_version(tab_id)
+
+    task_queue: queue.Queue = queue.Queue()
+    use_acad = bool(body.use_academic_agent)
+    use_ext = bool(body.use_external_tools)
+    task_kwargs = {
+        "main_config": main_config,
+        "trans_config": trans_config,
+        "messages": list(history),
+        "kb_id": "none",
+        "conversation_id": tab_id,
+        "tab_name": tab_name,
+        "requires_translation": False,
+        "external_files": [],
+        "use_academic_agent": use_acad,
+        "academic_tags": [],
+        "use_external_tools": use_ext,
+        "external_tool_names": [],
+        "deep_mode": False if not use_acad else None,
+        "extra_instruction": extra_instruction,
+        "web_guide_context": web_ctx,
+    }
+    task_id = f"sync-{uuid.uuid4().hex[:8]}"
+    worker = ChatGenerationTask(task_id, task_queue, task_kwargs)
+    threading.Thread(target=worker.run, daemon=True).start()
+
+    answer_final_text = ""
+    answer_refs = []
+    ask_user_payload = None
+    usage_stats = None
+    collected_tokens: List[str] = []
+
+    while True:
+        try:
+            msg_data = task_queue.get(timeout=300)
+        except queue.Empty:
+            raise OpenAIException("Timed out waiting for headless Scholar Navis generation.", status_code=504)
+
+        state = msg_data.get("state")
+        event_payload = msg_data.get("payload")
+
+        if isinstance(event_payload, dict):
+            ev = event_payload.get("event")
+            if ev == "answer_final":
+                answer_final_text = str(event_payload.get("text") or "")
+                answer_refs = event_payload.get("references") or []
+            elif ev == "ask_user":
+                ask_user_payload = event_payload.get("data")
+            elif ev == "usage":
+                usage_stats = {
+                    "prompt_tokens": int(event_payload.get("prompt_tokens", 0) or 0),
+                    "completion_tokens": int(event_payload.get("completion_tokens", 0) or 0),
+                    "estimated": bool(event_payload.get("estimated", False)),
+                    "elapsed_ms": event_payload.get("elapsed_ms"),
+                }
+
+        if state == TaskState.SUCCESS.value:
+            raw_text = answer_final_text or str(msg_data.get("payload") or "") or "".join(collected_tokens)
+            break
+        if state == TaskState.FAILED.value:
+            err_msg = str(msg_data.get("msg") or "Headless generation failed")
+            raise OpenAIException(err_msg, status_code=500, error_type="upstream_server_error")
+        if msg_data.get("type") == "state" and msg_data.get("progress") == -1:
+            tok = str(msg_data.get("msg") or "")
+            if tok and tok not in ("[CLEAR_SEARCH]", "[START_LLM_NETWORK]"):
+                collected_tokens.append(tok)
+
+    if ask_user_payload and not str(raw_text).strip():
+        q_text = str(ask_user_payload.get("question") or "请补充确认信息")
+        opts = ask_user_payload.get("options") or []
+        opt_lines = "\n".join(f"- {o}" for o in opts) if opts else ""
+        content = f"**{q_text}**" + (f"\n{opt_lines}" if opt_lines else "")
+        status = "awaiting_user_input"
+        parsed_plan = None
+    else:
+        split = split_follow_ups(raw_text)
+        body_part = split.main_text
+        parsed_plan, prose_prefix = parse_web_guide_plan(body_part)
+        if parsed_plan is not None:
+            rendered_md = render_plan_markdown(parsed_plan, prose_prefix)
+            content = (rendered_md + split.cites_html) if rendered_md else (body_part + split.cites_html)
+        else:
+            content = body_part + split.cites_html
+        status = "done"
+
+    assistant_entry: Dict[str, Any] = {
+        "role": "assistant",
+        "content": content,
+        "status": status,
+    }
+    if parsed_plan is not None:
+        assistant_entry["web_guide_plan"] = parsed_plan
+    if answer_refs:
+        assistant_entry["references"] = answer_refs
+    if usage_stats:
+        assistant_entry["usage"] = usage_stats
+
+    history.append(assistant_entry)
+    chat_session.save_tab(tab_id, history, name=tab_name)
+    sync_ver = bridge.bump_tab_version(tab_id)
+    api_msgs = bridge._sanitize_messages_for_api([assistant_entry])
+
+    return {
+        "ok": True,
+        "status": status,
+        "tab_id": tab_id,
+        "sync_version": sync_ver,
+        "message": api_msgs[0] if api_msgs else assistant_entry,
+    }
+
+
+@app.get(
+    "/api/chat/tabs",
+    tags=["Chat Sync"],
+    summary="List Scholar Navis chat tabs",
+)
+def api_list_chat_tabs(api_key: str = Depends(verify_api_key)):
+    from src.api.gui_chat_bridge import GuiChatBridge
+    return GuiChatBridge.instance().list_tabs()
+
+
+@app.post(
+    "/api/chat/tabs",
+    tags=["Chat Sync"],
+    summary="Create a synchronized Scholar Navis chat tab",
+)
+def api_create_chat_tab(
+    body: CreateChatTabRequest = Body(default=CreateChatTabRequest()),
+    api_key: str = Depends(verify_api_key),
+):
+    from src.api.gui_chat_bridge import GuiChatBridge
+    return GuiChatBridge.instance().create_tab(name=body.name, web_context=body.web_context)
+
+
+@app.get(
+    "/api/chat/tabs/{tab_id}",
+    tags=["Chat Sync"],
+    summary="Get full persisted history and web context for a chat tab",
+)
+def api_get_chat_tab(tab_id: str, api_key: str = Depends(verify_api_key)):
+    from src.api.gui_chat_bridge import GuiChatBridge
+    from src.core import chat_session
+
+    if not chat_session.is_valid_tab_id(tab_id):
+        raise OpenAIException("Invalid tab_id format.", status_code=400)
+    state = GuiChatBridge.instance().get_tab_state(tab_id)
+    if state is None:
+        raise OpenAIException(f"Chat tab '{tab_id}' not found.", status_code=404)
+    return state
+
+
+@app.post(
+    "/api/chat/tabs/{tab_id}/activate",
+    tags=["Chat Sync"],
+    summary="Activate a chat tab in Scholar Navis GUI",
+)
+def api_activate_chat_tab(tab_id: str, api_key: str = Depends(verify_api_key)):
+    from src.api.gui_chat_bridge import GuiChatBridge
+    from src.core import chat_session
+
+    if not chat_session.is_valid_tab_id(tab_id):
+        raise OpenAIException("Invalid tab_id format.", status_code=400)
+    if not GuiChatBridge.instance().activate_tab(tab_id):
+        raise OpenAIException(f"Chat tab '{tab_id}' not found.", status_code=404)
+    return {"ok": True, "tab_id": tab_id}
+
+
+@app.post(
+    "/api/chat/tabs/{tab_id}/clear",
+    tags=["Chat Sync"],
+    summary="Clear messages in a synchronized chat tab",
+)
+def api_clear_chat_tab(tab_id: str, api_key: str = Depends(verify_api_key)):
+    from src.api.gui_chat_bridge import GuiChatBridge
+    from src.core import chat_session
+
+    if not chat_session.is_valid_tab_id(tab_id):
+        raise OpenAIException("Invalid tab_id format.", status_code=400)
+    if not GuiChatBridge.instance().clear_tab(tab_id):
+        raise OpenAIException(f"Chat tab '{tab_id}' not found.", status_code=404)
+    return {"ok": True, "tab_id": tab_id}
+
+
+@app.post(
+    "/api/chat/tabs/{tab_id}/web_context",
+    tags=["Chat Sync"],
+    summary="Persist browser page/site/form context on a chat tab",
+)
+def api_save_tab_web_context(
+    tab_id: str,
+    body: WebContextPayload,
+    api_key: str = Depends(verify_api_key),
+):
+    from src.api.gui_chat_bridge import GuiChatBridge
+    from src.core import chat_session
+
+    if not chat_session.is_valid_tab_id(tab_id):
+        raise OpenAIException("Invalid tab_id format.", status_code=400)
+    bridge = GuiChatBridge.instance()
+    if bridge.get_tab_state(tab_id) is None:
+        raise OpenAIException(f"Chat tab '{tab_id}' not found.", status_code=404)
+    chat_session.save_tab_payload(tab_id, "web_guide_context", body.web_context)
+    ver = bridge.bump_tab_version(tab_id)
+    return {"ok": True, "tab_id": tab_id, "sync_version": ver}
+
+
+@app.post(
+    "/api/chat/tabs/{tab_id}/messages",
+    tags=["Chat Sync"],
+    summary="Send a message in a synchronized Scholar Navis chat tab",
+)
+async def api_send_tab_message(
+    tab_id: str,
+    body: TabMessageRequest,
+    api_key: str = Depends(verify_api_key),
+):
+    from src.api.gui_chat_bridge import GuiChatBridge
+    from src.core import chat_session
+    from src.core.web_guide_sync import build_web_guide_instruction
+
+    if not chat_session.is_valid_tab_id(tab_id):
+        raise OpenAIException("Invalid tab_id format.", status_code=400)
+
+    bridge = GuiChatBridge.instance()
+    has_ctx = bool(body.web_context) or bool(chat_session.load_tab_payload(tab_id, "web_guide_context"))
+    use_tools = bool(body.use_academic_agent) or bool(body.use_external_tools)
+    extra_instruction = build_web_guide_instruction(use_tools=use_tools) if has_ctx else ""
+
+    if bridge.is_gui_attached():
+        result = await asyncio.to_thread(
+            bridge.send_message_in_gui_tab,
+            tab_id,
+            body.prompt,
+            display_text=body.display_text or body.prompt,
+            page_context=body.web_context,
+            use_academic_agent=bool(body.use_academic_agent),
+            use_external_tools=bool(body.use_external_tools),
+            extra_instruction=extra_instruction,
+        )
+        if not result.get("ok"):
+            raise OpenAIException(
+                str(result.get("error") or "Scholar Navis GUI generation failed."),
+                status_code=500,
+                error_type="upstream_server_error",
+            )
+        return result
+
+    return await asyncio.to_thread(_run_headless_tab_message, tab_id, body, extra_instruction)
+
+
+# ==========================================
 # Thread Launcher
 # ==========================================
+_bg_server_lock = threading.Lock()
+_bg_server_started = False
+
+
+class _DaemonUvicornServer(uvicorn.Server):
+    def install_signal_handlers(self):
+        # Signal handlers can only be registered on the Python main thread.
+        return
+
+
+def start_server_in_background() -> bool:
+    """Start the local HTTP API server on a daemon thread (used by GUI mode)."""
+    global _bg_server_started
+    with _bg_server_lock:
+        if _bg_server_started:
+            return True
+
+        import socket
+
+        config_mgr = ConfigManager()
+        host = str(config_mgr.user_settings.get("api_server_host", "127.0.0.1") or "127.0.0.1")
+        try:
+            port = int(config_mgr.user_settings.get("api_server_port", 8000))
+        except (ValueError, TypeError):
+            port = 8000
+
+        probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            probe.bind((host, port))
+        except OSError as e:
+            logger.warning(f"Embedded API server skipped: {host}:{port} unavailable ({e}).")
+            return False
+        finally:
+            probe.close()
+
+        uv_config = uvicorn.Config(app, host=host, port=port, log_config=None, access_log=False)
+        server = _DaemonUvicornServer(uv_config)
+
+        def _serve():
+            try:
+                server.run()
+            except Exception as exc:
+                logger.warning(f"Embedded API server stopped: {exc}")
+
+        threading.Thread(target=_serve, name="scholar-navis-api-bridge", daemon=True).start()
+        _bg_server_started = True
+        logger.info(f"Embedded HTTP API bridge started at http://{host}:{port}")
+        return True
+
+
 def run_server():
     config_mgr = ConfigManager()
     host = config_mgr.user_settings.get("api_server_host", "127.0.0.1")

@@ -397,6 +397,11 @@ class ChatBubblesMixin:
         self.history.clear()
         # 清空即"不再恢复"：快照文件必须同步删除，否则下次启动会把刚清掉的对话找回来
         self._forget_autosaved_session()
+        try:
+            from src.api.gui_chat_bridge import GuiChatBridge
+            GuiChatBridge.instance().bump_tab_version(self._tab_id())
+        except Exception:
+            pass
         # 读盘还挂在后台时同样要作废：迟到快照会把刚清掉的内容灌回来。
         container = getattr(self, "tabs_container", None)
         discard = getattr(container, "discard_history_read", None)

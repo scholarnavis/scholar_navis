@@ -781,6 +781,67 @@ def delete_inflight(conn: sqlite3.Connection, tab_id: str) -> None:
         conn.execute("DELETE FROM inflight WHERE tab_id = ?", (tab_id,))
 
 
+
+
+# --------------------------------------------------------------------------- #
+#  标签页附属负载（tab_payloads：证据快照 / 网页引导上下文等）
+# --------------------------------------------------------------------------- #
+def put_tab_payload(conn: sqlite3.Connection, tab_id: str, kind: str, body: Any) -> None:
+    """写入或更新标签页的附属负载（如网页引导上下文）。"""
+    raw = body if isinstance(body, str) else _dumps(body)
+    body_text, body_z = _encode_payload_raw(raw)
+    now = time.time()
+    with conn:
+        ensure_tab(conn, tab_id)
+        conn.execute(
+            "INSERT INTO tab_payloads(tab_id, kind, body, body_z, updated_at) "
+            "VALUES(?, ?, ?, ?, ?) "
+            "ON CONFLICT(tab_id, kind) DO UPDATE SET "
+            "body = excluded.body, body_z = excluded.body_z, updated_at = excluded.updated_at",
+            (tab_id, str(kind or ""), body_text, body_z, now),
+        )
+
+
+def _encode_payload_raw(raw: str) -> Tuple[str, int]:
+    text = str(raw or "")
+    raw_bytes = text.encode("utf-8")
+    if len(raw_bytes) < _PAYLOAD_COMPRESS_MIN:
+        return text, 0
+    import base64
+    compressed = zlib.compress(raw_bytes, level=_PAYLOAD_COMPRESS_LEVEL)
+    if len(compressed) >= len(raw_bytes):
+        return text, 0
+    return base64.b64encode(compressed).decode("ascii"), 1
+
+
+def read_tab_payload(conn: sqlite3.Connection, tab_id: str, kind: str) -> Any:
+    """读取标签页的附属负载；不存在时返回 ``None``。"""
+    row = conn.execute(
+        "SELECT body, body_z FROM tab_payloads WHERE tab_id = ? AND kind = ?",
+        (tab_id, str(kind or "")),
+    ).fetchone()
+    if row is None:
+        return None
+    raw_val = row["body"]
+    raw = raw_val.decode("utf-8") if isinstance(raw_val, (bytes, bytearray)) else str(raw_val or "")
+    if int(row["body_z"] or 0):
+        import base64
+        try:
+            blob = raw_val if isinstance(raw_val, (bytes, bytearray)) else base64.b64decode(raw)
+            obj = zlib.decompressobj()
+            chunk = obj.decompress(bytes(blob), _MAX_PAYLOAD_BYTES + 1)
+            if len(chunk) > _MAX_PAYLOAD_BYTES or obj.unconsumed_tail:
+                raise ValueError(f"tab payload exceeds {_MAX_PAYLOAD_BYTES} bytes")
+            tail = obj.flush()
+            if len(chunk) + len(tail) > _MAX_PAYLOAD_BYTES:
+                raise ValueError(f"tab payload exceeds {_MAX_PAYLOAD_BYTES} bytes")
+            raw = (chunk + tail).decode("utf-8")
+        except Exception as e:
+            logger.warning("Corrupt compressed tab payload (%s/%s) skipped: %s", tab_id, kind, e)
+            return None
+    return _loads(raw, raw)
+
+
 # --------------------------------------------------------------------------- #
 #  资产与占位
 # --------------------------------------------------------------------------- #
@@ -918,7 +979,7 @@ __all__ = [
     "sanitize", "is_sqlite_file", "connect", "create_database", "init_schema",
     "get_meta", "set_meta", "is_valid_id",
     "put_manifest", "read_manifest", "ensure_tab", "put_tab", "read_tab",
-    "delete_tab", "list_tabs",
+    "delete_tab", "list_tabs", "put_tab_payload", "read_tab_payload",
     "put_inflight", "read_inflight", "delete_inflight",
     "put_assets", "read_assets", "put_placeholders", "read_placeholders",
     "normalize_tag_names", "set_tab_tags", "tab_tags", "all_tags", "tabs_with_tag",

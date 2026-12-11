@@ -331,6 +331,12 @@ class ChatGenerationTask(BackgroundTask):
     # 首次重排失败弹一次警告，之后静默降级，避免每次问答刷屏
     _rerank_warned = False
 
+    def _extra_instruction_block(self) -> str:
+        extra = str(self.kwargs.get("extra_instruction") or "").strip()
+        if extra:
+            return f"{extra}\n\n"
+        return ""
+
     def _reply_lang_instruction(self) -> str:
         """返回告知主模型"用用户原始语言作答"的指令段。
 
@@ -900,6 +906,26 @@ class ChatGenerationTask(BackgroundTask):
                 "instead of running a new literature search.")
         # 知识库已下线：这里刻意不留回退分支。所有检索证据都来自学术工具，
         # 上下文里只应该有工具返回的来源与用户附件。
+        # 网页引导上下文（来自浏览器扩展与该标签页绑定的网页/表单/站点索引，跨重启持久化）
+        web_ctx = self.kwargs.get("web_guide_context")
+        if web_ctx is None and self.conversation_id:
+            try:
+                from src.core import chat_session
+                web_ctx = chat_session.load_tab_payload(self.conversation_id, "web_guide_context")
+            except Exception as _werr:
+                self.logger.debug("web_guide_context load skipped: %s", _werr)
+        if isinstance(web_ctx, dict) and web_ctx:
+            try:
+                from src.core.web_guide_sync import format_web_context_for_prompt
+                web_ctx_block = format_web_context_for_prompt(web_ctx)
+                if web_ctx_block:
+                    context_str = (
+                        f"{context_str}\n\n{web_ctx_block}".strip()
+                        if context_str.strip() else web_ctx_block
+                    )
+            except Exception as _wfmt_err:
+                self.logger.debug("format_web_context_for_prompt skipped: %s", _wfmt_err)
+
         if not context_str.strip():
             context_str = ""
 
@@ -1110,6 +1136,7 @@ class ChatGenerationTask(BackgroundTask):
             "marker — the question list must not appear anywhere in your answer body. Even for short "
             "or negative answers, still register at least 3 follow-ups.\n\n"
             f"{gen_param_block}"
+            f"{self._extra_instruction_block()}"
             f"### CONTEXT:\n{context_str}"
         )
 

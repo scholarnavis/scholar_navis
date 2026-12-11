@@ -375,7 +375,18 @@ class AppController(QObject):
         self.splash.close()
 
         QTimer.singleShot(500, self.main_window.check_first_run)
+        QTimer.singleShot(450, self._start_embedded_api_server)
         QTimer.singleShot(1500, lambda: MCPManager.get_instance().bootstrap_servers())
+
+    def _start_embedded_api_server(self):
+        from src.core.config_manager import ConfigManager
+        if not ConfigManager().user_settings.get("api_server_auto_start", True):
+            return
+        try:
+            from src.api.api_server import start_server_in_background
+            start_server_in_background()
+        except Exception as e:
+            self.logger.warning(f"Embedded API bridge failed to start: {e}")
 
 
 if __name__ == "__main__":

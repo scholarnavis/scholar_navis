@@ -440,6 +440,7 @@ class ChatResponseFlowMixin:
             self.history.append(entry)
             # 轮次边界落盘（取消也算一轮结束，半条已并入历史）
             self._autosave_session()
+            self._notify_bridge_turn_finished(entry=entry, status="interrupted")
             self.current_ai_bubble = None
             # 用户停止也是一轮的出口：到这一刻"重新发起"入口才该出现
             self._sync_regenerate_available()
@@ -471,6 +472,14 @@ class ChatResponseFlowMixin:
                 "rendered card untouched.")
             if self.current_ai_bubble and self.current_ai_bubble.is_loading:
                 self.current_ai_bubble.set_loading(False)
+            self._notify_bridge_turn_finished(
+                entry={
+                    "role": "assistant",
+                    "content": "Scholar Navis 正在桌面端等待你的交互卡片确认（ask_user / Deep Plan），确认后将自动同步继续。",
+                    "status": "awaiting_user_input",
+                },
+                status="awaiting_user_input",
+            )
             self.current_ai_bubble = None
             self._sync_regenerate_available()
             self.scroll_to_bottom(force=False)
@@ -483,7 +492,20 @@ class ChatResponseFlowMixin:
 
         # 统一分离：正文 / 追问块 / 引用块（与流式渲染共用同一逻辑）
         split = split_follow_ups(full_text)
-        self.current_ai_text = split.main_text + split.cites_html
+        main_text = split.main_text
+        web_guide_plan = None
+        if main_text.strip():
+            try:
+                from src.core.web_guide_sync import parse_web_guide_plan, render_plan_markdown
+                parsed_plan, prose_prefix = parse_web_guide_plan(main_text)
+                if parsed_plan is not None:
+                    web_guide_plan = parsed_plan
+                    rendered_md = render_plan_markdown(parsed_plan, prose_prefix)
+                    if rendered_md:
+                        main_text = rendered_md
+            except Exception as _wperr:
+                logger.debug("parse_web_guide_plan skipped: %s", _wperr)
+        self.current_ai_text = main_text + split.cites_html
         self.logger.debug(
             "Follow-up split finished: main=%d chars, questions=%d, cites=%d chars.",
             len(split.main_text), len(split.questions), len(split.cites_html),
@@ -527,12 +549,18 @@ class ChatResponseFlowMixin:
             self.render_follow_up_buttons(questions)
 
         entry = {"role": "assistant", "content": self.current_ai_text}
+        if web_guide_plan is not None:
+            entry["web_guide_plan"] = web_guide_plan
         self._attach_references(entry)
         self._attach_usage(entry)
         self._attach_ui_cards(entry)
         self.history.append(entry)
         # 轮次边界落盘：回答完整收尾，半条文件随之作废
         self._autosave_session()
+        self._notify_bridge_turn_finished(
+            entry=entry,
+            status="awaiting_user_input" if awaiting else "done",
+        )
         self.current_ai_bubble = None
         self._sync_regenerate_available()   # 回答结束：本轮的重新发起入口此刻出现
         self.logger.info("AI response generation finished and UI updated.")
@@ -716,6 +744,7 @@ class ChatResponseFlowMixin:
         self.history.append(entry)
         # 轮次边界落盘：报错同样是一轮结束，历史与快照保持一致
         self._autosave_session()
+        self._notify_bridge_turn_finished(entry=entry, status="error", error=str(msg or "Generation failed"))
 
         self.current_ai_bubble = None
         self._sync_regenerate_available()   # 意外结束同样是一轮的出口
@@ -725,3 +754,27 @@ class ChatResponseFlowMixin:
         # 报错同样不强制拉回底部（错误已在气泡内呈现），但替换前就在底部时要等布局
         # 收敛后补一次——见 settle_scroll_after_layout。
         self.settle_scroll_after_layout(was_at_bottom)
+
+    def _notify_bridge_turn_finished(self, entry=None, status: str = "done", error: str = ""):
+        tab_id = self._tab_id()
+        try:
+            from src.api.gui_chat_bridge import GuiChatBridge
+            bridge = GuiChatBridge.instance()
+            ver = bridge.bump_tab_version(tab_id)
+            active_turn = getattr(self, "_active_bridge_turn", None)
+            self._active_bridge_turn = None
+            turn_id = active_turn.get("turn_id") if isinstance(active_turn, dict) else None
+            if turn_id:
+                api_msgs = bridge._sanitize_messages_for_api([entry] if isinstance(entry, dict) else [])
+                payload = {
+                    "ok": status != "error",
+                    "status": status,
+                    "tab_id": tab_id,
+                    "sync_version": ver,
+                    "message": api_msgs[0] if api_msgs else (entry or {}),
+                }
+                if error:
+                    payload["error"] = error
+                bridge.complete_turn_waiter(turn_id, payload)
+        except Exception as e:
+            logger.debug("Bridge turn notification skipped: %s", e)

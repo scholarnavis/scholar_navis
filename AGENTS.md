@@ -44,9 +44,10 @@ Assets/              图标、SVG、前端 JS
 build_support/       打包脚本、许可、发布
 docs/                仅 4 张 README 配图，无文档
 tests/               按模块拆分的 unittest 回归测试（可无头运行）
+browser_extension/   Chrome/Edge MV3 科研网页操作引导扩展（Side Panel + DOM 高亮）
 ```
 
-分层依赖方向：`src/ui` 与 `src/tools` 依赖 `src/task` 与 `src/core`；`src/task` 依赖 `src/core`；`src/core` 不反向依赖 UI。`src/api` 与 GUI 复用同一个 `ChatGenerationTask`，不另写一份管线。
+分层依赖方向：`src/ui` 与 `src/tools` 依赖 `src/task` 与 `src/core`；`src/task` 依赖 `src/core`；`src/core` 不反向依赖 UI。`src/api` 与 GUI 复用同一个 `ChatGenerationTask`，不另写一份管线；GUI 模式默认后台随启内嵌 HTTP 桥接（`api_server_auto_start`）并通过 `src/api/gui_chat_bridge.py` 与活动聊天标签页及浏览器扩展双向实时同步。
 
 ---
 
@@ -135,6 +136,7 @@ tests/               按模块拆分的 unittest 回归测试（可无头运行�
 | `think_tags.py` | 思维链标记唯一解析口径，支持整段 strip 与流式 splitter | `ThinkStreamSplitter`、`strip` |
 | `tool_call_leak.py` | 文本形态工具调用的唯一处理口径，展示侧从严剥离、执行侧从宽提取 | `ToolCallStreamFilter` |
 | `follow_ups.py` | 回复末尾追问建议块的稳健分离 | `split_follow_ups` |
+| `web_guide_sync.py` | 浏览器引导上下文持久化格式化、引导计划与 Markdown 混合解析及渲染 | `format_web_context_for_prompt`、`parse_web_guide_plan`、`render_plan_markdown` |
 
 ### 3.7 会话、归档与书签
 
@@ -352,6 +354,7 @@ tests/               按模块拆分的 unittest 回归测试（可无头运行�
   - `tests/test_storage_and_archive.py`：`safe_io` 原子写与 `.schat` 归档往返（纯 Python）；
   - `tests/test_hitl_cards.py`：`AskUserCardWidget`/`DeepPlanCardWidget`/`PlotPlanCardWidget` 锁定态、光标/禁用 QSS 及导出导入重放（Qt `offscreen`）；
   - `tests/test_formatting_and_media.py`：`TextFormatter` 卡片标记保留、`tool_pool` 组装与媒体能力查表（Qt `offscreen`）。
+  - `tests/test_web_guide_sync.py`：`chat_store.tab_payloads` 压缩持久化、`web_guide_sync` 解析格式化与 `/api/chat/tabs*` 双向同步恢复。
 - **分级校验**：
   - 默认先跑 `.venv/bin/python -m py_compile <改动文件>` + 对应 `tests/test_*.py` 子模块；
   - 仅在跨模块或涉及 UI/归档/格式化链路改动时运行全套：`QT_QPA_PLATFORM=offscreen .venv/bin/python -m unittest discover -s tests -v`。

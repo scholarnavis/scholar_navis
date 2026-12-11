@@ -352,6 +352,7 @@ class ConfigManager:
             "api_server_host": "127.0.0.1",
             "api_server_port": 8000,
             "api_server_key": "",
+            "api_server_auto_start": True,
             # R runtime path used by the visualization engine (empty = auto-detect)
             "r_path": "",
             # Internal tools disabled by default in the academic agent

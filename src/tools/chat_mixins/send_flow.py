@@ -26,6 +26,38 @@ logger = logging.getLogger(__name__)
 class ChatSendFlowMixin:
     """发送链路：process_send -> start_ai_response -> (task events handled elsewhere)。"""
 
+    def _fail_pending_bridge_turn(self, error_msg: str):
+        pending = getattr(self, "_pending_bridge_turn", None)
+        if not isinstance(pending, dict):
+            return
+        self._pending_bridge_turn = None
+        turn_id = pending.get("turn_id")
+        if not turn_id:
+            return
+        try:
+            from src.api.gui_chat_bridge import GuiChatBridge
+            GuiChatBridge.instance().complete_turn_waiter(turn_id, {"ok": False, "error": error_msg})
+        except Exception:
+            pass
+
+    def process_synced_send(
+        self,
+        text,
+        display_text=None,
+        turn_id=None,
+        use_academic_agent=None,
+        use_external_tools=None,
+        extra_instruction="",
+    ):
+        """Dispatch a synchronized turn initiated from the browser extension / HTTP API."""
+        self._pending_bridge_turn = {
+            "turn_id": turn_id,
+            "use_academic_agent": use_academic_agent,
+            "use_external_tools": use_external_tools,
+            "extra_instruction": str(extra_instruction or ""),
+        }
+        self.process_send(text, display_text=display_text)
+
     def process_send(self, text, display_text=None):
         """发送用户消息 → 现代异步管线（线程执行，UI 不冻结）。
 
@@ -47,6 +79,7 @@ class ChatSendFlowMixin:
                 tr("Please answer the pending question card above first "
                    "(or press Stop to dismiss it)."), "warning")
             self.logger.debug("Send blocked: turn is waiting for an interactive-card answer.")
+            self._fail_pending_bridge_turn("Conversation is waiting for user input on an interactive card.")
             return
 
         # 0.6 历史回灌分片进行中拦一切发送（同 0.5 的口径：在这一处卡住所有入口）。
@@ -56,6 +89,7 @@ class ChatSendFlowMixin:
         if getattr(self, '_history_rebuild_state', None) is not None:
             ToastManager().show(tr("The conversation is still loading. Please wait a moment."), "warning")
             self.logger.debug("Send blocked: history rebuild is still in progress.")
+            self._fail_pending_bridge_turn("Conversation history is still loading.")
             return
 
         # 1. 自动文献库常开：不再使用用户手选的 KB。旧 KB 选择器已下线，
@@ -77,6 +111,7 @@ class ChatSendFlowMixin:
                 if image_files else "Please analyze the attached file(s)."
 
         if not text.strip():
+            self._fail_pending_bridge_turn("Prompt text is empty.")
             return
 
         # 5. UI 切换与历史记录管理
@@ -175,6 +210,10 @@ class ChatSendFlowMixin:
         return False
 
     def start_ai_response(self, kb_id, requires_translation=False):
+        bridge_opts = getattr(self, "_pending_bridge_turn", None)
+        self._pending_bridge_turn = None
+        self._active_bridge_turn = bridge_opts if isinstance(bridge_opts, dict) else None
+
         main_config = self.model_selector.get_current_config()
         if not main_config:
             # 先拦住，而不是先建一个注定空的白气泡：没有 provider 时任务必然
@@ -183,6 +222,16 @@ class ChatSendFlowMixin:
             ToastManager().show(
                 tr("No model provider is configured. Pick one in Global Settings first."),
                 "warning")
+            if isinstance(self._active_bridge_turn, dict) and self._active_bridge_turn.get("turn_id"):
+                try:
+                    from src.api.gui_chat_bridge import GuiChatBridge
+                    GuiChatBridge.instance().complete_turn_waiter(
+                        self._active_bridge_turn["turn_id"],
+                        {"ok": False, "error": "No model provider is configured in Scholar Navis."},
+                    )
+                except Exception:
+                    pass
+            self._active_bridge_turn = None
             return
         trans_config = self._resolve_trans_config()
 
@@ -202,6 +251,21 @@ class ChatSendFlowMixin:
 
         if use_external_tools and not external_names:
             use_external_tools = False
+
+        extra_instruction = ""
+        if isinstance(self._active_bridge_turn, dict):
+            override_acad = self._active_bridge_turn.get("use_academic_agent")
+            override_ext = self._active_bridge_turn.get("use_external_tools")
+            extra_instruction = str(self._active_bridge_turn.get("extra_instruction") or "")
+            if override_acad is not None:
+                use_academic_agent = bool(override_acad)
+                if not use_academic_agent:
+                    academic_tags = []
+                    deep_mode = False
+            if override_ext is not None:
+                use_external_tools = bool(override_ext)
+                if not use_external_tools:
+                    external_names = []
 
         if main_config:
             actual_model = main_config.get("model_name", "").strip()
@@ -284,7 +348,8 @@ class ChatSendFlowMixin:
                 academic_tags=academic_tags if use_academic_agent else [],
                 use_external_tools=use_external_tools,
                 external_tool_names=external_names if use_external_tools else [],
-                deep_mode=deep_mode
+                deep_mode=deep_mode,
+                extra_instruction=extra_instruction,
             )
 
         QTimer.singleShot(100, _launch_task)

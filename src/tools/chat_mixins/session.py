@@ -66,6 +66,11 @@ class ChatSessionMixin:
             sync_images()
         if chat_session.save_tab(self._tab_id(), history):
             chat_session.clear_inflight(self._tab_id())
+            try:
+                from src.api.gui_chat_bridge import GuiChatBridge
+                GuiChatBridge.instance().bump_tab_version(self._tab_id())
+            except Exception:
+                pass
 
     def _autosave_inflight(self):
         """流式期间刷新半条回答。

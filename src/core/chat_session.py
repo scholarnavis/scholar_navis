@@ -502,6 +502,41 @@ def load_tab(tab_id: str) -> List[Dict[str, Any]]:
     return messages
 
 
+
+
+def save_tab_payload(tab_id: str, kind: str, data: Any) -> bool:
+    """保存标签页附属负载（例如跨重启恢复的网页引导上下文）。"""
+    if not is_valid_tab_id(tab_id):
+        return False
+    conn = _open()
+    if conn is None:
+        return False
+    try:
+        chat_store.put_tab_payload(conn, tab_id, kind, data)
+        return True
+    except Exception as e:
+        logger.warning("Failed to save payload (%s) for tab %s: %s", kind, tab_id, e)
+        return False
+    finally:
+        conn.close()
+
+
+def load_tab_payload(tab_id: str, kind: str) -> Any:
+    """读取标签页附属负载；不存在或不可读时返回 ``None``。"""
+    if not is_valid_tab_id(tab_id):
+        return None
+    conn = _open_existing()
+    if conn is None:
+        return None
+    try:
+        return chat_store.read_tab_payload(conn, tab_id, kind)
+    except Exception as e:
+        logger.warning("Failed to load payload (%s) for tab %s: %s", kind, tab_id, e)
+        return None
+    finally:
+        conn.close()
+
+
 # --------------------------------------------------------------------------- #
 #  标签（一个标签下多个对话 / 一段对话多个标签）
 # --------------------------------------------------------------------------- #

@@ -573,6 +573,12 @@ class MainWindow(QMainWindow):
             name, module_path, class_name = self.tool_classes[index]
             tool_instance = _load_tool_class(module_path, class_name)()
             self.tools[index] = tool_instance
+            if class_name == "ChatTool":
+                try:
+                    from src.api.gui_chat_bridge import GuiChatBridge
+                    GuiChatBridge.instance().register_chat_tool(tool_instance)
+                except Exception as _bridge_err:
+                    logging.getLogger("UI.MainWindow").debug("GuiChatBridge register skipped: %s", _bridge_err)
 
             widget = tool_instance.get_ui_widget()
 
