@@ -960,8 +960,7 @@ class AgentRuntime:
                 _emit(
                     "\n\n---\n"
                     f"{_icon_tag}"
-                    "<i>Paused for your input — answer the question card above "
-                    "and the task will continue.</i>\n"
+                    f"<i>{tr('Paused for your input — answer the question card above and the task will continue.')}</i>\n"
                 )
                 self._finalize_usage("".join(full_response_cache))
                 return _final_text()

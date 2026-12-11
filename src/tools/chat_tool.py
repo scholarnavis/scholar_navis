@@ -471,6 +471,12 @@ class ChatTool(BaseTool):
         """
         conv = tab.get("conv")
         if conv is not None:
+            sync_cards = getattr(conv, "_sync_all_bubble_cards", None)
+            if callable(sync_cards):
+                sync_cards()
+            sync_imgs = getattr(conv, "_sync_all_bubble_remote_images", None)
+            if callable(sync_imgs):
+                sync_imgs()
             return list(getattr(conv, "history", []) or [])
         messages = tab.get("messages")
         if messages is not None:

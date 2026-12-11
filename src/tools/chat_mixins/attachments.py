@@ -493,7 +493,11 @@ class ChatAttachmentsMixin:
         :param tabs: 传入时按"多对话归档"导出；``None`` 表示导出当前对话的
             ``self.history``。
         """
-        # 导出前把气泡里已缓存的远程图片同步回历史，否则归档会漏掉这些图片
+        # 导出前把气泡里的组件交互状态与远程图片映射同步回历史，
+        # 否则刚刚点击提交的卡片或迟到图片会漏出归档。
+        sync_cards = getattr(self, "_sync_all_bubble_cards", None)
+        if callable(sync_cards):
+            sync_cards()
         sync = getattr(self, "_sync_all_bubble_remote_images", None)
         if callable(sync):
             sync()
@@ -800,6 +804,7 @@ class ChatAttachmentsMixin:
         if hasattr(self, 'cancel_generation'):
             self.cancel_generation()
         self.current_ai_bubble = None
+        self._awaiting_user_input = False
         self.is_locked = False
         self.clear_layout(self.chat_layout)
         self.remove_old_follow_ups()

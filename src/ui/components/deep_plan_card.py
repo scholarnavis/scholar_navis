@@ -222,6 +222,7 @@ class DeepPlanCardWidget(QFrame):
         self._btn_confirm.setText(action_text)
         for btn in (self._btn_confirm, self._btn_skip, self._btn_restore):
             btn.setEnabled(False)
+            btn.setCursor(Qt.ArrowCursor)
         self._edit.setEnabled(True)
         self._edit.setReadOnly(True)
 
@@ -325,9 +326,13 @@ class DeepPlanCardWidget(QFrame):
                 border-radius: 6px;
                 padding: 7px 14px;
             }}
-            QPushButton#deepPlanRestore:hover {{
+            QPushButton#deepPlanRestore:enabled:hover {{
                 color: {text_main};
                 border-color: {text_sub};
+            }}
+            QPushButton#deepPlanRestore:disabled {{
+                color: {text_sub};
+                border-color: {border};
             }}
             QPushButton#deepPlanSkip {{
                 background: transparent;
@@ -338,8 +343,12 @@ class DeepPlanCardWidget(QFrame):
                 border-radius: 6px;
                 padding: 7px 14px;
             }}
-            QPushButton#deepPlanSkip:hover {{
+            QPushButton#deepPlanSkip:enabled:hover {{
                 background: {bg};
+            }}
+            QPushButton#deepPlanSkip:disabled {{
+                color: {text_sub};
+                border-color: {border};
             }}
             QPushButton#deepPlanConfirm {{
                 background: {academic_blue};
@@ -350,8 +359,13 @@ class DeepPlanCardWidget(QFrame):
                 border-radius: 6px;
                 padding: 7px 16px;
             }}
-            QPushButton#deepPlanConfirm:hover {{
+            QPushButton#deepPlanConfirm:enabled:hover {{
                 background: {btn_hover};
+            }}
+            QPushButton#deepPlanConfirm:disabled {{
+                background: {bg};
+                color: {text_sub};
+                border: 1px solid {border};
             }}
         """)
 

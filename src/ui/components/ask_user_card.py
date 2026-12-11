@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
 )
 
 from src.core.i18n import tr
+from src.core.theme_manager import ThemeManager, strong_weight_css
 from src.ui.components.toast import ToastManager
 
 logger = logging.getLogger(__name__)
@@ -72,6 +73,8 @@ class AskUserCardWidget(QFrame):
         self._answer_label = None
 
         self._build_ui()
+        self._apply_theme()
+        ThemeManager().theme_changed.connect(self._apply_theme)
         self._update_submit_state()
         logger.debug(f"AskUserCardWidget created: options={len(self._options)}, multi={self._multi}")
 
@@ -108,6 +111,7 @@ class AskUserCardWidget(QFrame):
         for opt in self._options:
             w = QCheckBox(opt) if self._multi else QRadioButton(opt)
             w.setObjectName("askUserOption")
+            w.setCursor(Qt.PointingHandCursor)
             w.toggled.connect(self._on_option_toggled)
             opts_layout.addWidget(w)
             self._option_widgets.append(w)
@@ -116,6 +120,7 @@ class AskUserCardWidget(QFrame):
         self._own_widget = (QCheckBox(own_text) if self._multi
                             else QRadioButton(own_text))
         self._own_widget.setObjectName("askUserOption")
+        self._own_widget.setCursor(Qt.PointingHandCursor)
         self._own_widget.toggled.connect(self._on_own_toggled)
         opts_layout.addWidget(self._own_widget)
 
@@ -140,7 +145,7 @@ class AskUserCardWidget(QFrame):
 
         self._btn_submit = QPushButton(" " + tr("Submit Answer"))
         self._btn_submit.setObjectName("askUserSubmit")
-        self._btn_submit.setCursor(Qt.PointingHandCursor)
+        self._btn_submit.setCursor(Qt.ArrowCursor)
         self._btn_submit.setEnabled(False)  # 无有效作答前禁止提交
         self._btn_submit.clicked.connect(self._on_submit)
         bottom.addWidget(self._btn_submit)
@@ -171,18 +176,20 @@ class AskUserCardWidget(QFrame):
         """提交按钮仅在有有效作答时可用：选中预设项，或选中自答且文本非空。"""
         if self._submitted:
             self._btn_submit.setEnabled(False)
+            self._btn_submit.setCursor(Qt.ArrowCursor)
             return
         if self._own_widget.isChecked():
             ok = bool(self._edit.toPlainText().strip())
         else:
             ok = any(w.isChecked() for w in self._option_widgets)
         self._btn_submit.setEnabled(ok)
+        self._btn_submit.setCursor(Qt.PointingHandCursor if ok else Qt.ArrowCursor)
 
     # ------------------------------------------------------------------
     # 提交
     # ------------------------------------------------------------------
     def _on_submit(self):
-        if self._submitted:
+        if self._submitted or not self._btn_submit.isEnabled():
             logger.debug("AskUserCard submit ignored: card already submitted.")
             return
         own_checked = self._own_widget.isChecked()
@@ -223,14 +230,20 @@ class AskUserCardWidget(QFrame):
     def restore_state(self, state: dict):
         """回灌交互结果并冻结（历史重放路径）。"""
         state = state or {}
+        self._submitted = True
         selected = {str(s) for s in (state.get("selected") or [])}
         for w in self._option_widgets:
+            w.blockSignals(True)
             w.setChecked(w.text().strip() in selected)
+            w.blockSignals(False)
         custom = str(state.get("custom") or "")
         if custom:
+            self._own_widget.blockSignals(True)
             self._own_widget.setChecked(True)
+            self._own_widget.blockSignals(False)
+            self._edit.blockSignals(True)
             self._edit.setPlainText(custom)
-        self._submitted = True
+            self._edit.blockSignals(False)
         self.freeze()
 
     def freeze(self):
@@ -242,11 +255,14 @@ class AskUserCardWidget(QFrame):
         "Your answer" 摘要把作答内容显式呈现出来。
         """
         self._submitted = True
-        self._btn_submit.setText(" Submitted")
+        self._btn_submit.setText(" " + tr("Submitted"))
         self._btn_submit.setEnabled(False)
+        self._btn_submit.setCursor(Qt.ArrowCursor)
         for w in self._option_widgets:
             w.setEnabled(False)
+            w.setCursor(Qt.ArrowCursor)
         self._own_widget.setEnabled(False)
+        self._own_widget.setCursor(Qt.ArrowCursor)
         self._edit.setEnabled(True)
         self._edit.setReadOnly(True)
         self._hint_label.setText(tr(_HINT_DONE))
@@ -274,4 +290,93 @@ class AskUserCardWidget(QFrame):
             self._answer_label.setWordWrap(True)
             self._answer_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
             self._root_layout.addWidget(self._answer_label)
-        self._answer_label.setText(f"Your answer: {answer}")
+        self._answer_label.setText(tr("Your answer: {answer}").format(answer=answer))
+
+    # ------------------------------------------------------------------
+    # 主题样式
+    # ------------------------------------------------------------------
+    def _apply_theme(self):
+        tm = ThemeManager()
+        card_bg = tm.color("bg_card")
+        bg_input = tm.color("bg_input")
+        bg_main = tm.color("bg_main")
+        border = tm.color("border")
+        text_main = tm.color("text_main")
+        text_muted = tm.color("text_muted")
+        accent = tm.color("accent")
+        academic_blue = tm.color("academic_blue")
+        btn_bg = tm.color("btn_bg")
+        font_family = tm.font_family()
+
+        self.setStyleSheet(f"""
+            QFrame#askUserCard {{
+                background-color: {card_bg};
+                border: 1px solid {border};
+                border-left: 3px solid {academic_blue};
+                border-radius: 8px;
+                font-family: {font_family};
+            }}
+            QLabel#askUserQuestion {{
+                color: {text_main};
+                font-size: 13px;
+                font-weight: {strong_weight_css()};
+            }}
+            QLabel#askUserContext,
+            QLabel#askUserHint {{
+                color: {text_muted};
+                font-size: 11px;
+            }}
+            QLabel#askUserAnswer {{
+                color: {text_main};
+                font-size: 12px;
+                padding-top: 2px;
+            }}
+            QRadioButton#askUserOption,
+            QCheckBox#askUserOption {{
+                color: {text_main};
+                font-size: 12px;
+            }}
+            QRadioButton#askUserOption:disabled,
+            QCheckBox#askUserOption:disabled {{
+                color: {text_muted};
+            }}
+            QPlainTextEdit#askUserEdit {{
+                background-color: {bg_input};
+                color: {text_main};
+                border: 1px solid {border};
+                border-radius: 6px;
+                padding: 5px 8px;
+                font-size: 12px;
+            }}
+            QPlainTextEdit#askUserEdit:disabled,
+            QPlainTextEdit#askUserEdit:read-only {{
+                background-color: {bg_main};
+                color: {text_muted};
+                border: 1px dashed {border};
+            }}
+            QPushButton#askUserSubmit {{
+                background-color: {academic_blue};
+                color: #FFFFFF;
+                border: 1px solid {academic_blue};
+                border-radius: 5px;
+                padding: 5px 14px;
+                font-size: 12px;
+                font-weight: {strong_weight_css()};
+            }}
+            QPushButton#askUserSubmit:enabled:hover {{
+                background-color: {accent};
+                border-color: {accent};
+            }}
+            QPushButton#askUserSubmit:disabled {{
+                background-color: {btn_bg};
+                color: {text_muted};
+                border: 1px solid {border};
+            }}
+        """)
+
+    def closeEvent(self, event):
+        try:
+            ThemeManager().theme_changed.disconnect(self._apply_theme)
+        except (TypeError, RuntimeError):
+            pass
+        super().closeEvent(event)

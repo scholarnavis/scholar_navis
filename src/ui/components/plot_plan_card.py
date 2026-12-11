@@ -229,7 +229,7 @@ class PlotPlanCardWidget(QFrame):
                 font-size: 12px;
                 font-family: {font_family};
             }}
-            QPushButton[cssClass="plotPlanBtn"]:hover {{
+            QPushButton[cssClass="plotPlanBtn"]:enabled:hover {{
                 background-color: {btn_hover};
                 border-color: {accent};
                 color: {accent};
@@ -249,7 +249,7 @@ class PlotPlanCardWidget(QFrame):
                 font-weight: {strong_weight_css()};
                 font-family: {font_family};
             }}
-            QPushButton[cssClass="plotPlanConfirm"]:hover {{
+            QPushButton[cssClass="plotPlanConfirm"]:enabled:hover {{
                 background-color: {accent};
                 border-color: {accent};
             }}
@@ -388,7 +388,9 @@ class PlotPlanCardWidget(QFrame):
         复制按钮保留可用——它是只读动作，冻结只针对"会改变内容或状态"的控件。
         """
         self._btn_confirm.setEnabled(False)
+        self._btn_confirm.setCursor(Qt.ArrowCursor)
         self._btn_translate.setEnabled(False)
+        self._btn_translate.setCursor(Qt.ArrowCursor)
         if hasattr(self, "_edit"):
             self._edit.setEnabled(True)
             self._edit.setReadOnly(True)

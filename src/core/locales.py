@@ -1099,6 +1099,10 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "My own answer (type below)": "我的答案（在下方输入）",
         "Type your own answer...": "在此输入你自己的答案…",
         "Submit Answer": "提交答案",
+        "Submitted": "已提交",
+        "Your answer: {answer}": "你的回答：{answer}",
+        "Paused for your input — answer the question card above and the task will continue.":
+            "已暂停并等待你的输入 — 请在上方问题卡片中作答，任务将继续。",
         "Select an option, or choose “My own answer” to type a reply, then submit.":
             "选择一个选项，或选“我的答案”后输入回答，然后提交。",
         "Answer submitted; waiting for the agent to continue.": "已提交答案，正在等待 agent 继续。",
