@@ -200,8 +200,31 @@ class ChatResponseFlowMixin:
             hide_citations=hide_citations,
         )
 
+    def _forward_bridge_token(self, token: str):
+        active_turn = getattr(self, "_active_bridge_turn", None)
+        turn_id = active_turn.get("turn_id") if isinstance(active_turn, dict) else None
+        if not turn_id:
+            return
+        try:
+            from src.api.gui_chat_bridge import GuiChatBridge
+            GuiChatBridge.instance().emit_turn_token(turn_id, token)
+        except Exception:
+            pass
+
+    def _forward_bridge_status(self, phase: str, detail: str = ""):
+        active_turn = getattr(self, "_active_bridge_turn", None)
+        turn_id = active_turn.get("turn_id") if isinstance(active_turn, dict) else None
+        if not turn_id:
+            return
+        try:
+            from src.api.gui_chat_bridge import GuiChatBridge
+            GuiChatBridge.instance().emit_turn_status(turn_id, phase, detail)
+        except Exception:
+            pass
+
     def _on_chat_progress(self, progress, msg):
         if progress == -1:
+            self._forward_bridge_token(str(msg or ""))
             self.update_ai_bubble(msg)
 
     def _on_chat_state_changed(self, state, msg):
@@ -239,6 +262,7 @@ class ChatResponseFlowMixin:
             # Human-in-the-loop 提问卡：结构化通道直达渲染，绕过文本管线。
             # 同时进入等待作答状态：锁定通用发送直到卡片提交或强制终止。
             self._awaiting_user_input = True
+            self._forward_bridge_status("awaiting_user_input", "ask_user")
             bubble = getattr(self, "current_ai_bubble", None)
             if bubble is not None and hasattr(bubble, "attach_ask_user_card"):
                 bubble.attach_ask_user_card(payload.get("data") or {})

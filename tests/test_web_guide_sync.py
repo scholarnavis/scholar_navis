@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import json
 import os
+import queue
+import socket
 import tempfile
 import unittest
 from unittest import mock
@@ -57,8 +60,8 @@ class TestWebGuideSync(unittest.TestCase):
             "topTitle": "CottonGen BLAST",
             "siteOrigin": "https://www.cottongen.org",
             "siteToolsDigest": "1. BLAST+ -> https://www.cottongen.org/blast",
-            "menusDigest": "- [Tools > BLAST+] url=\"https://www.cottongen.org/blast\" selector=\"#blast\"",
-            "formsDigest": "- <select> \"Database\" selector=\"#db\" frame_id=0 current=\"\" (2 options): TM-1 v2.1 (value=\"tm1_v2\")",
+            "menusDigest": '- [Tools > BLAST+] url="https://www.cottongen.org/blast" selector="#blast"',
+            "formsDigest": '- <select> "Database" selector="#db" frame_id=0 current="" (2 options): TM-1 v2.1 (value="tm1_v2")',
             "activeGuide": {"active": True, "summary": "选择 TM-1", "currentIndex": 0, "steps": [{"title": "Step 1"}]},
         }
         prompt_block = format_web_context_for_prompt(ctx)
@@ -77,8 +80,8 @@ class TestWebGuideSync(unittest.TestCase):
         self.assertEqual(plan1["field_recommendations"][0]["recommended_value"], "tm1_v2")
         md1 = render_plan_markdown(plan1, prose1)
         self.assertIn("请选择 TM-1 v2.1", md1)
-        self.assertIn("### 🧪 表单参数建议", md1)
-        self.assertIn("### ✨ 操作引导步骤", md1)
+        self.assertIn("### 表单参数建议", md1)
+        self.assertIn("### 操作引导步骤", md1)
 
         # Markdown + tool results + trailing ```json block
         mixed = (
@@ -94,6 +97,42 @@ class TestWebGuideSync(unittest.TestCase):
         md2 = render_plan_markdown(plan2, prose2)
         self.assertIn("已检索 GhMYB25 相关文献 [1]。", md2)
         self.assertIn("[BLAST+](https://www.cottongen.org/blast)", md2)
+
+    def test_default_port_48600_and_port_availability_probe(self):
+        self.assertEqual(api_server.DEFAULT_API_PORT, 48600)
+
+        # Invalid ports
+        inv0 = api_server.check_port_availability("127.0.0.1", 0)
+        self.assertEqual(inv0["status"], "invalid")
+        self.assertFalse(inv0["available"])
+
+        inv_hi = api_server.check_port_availability("127.0.0.1", 70000)
+        self.assertEqual(inv_hi["status"], "invalid")
+        self.assertFalse(inv_hi["available"])
+
+        # Occupied vs Free using an ephemeral localhost socket
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        sock.bind(("127.0.0.1", 0))
+        sock.listen(1)
+        bound_port = sock.getsockname()[1]
+        try:
+            with mock.patch.object(api_server, "get_embedded_server_address", return_value=None):
+                occ = api_server.check_port_availability("127.0.0.1", bound_port)
+                self.assertEqual(occ["status"], "occupied")
+                self.assertFalse(occ["available"])
+        finally:
+            sock.close()
+
+        with mock.patch.object(api_server, "get_embedded_server_address", return_value=None):
+            free = api_server.check_port_availability("127.0.0.1", bound_port)
+            self.assertEqual(free["status"], "free")
+            self.assertTrue(free["available"])
+
+        # Self-bound embedded server report
+        with mock.patch.object(api_server, "get_embedded_server_address", return_value=("127.0.0.1", 48600)):
+            self_res = api_server.check_port_availability("127.0.0.1", 48600)
+            self.assertEqual(self_res["status"], "self")
+            self.assertTrue(self_res["available"])
 
     def test_api_tab_sync_endpoints_persist_history_and_web_context(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -127,7 +166,6 @@ class TestWebGuideSync(unittest.TestCase):
                     FakeChatTask.captured_kwargs.append(kwargs)
 
                 def run(self):
-                    # Verify persisted web_guide_context was propagated into task kwargs
                     body = (
                         "根据文献，GhMYB25 参与棉纤维起始调控 [1]。\n\n"
                         "```json\n"
@@ -164,7 +202,7 @@ class TestWebGuideSync(unittest.TestCase):
                     "topUrl": "https://www.cottongen.org",
                     "topTitle": "CottonGen Home",
                     "siteOrigin": "https://www.cottongen.org",
-                    "menusDigest": "- [Tools > BLAST+] selector=\"#blast\"",
+                    "menusDigest": '- [Tools > BLAST+] selector="#blast"',
                 }
                 created = client.post(
                     "/api/chat/tabs",
@@ -219,6 +257,104 @@ class TestWebGuideSync(unittest.TestCase):
                 self.assertEqual(cleared.status_code, 200)
                 after_clear = client.get(f"/api/chat/tabs/{tab_id}").json()
                 self.assertEqual(after_clear["messages"], [])
+            bridge._chat_tool = prev_tool
+            bridge._dispatcher = prev_disp
+
+    def test_api_tab_sync_streaming_sse_events(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bridge = GuiChatBridge.instance()
+            prev_tool = bridge._chat_tool
+            prev_disp = bridge._dispatcher
+            bridge._chat_tool = None
+            bridge._dispatcher = None
+
+            class FakeConfigManager:
+                def __init__(self):
+                    self.user_settings = {
+                        "chat_llm_id": "prov1",
+                        "chat_trans_llm_id": "",
+                        "api_server_key": "",
+                    }
+
+                def load_llm_configs(self):
+                    return [{"id": "prov1", "name": "MockProvider", "model_name": "mock-model"}]
+
+                def effective_model_name(self, cfg, pid):
+                    return cfg.get("model_name") or "mock-model"
+
+            class StreamingFakeTask:
+                def __init__(self, task_id, task_queue, kwargs):
+                    self.q = task_queue
+
+                def run(self):
+                    for tok in (
+                        "Initializing...",
+                        "[START_LLM_NETWORK]",
+                        "<think>先分析",
+                        "页面表单</think>",
+                        "[CLEAR_SEARCH]",
+                        "推荐使用 TM-1 v2.1。",
+                    ):
+                        self.q.put({"type": "state", "progress": -1, "msg": tok})
+
+                    final_body = (
+                        "推荐使用 TM-1 v2.1。\n\n"
+                        "```json\n"
+                        '{"summary": "选择基因组", "guide_steps": [{"step_number": 1, "title": "选库", "instruction": "选择 TM-1 v2.1", "selector": "#db"}]}\n'
+                        "```"
+                    )
+                    self.q.put(
+                        {
+                            "type": "state",
+                            "state": TaskState.SUCCESS.value,
+                            "payload": final_body,
+                        }
+                    )
+
+            with (
+                mock.patch.object(chat_session, "BASE_DIR", tmp),
+                mock.patch.object(chat_assets, "BASE_DIR", tmp),
+                mock.patch.object(api_server, "ConfigManager", FakeConfigManager),
+                mock.patch.object(api_server, "ChatGenerationTask", StreamingFakeTask),
+            ):
+                client = TestClient(api_server.app)
+                created = client.post(
+                    "/api/chat/tabs",
+                    json={"name": "StreamTab", "web_context": {"topUrl": "https://www.cottongen.org"}},
+                )
+                self.assertEqual(created.status_code, 200)
+                tab_id = created.json()["id"]
+
+                with client.stream(
+                    "POST",
+                    f"/api/chat/tabs/{tab_id}/messages/stream",
+                    json={"prompt": "帮我选基因组库"},
+                ) as resp:
+                    self.assertEqual(resp.status_code, 200)
+                    self.assertIn("text/event-stream", resp.headers.get("content-type", ""))
+                    events = []
+                    for line in resp.iter_lines():
+                        if isinstance(line, bytes):
+                            line = line.decode("utf-8")
+                        if line.startswith("data:"):
+                            events.append(json.loads(line[5:].strip()))
+
+                statuses = [e.get("phase") for e in events if e.get("event") == "status"]
+                self.assertIn("thinking", statuses)
+                self.assertIn("connecting", statuses)
+                self.assertTrue(any(e.get("event") == "clear_status" for e in events))
+
+                reasoning_acc = "".join(e.get("reasoning", "") for e in events if e.get("event") == "delta")
+                content_acc = "".join(e.get("content", "") for e in events if e.get("event") == "delta")
+                self.assertEqual(reasoning_acc, "先分析页面表单")
+                self.assertIn("推荐使用 TM-1 v2.1。", content_acc)
+
+                done_ev = next(e for e in events if e.get("event") == "done")
+                self.assertTrue(done_ev["result"]["ok"])
+                self.assertEqual(done_ev["result"]["message"]["web_guide_plan"]["summary"], "选择基因组")
+
+                persisted = client.get(f"/api/chat/tabs/{tab_id}").json()
+                self.assertEqual(len(persisted["messages"]), 2)
             bridge._chat_tool = prev_tool
             bridge._dispatcher = prev_disp
 

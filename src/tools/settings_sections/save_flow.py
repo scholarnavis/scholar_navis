@@ -191,7 +191,37 @@ class SaveFlowMixin:
         self._language_changed_on_save = (
             new_language != self.config.user_settings.get("language", AUTO))
 
+        api_host = (
+            self.input_api_host.text().strip() or "127.0.0.1"
+            if hasattr(self, "input_api_host")
+            else str(self.config.user_settings.get("api_server_host", "127.0.0.1") or "127.0.0.1")
+        )
+        try:
+            api_port = (
+                int(self.input_api_port.text().strip())
+                if hasattr(self, "input_api_port") and self.input_api_port.text().strip()
+                else int(self.config.user_settings.get("api_server_port", 48600))
+            )
+        except (ValueError, TypeError):
+            api_port = 48600
+        if not (1 <= api_port <= 65535):
+            api_port = 48600
+        api_key = (
+            self.input_api_key.text().strip()
+            if hasattr(self, "input_api_key")
+            else str(self.config.user_settings.get("api_server_key", "") or "")
+        )
+        api_auto_start = (
+            bool(self.chk_api_auto_start.isChecked())
+            if hasattr(self, "chk_api_auto_start")
+            else bool(self.config.user_settings.get("api_server_auto_start", True))
+        )
+
         self.config.user_settings.update({
+            "api_server_auto_start": api_auto_start,
+            "api_server_host": api_host,
+            "api_server_port": api_port,
+            "api_server_key": api_key,
             "proxy_mode": new_proxy_mode,
             "proxy_url": new_proxy_url,
             "journal_use_proxy": self.chk_journal_proxy.isChecked(),

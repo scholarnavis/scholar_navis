@@ -1004,15 +1004,13 @@ def _resolve_main_and_trans_configs(provider_id: Optional[str] = None, model: Op
     return config_mgr, main_config, trans_config
 
 
-def _run_headless_tab_message(
+def _prepare_headless_tab_task(
     tab_id: str,
     body: TabMessageRequest,
     extra_instruction: str,
-) -> Dict[str, Any]:
+):
     from src.api.gui_chat_bridge import GuiChatBridge
     from src.core import chat_session
-    from src.core.follow_ups import split_follow_ups
-    from src.core.web_guide_sync import parse_web_guide_plan, render_plan_markdown
 
     _active_id, entries = chat_session.load_manifest()
     tab_entry = next((e for e in entries if e["id"] == tab_id), None)
@@ -1062,47 +1060,22 @@ def _run_headless_tab_message(
     task_id = f"sync-{uuid.uuid4().hex[:8]}"
     worker = ChatGenerationTask(task_id, task_queue, task_kwargs)
     threading.Thread(target=worker.run, daemon=True).start()
+    return bridge, tab_name, history, task_queue
 
-    answer_final_text = ""
-    answer_refs = []
-    ask_user_payload = None
-    usage_stats = None
-    collected_tokens: List[str] = []
 
-    while True:
-        try:
-            msg_data = task_queue.get(timeout=300)
-        except queue.Empty:
-            raise OpenAIException("Timed out waiting for headless Scholar Navis generation.", status_code=504)
-
-        state = msg_data.get("state")
-        event_payload = msg_data.get("payload")
-
-        if isinstance(event_payload, dict):
-            ev = event_payload.get("event")
-            if ev == "answer_final":
-                answer_final_text = str(event_payload.get("text") or "")
-                answer_refs = event_payload.get("references") or []
-            elif ev == "ask_user":
-                ask_user_payload = event_payload.get("data")
-            elif ev == "usage":
-                usage_stats = {
-                    "prompt_tokens": int(event_payload.get("prompt_tokens", 0) or 0),
-                    "completion_tokens": int(event_payload.get("completion_tokens", 0) or 0),
-                    "estimated": bool(event_payload.get("estimated", False)),
-                    "elapsed_ms": event_payload.get("elapsed_ms"),
-                }
-
-        if state == TaskState.SUCCESS.value:
-            raw_text = answer_final_text or str(msg_data.get("payload") or "") or "".join(collected_tokens)
-            break
-        if state == TaskState.FAILED.value:
-            err_msg = str(msg_data.get("msg") or "Headless generation failed")
-            raise OpenAIException(err_msg, status_code=500, error_type="upstream_server_error")
-        if msg_data.get("type") == "state" and msg_data.get("progress") == -1:
-            tok = str(msg_data.get("msg") or "")
-            if tok and tok not in ("[CLEAR_SEARCH]", "[START_LLM_NETWORK]"):
-                collected_tokens.append(tok)
+def _finalize_headless_tab_message(
+    bridge,
+    tab_id: str,
+    tab_name: str,
+    history: List[Dict[str, Any]],
+    raw_text: str,
+    answer_refs: list,
+    ask_user_payload: Optional[Dict[str, Any]],
+    usage_stats: Optional[Dict[str, Any]],
+) -> Dict[str, Any]:
+    from src.core import chat_session
+    from src.core.follow_ups import split_follow_ups
+    from src.core.web_guide_sync import parse_web_guide_plan, render_plan_markdown
 
     if ask_user_payload and not str(raw_text).strip():
         q_text = str(ask_user_payload.get("question") or "请补充确认信息")
@@ -1146,6 +1119,61 @@ def _run_headless_tab_message(
         "sync_version": sync_ver,
         "message": api_msgs[0] if api_msgs else assistant_entry,
     }
+
+
+def _run_headless_tab_message(
+    tab_id: str,
+    body: TabMessageRequest,
+    extra_instruction: str,
+) -> Dict[str, Any]:
+    bridge, tab_name, history, task_queue = _prepare_headless_tab_task(
+        tab_id, body, extra_instruction
+    )
+
+    answer_final_text = ""
+    answer_refs = []
+    ask_user_payload = None
+    usage_stats = None
+    collected_tokens: List[str] = []
+
+    while True:
+        try:
+            msg_data = task_queue.get(timeout=300)
+        except queue.Empty:
+            raise OpenAIException("Timed out waiting for headless Scholar Navis generation.", status_code=504)
+
+        state = msg_data.get("state")
+        event_payload = msg_data.get("payload")
+
+        if isinstance(event_payload, dict):
+            ev = event_payload.get("event")
+            if ev == "answer_final":
+                answer_final_text = str(event_payload.get("text") or "")
+                answer_refs = event_payload.get("references") or []
+            elif ev == "ask_user":
+                ask_user_payload = event_payload.get("data")
+            elif ev == "usage":
+                usage_stats = {
+                    "prompt_tokens": int(event_payload.get("prompt_tokens", 0) or 0),
+                    "completion_tokens": int(event_payload.get("completion_tokens", 0) or 0),
+                    "estimated": bool(event_payload.get("estimated", False)),
+                    "elapsed_ms": event_payload.get("elapsed_ms"),
+                }
+
+        if state == TaskState.SUCCESS.value:
+            raw_text = answer_final_text or str(msg_data.get("payload") or "") or "".join(collected_tokens)
+            break
+        if state == TaskState.FAILED.value:
+            err_msg = str(msg_data.get("msg") or "Headless generation failed")
+            raise OpenAIException(err_msg, status_code=500, error_type="upstream_server_error")
+        if msg_data.get("type") == "state" and msg_data.get("progress") == -1:
+            tok = str(msg_data.get("msg") or "")
+            if tok and tok not in ("[CLEAR_SEARCH]", "[START_LLM_NETWORK]"):
+                collected_tokens.append(tok)
+
+    return _finalize_headless_tab_message(
+        bridge, tab_id, tab_name, history, raw_text, answer_refs, ask_user_payload, usage_stats
+    )
 
 
 @app.get(
@@ -1287,11 +1315,210 @@ async def api_send_tab_message(
     return await asyncio.to_thread(_run_headless_tab_message, tab_id, body, extra_instruction)
 
 
+def _format_sse(payload: Dict[str, Any]) -> str:
+    return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+
+
+@app.post(
+    "/api/chat/tabs/{tab_id}/messages/stream",
+    tags=["Chat Sync"],
+    summary="Stream a synchronized Scholar Navis chat turn via SSE",
+)
+async def api_stream_tab_message(
+    tab_id: str,
+    body: TabMessageRequest,
+    request: Request,
+    api_key: str = Depends(verify_api_key),
+):
+    from src.api.gui_chat_bridge import GuiChatBridge
+    from src.core import chat_session
+    from src.core.web_guide_sync import build_web_guide_instruction
+
+    if not chat_session.is_valid_tab_id(tab_id):
+        raise OpenAIException("Invalid tab_id format.", status_code=400)
+
+    bridge = GuiChatBridge.instance()
+    has_ctx = bool(body.web_context) or bool(chat_session.load_tab_payload(tab_id, "web_guide_context"))
+    use_tools = bool(body.use_academic_agent) or bool(body.use_external_tools)
+    extra_instruction = build_web_guide_instruction(use_tools=use_tools) if has_ctx else ""
+
+    if bridge.is_gui_attached():
+        turn_id, _evt, stream_q = await asyncio.to_thread(
+            bridge.start_message_in_gui_tab_stream,
+            tab_id,
+            body.prompt,
+            display_text=body.display_text or body.prompt,
+            page_context=body.web_context,
+            use_academic_agent=bool(body.use_academic_agent),
+            use_external_tools=bool(body.use_external_tools),
+            extra_instruction=extra_instruction,
+        )
+
+        async def _gui_sse_gen():
+            yield _format_sse({"event": "status", "phase": "thinking"})
+            deadline = time.monotonic() + 300.0
+            try:
+                while time.monotonic() < deadline:
+                    if await request.is_disconnected():
+                        break
+                    try:
+                        item = await asyncio.to_thread(stream_q.get, True, 0.2)
+                    except queue.Empty:
+                        continue
+                    yield _format_sse(item)
+                    if item.get("event") in ("done", "error"):
+                        break
+                else:
+                    yield _format_sse({"event": "error", "error": "Timed out waiting for Scholar Navis response."})
+            finally:
+                bridge.pop_turn_result(turn_id)
+
+        return StreamingResponse(_gui_sse_gen(), media_type="text/event-stream")
+
+    # Headless mode streaming
+    bridge, tab_name, history, task_queue = await asyncio.to_thread(
+        _prepare_headless_tab_task, tab_id, body, extra_instruction
+    )
+
+    async def _headless_sse_gen():
+        splitter = ThinkStreamSplitter()
+        answer_final_text = ""
+        answer_refs = []
+        ask_user_payload = None
+        usage_stats = None
+        collected_tokens: List[str] = []
+        yield _format_sse({"event": "status", "phase": "thinking"})
+        deadline = time.monotonic() + 300.0
+
+        while time.monotonic() < deadline:
+            if await request.is_disconnected():
+                return
+            try:
+                msg_data = await asyncio.to_thread(task_queue.get, True, 0.2)
+            except queue.Empty:
+                continue
+
+            state = msg_data.get("state")
+            event_payload = msg_data.get("payload")
+            if isinstance(event_payload, dict):
+                ev = event_payload.get("event")
+                if ev == "answer_final":
+                    answer_final_text = str(event_payload.get("text") or "")
+                    answer_refs = event_payload.get("references") or []
+                elif ev == "ask_user":
+                    ask_user_payload = event_payload.get("data")
+                    yield _format_sse({"event": "status", "phase": "awaiting_user_input"})
+                elif ev == "usage":
+                    usage_stats = {
+                        "prompt_tokens": int(event_payload.get("prompt_tokens", 0) or 0),
+                        "completion_tokens": int(event_payload.get("completion_tokens", 0) or 0),
+                        "estimated": bool(event_payload.get("estimated", False)),
+                        "elapsed_ms": event_payload.get("elapsed_ms"),
+                    }
+
+            if state == TaskState.SUCCESS.value:
+                tail_r, tail_c = splitter.flush()
+                if tail_r or tail_c:
+                    yield _format_sse({"event": "delta", "reasoning": tail_r, "content": tail_c})
+                raw_text = answer_final_text or str(msg_data.get("payload") or "") or "".join(collected_tokens)
+                result = await asyncio.to_thread(
+                    _finalize_headless_tab_message,
+                    bridge, tab_id, tab_name, history, raw_text, answer_refs, ask_user_payload, usage_stats,
+                )
+                yield _format_sse({"event": "done", "result": result})
+                return
+
+            if state == TaskState.FAILED.value:
+                err_msg = str(msg_data.get("msg") or "Headless generation failed")
+                yield _format_sse({"event": "error", "error": err_msg})
+                return
+
+            if msg_data.get("type") == "state" and msg_data.get("progress") == -1:
+                tok = str(msg_data.get("msg") or "")
+                if not tok:
+                    continue
+                if tok.strip() in ("Initializing...", "Initializing"):
+                    yield _format_sse({"event": "status", "phase": "thinking"})
+                    continue
+                if tok == "[CLEAR_SEARCH]":
+                    yield _format_sse({"event": "clear_status"})
+                    continue
+                if tok == "[START_LLM_NETWORK]":
+                    yield _format_sse({"event": "status", "phase": "connecting"})
+                    continue
+                collected_tokens.append(tok)
+                r_part, c_part = splitter.feed(tok)
+                if r_part or c_part:
+                    yield _format_sse({"event": "delta", "reasoning": r_part, "content": c_part})
+
+        yield _format_sse({"event": "error", "error": "Timed out waiting for headless Scholar Navis generation."})
+
+    return StreamingResponse(_headless_sse_gen(), media_type="text/event-stream")
+
+
 # ==========================================
-# Thread Launcher
+# Thread Launcher & Port Probe
 # ==========================================
+DEFAULT_API_PORT = 48600
 _bg_server_lock = threading.Lock()
 _bg_server_started = False
+_bg_server_host: Optional[str] = None
+_bg_server_port: Optional[int] = None
+
+
+def get_embedded_server_address() -> Optional[tuple]:
+    """Return ``(host, port)`` if the embedded API server is currently running."""
+    with _bg_server_lock:
+        if _bg_server_started and _bg_server_port is not None:
+            return (_bg_server_host or "127.0.0.1", _bg_server_port)
+        return None
+
+
+def check_port_availability(host: str, port: int) -> Dict[str, Any]:
+    """Probe whether ``(host, port)`` is free, used by this app's embedded server, or occupied."""
+    import socket
+
+    bind_host = str(host or "127.0.0.1").strip() or "127.0.0.1"
+    try:
+        port_num = int(port)
+    except (ValueError, TypeError):
+        return {"available": False, "status": "invalid", "host": bind_host, "port": 0}
+    if port_num < 1 or port_num > 65535:
+        return {"available": False, "status": "invalid", "host": bind_host, "port": port_num}
+
+    active = get_embedded_server_address()
+    if active is not None:
+        active_host, active_port = active
+        if active_port == port_num and (
+            active_host == bind_host or active_host == "0.0.0.0" or bind_host == "0.0.0.0"
+        ):
+            return {"available": True, "status": "self", "host": bind_host, "port": port_num}
+
+    probe_target = "127.0.0.1" if bind_host in ("0.0.0.0", "::", "") else bind_host
+    conn_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    conn_sock.settimeout(0.25)
+    try:
+        if conn_sock.connect_ex((probe_target, port_num)) == 0:
+            return {"available": False, "status": "occupied", "host": bind_host, "port": port_num}
+    except OSError:
+        pass
+    finally:
+        conn_sock.close()
+
+    bind_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        bind_sock.bind((bind_host, port_num))
+        return {"available": True, "status": "free", "host": bind_host, "port": port_num}
+    except OSError as exc:
+        return {
+            "available": False,
+            "status": "occupied",
+            "host": bind_host,
+            "port": port_num,
+            "error": str(exc),
+        }
+    finally:
+        bind_sock.close()
 
 
 class _DaemonUvicornServer(uvicorn.Server):
@@ -1302,7 +1529,7 @@ class _DaemonUvicornServer(uvicorn.Server):
 
 def start_server_in_background() -> bool:
     """Start the local HTTP API server on a daemon thread (used by GUI mode)."""
-    global _bg_server_started
+    global _bg_server_started, _bg_server_host, _bg_server_port
     with _bg_server_lock:
         if _bg_server_started:
             return True
@@ -1312,9 +1539,9 @@ def start_server_in_background() -> bool:
         config_mgr = ConfigManager()
         host = str(config_mgr.user_settings.get("api_server_host", "127.0.0.1") or "127.0.0.1")
         try:
-            port = int(config_mgr.user_settings.get("api_server_port", 8000))
+            port = int(config_mgr.user_settings.get("api_server_port", DEFAULT_API_PORT))
         except (ValueError, TypeError):
-            port = 8000
+            port = DEFAULT_API_PORT
 
         probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         try:
@@ -1336,6 +1563,8 @@ def start_server_in_background() -> bool:
 
         threading.Thread(target=_serve, name="scholar-navis-api-bridge", daemon=True).start()
         _bg_server_started = True
+        _bg_server_host = host
+        _bg_server_port = port
         logger.info(f"Embedded HTTP API bridge started at http://{host}:{port}")
         return True
 
@@ -1344,9 +1573,9 @@ def run_server():
     config_mgr = ConfigManager()
     host = config_mgr.user_settings.get("api_server_host", "127.0.0.1")
     try:
-        port = int(config_mgr.user_settings.get("api_server_port", 8000))
+        port = int(config_mgr.user_settings.get("api_server_port", DEFAULT_API_PORT))
     except (ValueError, TypeError):
-        port = 8000
+        port = DEFAULT_API_PORT
     api_key = config_mgr.user_settings.get("api_server_key", "").strip()
 
     logger.info(f"Starting Standalone API Server on {host}:{port}")

@@ -2,16 +2,42 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+  DEFAULT_LLM_SETTINGS,
+  ThinkTagStreamSplitter,
   activateScholarTab,
   clearScholarTab,
   createScholarTab,
   fetchScholarTabState,
   fetchScholarTabs,
   requestChatCompletion,
+  requestChatCompletionStream,
   saveScholarWebContext,
   sendScholarTabMessage,
+  sendScholarTabMessageStream,
   testBackendConnection,
 } from '../shared/llm_client.js';
+
+function makeSseResponse(lines) {
+  const encoder = new TextEncoder();
+  const body = new ReadableStream({
+    start(controller) {
+      for (const chunk of lines) {
+        controller.enqueue(encoder.encode(chunk));
+      }
+      controller.close();
+    },
+  });
+  return {
+    ok: true,
+    status: 200,
+    headers: new Headers({ 'content-type': 'text/event-stream; charset=utf-8' }),
+    body,
+  };
+}
+
+test('DEFAULT_LLM_SETTINGS uses port 48600', () => {
+  assert.equal(DEFAULT_LLM_SETTINGS.scholarBaseUrl, 'http://127.0.0.1:48600');
+});
 
 test('llm_client supports Scholar Navis local HTTP API with academic loop disabled', async () => {
   const calls = [];
@@ -44,7 +70,7 @@ test('llm_client supports Scholar Navis local HTTP API with academic loop disabl
   };
 
   const conn = await testBackendConnection(
-    { backend: 'scholar_navis', scholarBaseUrl: 'http://127.0.0.1:8000/' },
+    { backend: 'scholar_navis', scholarBaseUrl: 'http://127.0.0.1:48600/' },
     mockFetch
   );
   assert.equal(conn.ok, true);
@@ -54,7 +80,7 @@ test('llm_client supports Scholar Navis local HTTP API with academic loop disabl
   assert.match(conn.message, /桌面 GUI 实时联动/);
 
   const out = await requestChatCompletion(
-    { backend: 'scholar_navis', scholarBaseUrl: 'http://127.0.0.1:8000', scholarProviderId: 'p1' },
+    { backend: 'scholar_navis', scholarBaseUrl: 'http://127.0.0.1:48600', scholarProviderId: 'p1' },
     [{ role: 'user', content: 'hi' }],
     {},
     mockFetch
@@ -72,7 +98,7 @@ test('llm_client Scholar Navis two-way tab sync endpoints format requests proper
   const calls = [];
   const settings = {
     backend: 'scholar_navis',
-    scholarBaseUrl: 'http://127.0.0.1:8000/',
+    scholarBaseUrl: 'http://127.0.0.1:48600/',
     scholarApiKey: 'secret-token',
     scholarProviderId: 'p1',
     scholarModel: 'deepseek-chat',
@@ -185,4 +211,129 @@ test('llm_client formats OpenAI and Gemini REST payloads properly', async () => 
   assert.equal(gm, 'gemini-ok');
   assert.equal(lastPayload.body.systemInstruction.parts[0].text, 'sys rule');
   assert.equal(lastPayload.body.contents[0].role, 'user');
+});
+
+test('ThinkTagStreamSplitter handles partial tags and native reasoning', () => {
+  const splitter = new ThinkTagStreamSplitter();
+  const a = splitter.feedChunk('', '<thi');
+  const b = splitter.feedChunk('', 'nk>分析页面</thi');
+  const c = splitter.feedChunk('', 'nk>最终结果');
+  const d = splitter.flush();
+
+  const reasoning = a.reasoning + b.reasoning + c.reasoning + d.reasoning;
+  const content = a.content + b.content + c.content + d.content;
+  assert.equal(reasoning, '分析页面');
+  assert.equal(content, '最终结果');
+
+  const native = splitter.feedChunk('原生推理', '');
+  const ans = splitter.feedChunk('', '正文');
+  assert.equal(native.reasoning, '原生推理');
+  assert.equal(ans.content, '正文');
+});
+
+test('requestChatCompletionStream supports OpenAI SSE, Gemini SSE, and JSON fallback', async () => {
+  // 1. OpenAI SSE with reasoning_content + <think> tags + final answer
+  const openaiSse = makeSseResponse([
+    'data: {"choices":[{"delta":{"reasoning_content":"step1 "}}]}\n\n',
+    'data: {"choices":[{"delta":{"content":"<think>step2</think>hello "}}]}\n\n',
+    'data: {"choices":[{"delta":{"content":"world"}}]}\n\n',
+    'data: [DONE]\n\n',
+  ]);
+  const oaEvents = [];
+  const oaText = await requestChatCompletionStream(
+    { backend: 'openai', openaiBaseUrl: 'https://api.example.com/v1', openaiApiKey: 'k1', openaiModel: 'm1' },
+    [{ role: 'user', content: 'hi' }],
+    {},
+    (ev) => oaEvents.push(ev),
+    async () => openaiSse
+  );
+  assert.equal(oaText, 'hello world');
+  assert.equal(oaEvents.map((e) => e.reasoning || '').join(''), 'step1 step2');
+  assert.equal(oaEvents.map((e) => e.content || '').join(''), 'hello world');
+
+  // 2. Gemini SSE with thought parts
+  let geminiUrl = '';
+  const geminiSse = makeSseResponse([
+    'data: {"candidates":[{"content":{"parts":[{"thought":true,"text":"plan "}]}}]}\n\n',
+    'data: {"candidates":[{"content":{"parts":[{"text":"gemini-stream"}]}}]}\n\n',
+  ]);
+  const gmEvents = [];
+  const gmText = await requestChatCompletionStream(
+    { backend: 'gemini', geminiApiKey: 'gk', geminiModel: 'gemini-2.5-flash' },
+    [{ role: 'user', content: 'hi' }],
+    {},
+    (ev) => gmEvents.push(ev),
+    async (url) => {
+      geminiUrl = url;
+      return geminiSse;
+    }
+  );
+  assert.match(geminiUrl, /:streamGenerateContent\?alt=sse/);
+  assert.equal(gmText, 'gemini-stream');
+  assert.equal(gmEvents.map((e) => e.reasoning || '').join(''), 'plan ');
+
+  // 3. Non-SSE JSON fallback when upstream ignores stream=true
+  const fallbackEvents = [];
+  const fbText = await requestChatCompletionStream(
+    { backend: 'openai', openaiBaseUrl: 'https://api.example.com/v1', openaiApiKey: 'k1', openaiModel: 'm1' },
+    [{ role: 'user', content: 'hi' }],
+    {},
+    (ev) => fallbackEvents.push(ev),
+    async () => ({
+      ok: true,
+      status: 200,
+      headers: new Headers({ 'content-type': 'application/json' }),
+      json: async () => ({ choices: [{ message: { content: 'json-fallback' } }] }),
+    })
+  );
+  assert.equal(fbText, 'json-fallback');
+  assert.equal(fallbackEvents.map((e) => e.content || '').join(''), 'json-fallback');
+});
+
+test('sendScholarTabMessageStream handles SSE chunks and 404 fallback', async () => {
+  const settings = {
+    backend: 'scholar_navis',
+    scholarBaseUrl: 'http://127.0.0.1:48600',
+  };
+  const sseChunks = [];
+  const res = await sendScholarTabMessageStream(
+    settings,
+    'tab-1',
+    { prompt: 'hi', useAcademicAgent: true },
+    (ev) => sseChunks.push(ev),
+    async () =>
+      makeSseResponse([
+        'data: {"event":"status","phase":"thinking"}\n\n',
+        'data: {"event":"delta","reasoning":"分析","content":""}\n\n',
+        'data: {"event":"delta","reasoning":"","content":"回答"}\n\n',
+        'data: {"event":"done","result":{"ok":true,"sync_version":5,"message":{"role":"assistant","content":"回答"}}}\n\n',
+      ])
+  );
+  assert.equal(res.ok, true);
+  assert.equal(res.sync_version, 5);
+  assert.equal(sseChunks[0].type, 'status');
+  assert.equal(sseChunks[1].reasoning, '分析');
+  assert.equal(sseChunks[2].content, '回答');
+
+  // 404 on /messages/stream seamlessly falls back to /messages
+  const calls = [];
+  const fbRes = await sendScholarTabMessageStream(
+    settings,
+    'tab-1',
+    { prompt: 'hi' },
+    () => {},
+    async (url) => {
+      calls.push(url);
+      if (url.endsWith('/messages/stream')) {
+        return { ok: false, status: 404, headers: new Headers(), text: async () => 'Not Found' };
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ ok: true, sync_version: 6, message: { role: 'assistant', content: 'legacy' } }),
+      };
+    }
+  );
+  assert.equal(calls.length, 2);
+  assert.equal(fbRes.sync_version, 6);
 });

@@ -476,3 +476,102 @@ class EnvSectionMixin:
             accent=tm.color('accent'), bold=strong_weight_css()))
 
     # ---------- API Server ----------
+    def init_api_server_section(self):
+        """Local HTTP API Server & browser extension two-way sync settings."""
+        from PySide6.QtGui import QIntValidator
+        from src.api.api_server import DEFAULT_API_PORT
+
+        group = QGroupBox(tr("Local API Server (OpenAI Compatible)"))
+        layout = QFormLayout(group)
+        layout.setLabelAlignment(Qt.AlignRight)
+
+        self.chk_api_auto_start = QCheckBox(
+            tr("Auto-start local API & browser sync bridge on launch")
+        )
+        self.chk_api_auto_start.setChecked(
+            bool(self.config.user_settings.get("api_server_auto_start", True))
+        )
+
+        self.input_api_host = QLineEdit()
+        self.input_api_host.setPlaceholderText(tr("e.g., 127.0.0.1 or 0.0.0.0"))
+        self.input_api_host.setText(
+            str(self.config.user_settings.get("api_server_host", "127.0.0.1") or "127.0.0.1")
+        )
+
+        port_row = QHBoxLayout()
+        port_row.setSpacing(8)
+        self.input_api_port = QLineEdit()
+        self.input_api_port.setPlaceholderText(tr("Default: 48600"))
+        self.input_api_port.setValidator(QIntValidator(1, 65535, self.input_api_port))
+        try:
+            saved_port = int(self.config.user_settings.get("api_server_port", DEFAULT_API_PORT))
+        except (ValueError, TypeError):
+            saved_port = DEFAULT_API_PORT
+        if not (1 <= saved_port <= 65535):
+            saved_port = DEFAULT_API_PORT
+        self.input_api_port.setText(str(saved_port))
+
+        self.btn_check_api_port = QPushButton(tr("Check Port"))
+        self.btn_check_api_port.setCursor(Qt.PointingHandCursor)
+        self.btn_check_api_port.clicked.connect(self._on_check_api_port)
+
+        port_row.addWidget(self.input_api_port, stretch=1)
+        port_row.addWidget(self.btn_check_api_port)
+
+        self.lbl_api_port_status = QLabel("")
+        self.lbl_api_port_status.setWordWrap(True)
+        self.lbl_api_port_status.setVisible(False)
+
+        self.input_api_key = HoverRevealLineEdit()
+        self.input_api_key.setPlaceholderText(
+            tr("Set a custom API Key to secure your local endpoint (Optional)")
+        )
+        self.input_api_key.setText(str(self.config.user_settings.get("api_server_key", "") or ""))
+
+        self.lbl_api_server_hint = QLabel(
+            tr(
+                "<i>API Server runs in the background. It shares all active models, RAG, and "
+                "MCP settings with the GUI. Restart the application to apply port/host changes.</i>"
+            )
+        )
+        self.lbl_api_server_hint.setWordWrap(True)
+        ThemeManager().apply_class(self.lbl_api_server_hint, "hint")
+
+        layout.addRow("", self.chk_api_auto_start)
+        layout.addRow(tr("Host Address:"), self.input_api_host)
+        layout.addRow(tr("Server Port:"), port_row)
+        layout.addRow("", self.lbl_api_port_status)
+        layout.addRow(tr("Access Key:"), self.input_api_key)
+        layout.addRow("", self.lbl_api_server_hint)
+
+        self.layout.addWidget(group)
+
+    def _on_check_api_port(self):
+        from src.api.api_server import check_port_availability
+
+        tm = ThemeManager()
+        host = (self.input_api_host.text().strip() or "127.0.0.1") if hasattr(self, "input_api_host") else "127.0.0.1"
+        raw_port = self.input_api_port.text().strip() if hasattr(self, "input_api_port") else ""
+        try:
+            port_val = int(raw_port)
+        except ValueError:
+            port_val = 0
+
+        res = check_port_availability(host, port_val)
+        status = res.get("status")
+        if status == "self":
+            color = tm.color("success")
+            msg = tr("Port {port} is currently active (Scholar Navis bridge).").format(port=res["port"])
+        elif status == "free":
+            color = tm.color("success")
+            msg = tr("Port {port} is available.").format(port=res["port"])
+        elif status == "occupied":
+            color = tm.color("danger")
+            msg = tr("Port {port} is already in use by another process.").format(port=res["port"])
+        else:
+            color = tm.color("warning")
+            msg = tr("Please enter a valid port number (1-65535).")
+
+        self.lbl_api_port_status.setStyleSheet(f"color: {color}; font-size: 11px;")
+        self.lbl_api_port_status.setText(msg)
+        self.lbl_api_port_status.setVisible(True)

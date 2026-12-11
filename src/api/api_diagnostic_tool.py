@@ -3,7 +3,7 @@ import json
 import sys
 
 # --- API Configuration Parameters ---
-BASE_URL = "http://127.0.0.1:8000"
+BASE_URL = "http://127.0.0.1:48600"
 HEADERS = {"Content-Type": "application/json"}
 HEADERS["Authorization"] = "Bearer 123456"
 

@@ -402,15 +402,21 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
 
         # ================= 设置页：本地 API 服务器 =================
         "Local API Server (OpenAI Compatible)": "本地 API 服务器（OpenAI 兼容）",
+        "Auto-start local API & browser sync bridge on launch": "启动时自动运行本地 API 与浏览器同步桥接",
         "Host Address:": "主机地址：",
         "Server Port:": "服务端口：",
         "Access Key:": "访问密钥：",
         "e.g., 127.0.0.1 or 0.0.0.0": "例如：127.0.0.1 或 0.0.0.0",
-        "Default: 8000": "默认：8000",
+        "Default: 48600": "默认：48600",
+        "Check Port": "检测端口",
+        "Port {port} is currently active (Scholar Navis bridge).": "端口 {port} 当前正由 Scholar Navis 桥接服务使用（可用）。",
+        "Port {port} is available.": "端口 {port} 可用。",
+        "Port {port} is already in use by another process.": "端口 {port} 已被其他进程占用，请更换端口。",
+        "Please enter a valid port number (1-65535).": "请输入有效的端口号（1–65535）。",
         "Set a custom API Key to secure your local endpoint (Optional)":
             "设置自定义 API 密钥以保护本地端点（可选）",
-        "💡 <i>API Server runs in the background. It shares all active models, RAG, and MCP settings with the GUI. Restart the application to apply port/host changes.</i>":
-            "💡 <i>API 服务器在后台运行，与 GUI 共享所有已启用模型、RAG 与 MCP 设置。修改端口/主机后需重启应用才会生效。</i>",
+        "<i>API Server runs in the background. It shares all active models, RAG, and MCP settings with the GUI. Restart the application to apply port/host changes.</i>":
+            "<i>API 服务器在后台运行，与 GUI 共享所有已启用模型、RAG 与 MCP 设置。修改端口/主机后需重启应用才会生效。</i>",
 
         # ================= 设置页：应用接口（API 密钥） =================
         "Application Interface (API Keys)": "应用接口（API 密钥）",

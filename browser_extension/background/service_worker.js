@@ -1,5 +1,5 @@
 // MV3 Background Service Worker: multi-frame aggregation, universal crawl cache,
-// cross-page / new-tab / iframe guide state machine, and Scholar Navis tab sync
+// cross-page / new-tab / iframe guide state machine, streaming port, and Scholar Navis tab sync
 
 import { crawlSite } from '../shared/site_crawler.js';
 import { mergeFrameSnapshots } from '../shared/form_analyzer.js';
@@ -21,8 +21,10 @@ import {
   fetchScholarTabState,
   fetchScholarTabs,
   requestChatCompletion,
+  requestChatCompletionStream,
   saveScholarWebContext,
   sendScholarTabMessage,
+  sendScholarTabMessageStream,
   testBackendConnection,
 } from '../shared/llm_client.js';
 
@@ -237,6 +239,85 @@ chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
   setTimeout(() => {
     highlightCurrentStepOnTab(tabId, res.state).catch(() => {});
   }, 350);
+});
+
+// Persistent Port bridge for real-time streaming (keeps MV3 worker alive during SSE)
+chrome.runtime.onConnect.addListener((port) => {
+  if (port.name !== 'navis_stream') return;
+  let disconnected = false;
+  port.onDisconnect.addListener(() => {
+    disconnected = true;
+  });
+
+  const safePost = (payload) => {
+    if (disconnected) return;
+    try {
+      port.postMessage(payload);
+    } catch {
+      disconnected = true;
+    }
+  };
+
+  port.onMessage.addListener(async (msg) => {
+    if (!msg || typeof msg !== 'object') return;
+    try {
+      if (msg.type === 'NAVIS_LLM_CHAT_STREAM') {
+        const settings = await getSavedSettings(msg.settings);
+        const content = await requestChatCompletionStream(
+          settings,
+          msg.messages,
+          msg.options || {},
+          (chunk) => {
+            if (chunk.type === 'status') {
+              safePost({ type: 'status', phase: chunk.phase, detail: chunk.detail });
+            } else if (chunk.type === 'delta') {
+              safePost({
+                type: 'chunk',
+                reasoning: chunk.reasoning || '',
+                content: chunk.content || '',
+              });
+            }
+          }
+        );
+        safePost({ type: 'done', content });
+        return;
+      }
+
+      if (msg.type === 'NAVIS_SCHOLAR_SEND_IN_TAB_STREAM') {
+        const settings = await getSavedSettings(msg.settings);
+        const result = await sendScholarTabMessageStream(
+          settings,
+          msg.tabId,
+          {
+            prompt: msg.prompt,
+            displayText: msg.displayText,
+            webContext: msg.webContext || null,
+            useAcademicAgent: Boolean(msg.useAcademicAgent),
+            useExternalTools: Boolean(msg.useExternalTools),
+          },
+          (chunk) => {
+            if (chunk.type === 'status') {
+              safePost({ type: 'status', phase: chunk.phase, detail: chunk.detail });
+            } else if (chunk.type === 'clear_status') {
+              safePost({ type: 'clear_status' });
+            } else if (chunk.type === 'delta') {
+              safePost({
+                type: 'chunk',
+                reasoning: chunk.reasoning || '',
+                content: chunk.content || '',
+              });
+            }
+          }
+        );
+        safePost({ type: 'done', result });
+        return;
+      }
+
+      safePost({ type: 'error', error: `Unknown stream message type: ${msg.type}` });
+    } catch (err) {
+      safePost({ type: 'error', error: err?.message || String(err) });
+    }
+  });
 });
 
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {

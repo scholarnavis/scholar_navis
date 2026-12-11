@@ -185,6 +185,51 @@
         box-shadow: 0 8px 20px rgba(0,0,0,0.22);
         pointer-events: none;
       }
+      @media (prefers-color-scheme: dark) {
+        .bubble {
+          background: #1e293b;
+          color: #f1f5f9;
+          border-color: #334155;
+          box-shadow: 0 14px 36px rgba(0, 0, 0, 0.5);
+        }
+        .badge {
+          background: rgba(59, 130, 246, 0.18);
+          color: #93c5fd;
+          border-color: rgba(59, 130, 246, 0.35);
+        }
+        .close-btn {
+          color: #94a3b8;
+        }
+        .close-btn:hover {
+          background: #334155;
+          color: #f8fafc;
+        }
+        .title {
+          color: #f8fafc;
+        }
+        .instruction {
+          color: #cbd5e1;
+        }
+        .value-box {
+          background: #0f172a;
+          border-color: #3b82f6;
+        }
+        .value-text {
+          color: #93c5fd;
+        }
+        .btn {
+          background: #0f172a;
+          border-color: #475569;
+          color: #e2e8f0;
+        }
+        .btn:hover:not(:disabled) {
+          background: #334155;
+        }
+        .toast {
+          background: #f1f5f9;
+          color: #0f172a;
+        }
+      }
     `;
 
     backdropTop = document.createElement('div');
@@ -379,7 +424,10 @@
 
     const closeBtn = document.createElement('button');
     closeBtn.className = 'close-btn';
-    closeBtn.textContent = '×';
+    closeBtn.style.display = 'inline-flex';
+    closeBtn.style.alignItems = 'center';
+    closeBtn.style.justifyContent = 'center';
+    closeBtn.innerHTML = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>';
     closeBtn.title = '关闭高亮';
     closeBtn.addEventListener('click', () => {
       chrome.runtime.sendMessage({ type: 'NAVIS_GUIDE_ACTION', action: 'stop' });
@@ -435,7 +483,14 @@
     const nextBtn = document.createElement('button');
     nextBtn.className = 'btn btn-primary';
     const isLast = activeStepIndex + 1 >= (activeTotalSteps || 1);
-    nextBtn.textContent = isLast ? '完成引导' : '下一步 →';
+    nextBtn.style.display = 'inline-flex';
+    nextBtn.style.alignItems = 'center';
+    nextBtn.style.gap = '4px';
+    if (isLast) {
+      nextBtn.textContent = '完成引导';
+    } else {
+      nextBtn.innerHTML = '<span>下一步</span><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>';
+    }
     nextBtn.addEventListener('click', () => {
       chrome.runtime.sendMessage({ type: 'NAVIS_GUIDE_ACTION', action: 'next' });
     });

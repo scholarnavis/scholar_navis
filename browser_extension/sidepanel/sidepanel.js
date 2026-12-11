@@ -4,9 +4,11 @@ import {
   summarizeWebContextForTab,
 } from '../shared/form_analyzer.js';
 import { getCurrentStep } from '../shared/guide_state_machine.js';
+import { createSvgIcon } from '../shared/icons.js';
 import { DEFAULT_LLM_SETTINGS } from '../shared/llm_client.js';
 
 const SETTINGS_KEY = 'navis_llm_settings';
+const THEME_KEY = 'navis_theme';
 const SCHOLAR_TAB_KEY = 'navis_scholar_tab_id';
 const SCHOLAR_TOOLS_KEY = 'navis_scholar_use_tools';
 const STANDALONE_HISTORY_KEY = 'navis_standalone_history';
@@ -15,6 +17,7 @@ const state = {
   snapshot: null,
   siteIndex: null,
   guideState: null,
+  theme: 'auto',
   settings: { ...DEFAULT_LLM_SETTINGS },
   history: [], // { role, content, ... }
   busy: false,
@@ -29,6 +32,8 @@ const state = {
 };
 
 const els = {
+  chatView: document.getElementById('chatView'),
+  settingsView: document.getElementById('settingsView'),
   pageDomain: document.getElementById('pageDomain'),
   chipMenus: document.getElementById('chipMenus'),
   chipForms: document.getElementById('chipForms'),
@@ -49,7 +54,7 @@ const els = {
   indexList: document.getElementById('indexList'),
   btnSettingsToggle: document.getElementById('btnSettingsToggle'),
   btnCloseSettings: document.getElementById('btnCloseSettings'),
-  settingsDrawer: document.getElementById('settingsDrawer'),
+  cfgTheme: document.getElementById('cfgTheme'),
   cfgBackend: document.getElementById('cfgBackend'),
   panelScholar: document.getElementById('panelScholar'),
   panelOpenai: document.getElementById('panelOpenai'),
@@ -89,6 +94,38 @@ function isScholarBackend() {
   return (state.settings?.backend || 'scholar_navis') === 'scholar_navis';
 }
 
+function applyTheme(theme) {
+  const mode = theme === 'light' || theme === 'dark' ? theme : 'auto';
+  state.theme = mode;
+  if (mode === 'light' || mode === 'dark') {
+    document.documentElement.setAttribute('data-theme', mode);
+  } else {
+    document.documentElement.removeAttribute('data-theme');
+  }
+}
+
+function setSendButtonState(busy, label = '发送引导请求') {
+  els.btnSend.disabled = Boolean(busy);
+  const icon = createSvgIcon(busy ? 'loader' : 'send', {
+    size: 13,
+    className: busy ? 'svg-spin' : '',
+  });
+  const span = document.createElement('span');
+  span.textContent = label;
+  els.btnSend.replaceChildren(icon, span);
+}
+
+function openSettingsView(open) {
+  const showSettings = Boolean(open);
+  els.indexDrawer.classList.add('hidden');
+  if (showSettings) {
+    populateSettingsForm(state.settings);
+    if (els.cfgTheme) els.cfgTheme.value = state.theme || 'auto';
+  }
+  els.chatView.classList.toggle('hidden', showSettings);
+  els.settingsView.classList.toggle('hidden', !showSettings);
+}
+
 function sendBg(msg) {
   return new Promise((resolve) => {
     chrome.runtime.sendMessage(msg, (res) => {
@@ -98,6 +135,54 @@ function sendBg(msg) {
         resolve(res || { ok: false, error: 'Empty response' });
       }
     });
+  });
+}
+
+function sendBgStream(msg, { onStatus, onClearStatus, onChunk } = {}) {
+  return new Promise((resolve, reject) => {
+    let port;
+    try {
+      port = chrome.runtime.connect({ name: 'navis_stream' });
+    } catch (err) {
+      reject(err);
+      return;
+    }
+
+    let settled = false;
+    const finish = (fn, value) => {
+      if (settled) return;
+      settled = true;
+      try {
+        port.disconnect();
+      } catch {
+        // ignore
+      }
+      fn(value);
+    };
+
+    port.onMessage.addListener((ev) => {
+      if (!ev || typeof ev !== 'object') return;
+      if (ev.type === 'status') {
+        onStatus?.(ev.phase || 'thinking', ev.detail || '');
+      } else if (ev.type === 'clear_status') {
+        onClearStatus?.();
+      } else if (ev.type === 'chunk') {
+        onChunk?.(ev.reasoning || '', ev.content || '');
+      } else if (ev.type === 'done') {
+        finish(resolve, ev);
+      } else if (ev.type === 'error') {
+        finish(reject, new Error(ev.error || '流式请求失败'));
+      }
+    });
+
+    port.onDisconnect.addListener(() => {
+      if (!settled) {
+        const errMsg = chrome.runtime.lastError?.message || '流式连接已断开';
+        finish(reject, new Error(errMsg));
+      }
+    });
+
+    port.postMessage(msg);
   });
 }
 
@@ -326,6 +411,35 @@ function renderMarkdownSafe(container, rawText) {
   flushList();
 }
 
+function splitPreviewForStreaming(rawContent) {
+  const txt = String(rawContent || '');
+  const trimmed = txt.trimStart();
+  if (!trimmed) {
+    return { prose: '', generatingGuideJson: false };
+  }
+  if (trimmed.startsWith('{')) {
+    return { prose: '', generatingGuideJson: true };
+  }
+  const fenceMatch = /```\s*json\b[\s\S]*$/i.exec(txt);
+  if (fenceMatch) {
+    const fenceBody = fenceMatch[0].replace(/^```\s*json\b/i, '').trimStart();
+    if (!fenceBody || fenceBody.startsWith('{')) {
+      return {
+        prose: txt.slice(0, fenceMatch.index).trimEnd(),
+        generatingGuideJson: true,
+      };
+    }
+  }
+  const partialFence = /```(?:j|js|jso)$/i.exec(txt);
+  if (partialFence) {
+    return {
+      prose: txt.slice(0, partialFence.index).trimEnd(),
+      generatingGuideJson: false,
+    };
+  }
+  return { prose: txt, generatingGuideJson: false };
+}
+
 // =========================================================================
 // Top Status / Index / Guide Stepper Rendering
 // =========================================================================
@@ -352,7 +466,7 @@ function updateStatusChips() {
   els.chipFrames.textContent = `Frame ${snap.frameCount || 0}`;
 
   if (state.siteIndex?.toolCount) {
-    const expiredTag = state.siteIndex.expired ? ' (已过期)' : '';
+    const expiredTag = state.siteIndex.expired ? ' · 已过期' : '';
     els.chipIndex.textContent = `索引 ${state.siteIndex.toolCount} 项${expiredTag}`;
   } else {
     els.chipIndex.textContent = '索引: 未扫描';
@@ -507,6 +621,8 @@ function populateSettingsForm(cfg) {
     } else {
       existing.selected = true;
     }
+  } else {
+    els.cfgScholarProvider.value = '';
   }
   els.cfgOpenaiUrl.value = cfg.openaiBaseUrl || DEFAULT_LLM_SETTINGS.openaiBaseUrl;
   els.cfgOpenaiKey.value = cfg.openaiApiKey || '';
@@ -520,10 +636,17 @@ function populateSettingsForm(cfg) {
 async function loadSettings() {
   const res = await chrome.storage.local.get([
     SETTINGS_KEY,
+    THEME_KEY,
     SCHOLAR_TAB_KEY,
     SCHOLAR_TOOLS_KEY,
     STANDALONE_HISTORY_KEY,
   ]);
+  const savedTheme = res[THEME_KEY] || 'auto';
+  applyTheme(savedTheme);
+  if (els.cfgTheme) {
+    els.cfgTheme.value = state.theme;
+  }
+
   state.settings = { ...DEFAULT_LLM_SETTINGS, ...(res[SETTINGS_KEY] || {}) };
   state.selectedScholarTabId = res[SCHOLAR_TAB_KEY] || null;
   if (typeof res[SCHOLAR_TOOLS_KEY] === 'boolean') {
@@ -542,10 +665,28 @@ async function loadSettings() {
 }
 
 // =========================================================================
-// Chat Rendering (Both Plain Markdown & Structured Interactive Plans)
+// Chat Rendering & Streaming Card
 // =========================================================================
 function clearChatMessagesDom() {
   els.chatContainer.querySelectorAll('.msg').forEach((n) => n.remove());
+}
+
+function scrollChatToBottomIfNear() {
+  const c = els.chatContainer;
+  const distFromBottom = c.scrollHeight - c.scrollTop - c.clientHeight;
+  if (distFromBottom < 120) {
+    c.scrollTop = c.scrollHeight;
+  }
+}
+
+function createSectionTitle(iconName, text) {
+  const title = document.createElement('div');
+  title.className = 'section-title';
+  title.appendChild(createSvgIcon(iconName, { size: 13 }));
+  const span = document.createElement('span');
+  span.textContent = text;
+  title.appendChild(span);
+  return title;
 }
 
 function appendUserMessage(text) {
@@ -569,19 +710,166 @@ function appendErrorMessage(text) {
 function appendPendingMessage(text) {
   const div = document.createElement('div');
   div.className = 'msg msg-assistant msg-pending';
-  div.textContent = text;
+
+  const bar = document.createElement('div');
+  bar.className = 'stream-thinking-bar';
+  bar.style.padding = '0';
+  bar.appendChild(createSvgIcon('loader', { size: 13, className: 'svg-spin' }));
+
+  const span = document.createElement('span');
+  span.textContent = text;
+  bar.appendChild(span);
+
+  const dots = document.createElement('span');
+  dots.className = 'thinking-dots';
+  dots.append(document.createElement('i'), document.createElement('i'), document.createElement('i'));
+  bar.appendChild(dots);
+
+  div.appendChild(bar);
   els.chatContainer.appendChild(div);
   els.chatContainer.scrollTop = els.chatContainer.scrollHeight;
+}
+
+function createStreamingAssistantCard(initialStatusText = '正在思考并分析网页...') {
+  els.welcomeCard?.classList.add('hidden');
+  const card = document.createElement('div');
+  card.className = 'msg msg-assistant';
+
+  const thinkingBar = document.createElement('div');
+  thinkingBar.className = 'stream-thinking-bar';
+  thinkingBar.appendChild(createSvgIcon('loader', { size: 13, className: 'svg-spin' }));
+
+  const statusText = document.createElement('span');
+  statusText.textContent = initialStatusText;
+  thinkingBar.appendChild(statusText);
+
+  const dots = document.createElement('span');
+  dots.className = 'thinking-dots';
+  dots.append(document.createElement('i'), document.createElement('i'), document.createElement('i'));
+  thinkingBar.appendChild(dots);
+
+  const thinkPanel = document.createElement('details');
+  thinkPanel.className = 'think-panel hidden';
+  const thinkSummary = document.createElement('summary');
+  thinkSummary.appendChild(createSvgIcon('sparkles', { size: 12 }));
+  const thinkLabel = document.createElement('span');
+  thinkLabel.textContent = '思考过程';
+  thinkSummary.appendChild(thinkLabel);
+  const thinkBody = document.createElement('pre');
+  thinkBody.className = 'think-body';
+  thinkPanel.appendChild(thinkSummary);
+  thinkPanel.appendChild(thinkBody);
+
+  const mdBody = document.createElement('div');
+  mdBody.className = 'msg-markdown';
+
+  const guideHint = document.createElement('div');
+  guideHint.className = 'stream-guide-hint hidden';
+  guideHint.appendChild(createSvgIcon('loader', { size: 12, className: 'svg-spin' }));
+  const guideHintText = document.createElement('span');
+  guideHintText.textContent = '正在生成操作引导步骤...';
+  guideHint.appendChild(guideHintText);
+
+  card.appendChild(thinkingBar);
+  card.appendChild(thinkPanel);
+  card.appendChild(mdBody);
+  card.appendChild(guideHint);
+
+  els.chatContainer.appendChild(card);
+  els.chatContainer.scrollTop = els.chatContainer.scrollHeight;
+
+  let accReasoning = '';
+  let accContent = '';
+  let userClickedThink = false;
+  let autoCollapsedThink = false;
+  let renderTimer = null;
+
+  thinkSummary.addEventListener('click', () => {
+    userClickedThink = true;
+  });
+
+  const renderBodyNow = () => {
+    renderTimer = null;
+    const { prose, generatingGuideJson } = splitPreviewForStreaming(accContent);
+    if (prose) {
+      renderMarkdownSafe(mdBody, prose);
+    } else {
+      mdBody.replaceChildren();
+    }
+    guideHint.classList.toggle('hidden', !generatingGuideJson);
+    scrollChatToBottomIfNear();
+  };
+
+  const scheduleRender = () => {
+    if (renderTimer !== null) return;
+    renderTimer = setTimeout(renderBodyNow, 50);
+  };
+
+  return {
+    setStatus(phase, detail = '') {
+      thinkingBar.classList.remove('hidden');
+      if (detail) {
+        statusText.textContent = phase === 'tool' ? `正在调用工具: ${detail}` : detail;
+        return;
+      }
+      const phaseMap = {
+        connecting: '正在连接模型...',
+        thinking: '正在思考并分析网页...',
+        tool: '正在调用科研工具...',
+        awaiting_user_input: '等待补充确认...',
+        answering: '正在输出回答...',
+      };
+      statusText.textContent = phaseMap[phase] || '正在生成回复...';
+    },
+    clearStatus() {
+      statusText.textContent = '正在输出回答...';
+    },
+    appendChunk(reasoning = '', content = '') {
+      if (reasoning) {
+        accReasoning += reasoning;
+        thinkPanel.classList.remove('hidden');
+        thinkBody.textContent = accReasoning;
+        thinkBody.scrollTop = thinkBody.scrollHeight;
+        if (!userClickedThink && !accContent.trim()) {
+          thinkPanel.open = true;
+        }
+        statusText.textContent = '正在深度思考...';
+      }
+      if (content) {
+        accContent += content;
+        if (!userClickedThink && !autoCollapsedThink) {
+          thinkPanel.open = false;
+          autoCollapsedThink = true;
+        }
+        statusText.textContent = '正在生成回复...';
+        scheduleRender();
+      }
+    },
+    getAccumulated() {
+      return { reasoning: accReasoning, content: accContent };
+    },
+    flush() {
+      if (renderTimer !== null) {
+        clearTimeout(renderTimer);
+        renderTimer = null;
+      }
+      renderBodyNow();
+    },
+    remove() {
+      if (renderTimer !== null) {
+        clearTimeout(renderTimer);
+        renderTimer = null;
+      }
+      card.remove();
+    },
+  };
 }
 
 function appendCitedSourcesSection(card, citedSources) {
   if (!Array.isArray(citedSources) || citedSources.length === 0) return;
   const sec = document.createElement('div');
   sec.className = 'card-section';
-  const title = document.createElement('div');
-  title.className = 'section-title';
-  title.textContent = `📚 引用来源（${citedSources.length}）`;
-  sec.appendChild(title);
+  sec.appendChild(createSectionTitle('book', `引用来源 · ${citedSources.length}`));
 
   const row = document.createElement('div');
   row.className = 'cited-sources-row';
@@ -610,10 +898,26 @@ function appendAssistantMarkdownMessage(text, citedSources = []) {
   els.chatContainer.scrollTop = els.chatContainer.scrollHeight;
 }
 
-function appendAssistantPlan(plan, citedSources = []) {
+function appendAssistantPlan(plan, citedSources = [], reasoning = '') {
   els.welcomeCard?.classList.add('hidden');
   const card = document.createElement('div');
   card.className = 'msg msg-assistant';
+
+  if (reasoning && reasoning.trim()) {
+    const thinkPanel = document.createElement('details');
+    thinkPanel.className = 'think-panel';
+    const summary = document.createElement('summary');
+    summary.appendChild(createSvgIcon('sparkles', { size: 12 }));
+    const lbl = document.createElement('span');
+    lbl.textContent = '思考过程';
+    summary.appendChild(lbl);
+    const body = document.createElement('pre');
+    body.className = 'think-body';
+    body.textContent = reasoning.trim();
+    thinkPanel.appendChild(summary);
+    thinkPanel.appendChild(body);
+    card.appendChild(thinkPanel);
+  }
 
   const reply = document.createElement('div');
   reply.className = 'msg-markdown';
@@ -624,10 +928,7 @@ function appendAssistantPlan(plan, citedSources = []) {
   if (plan.recommended_tool && (plan.recommended_tool.url || plan.recommended_tool.title)) {
     const sec = document.createElement('div');
     sec.className = 'card-section';
-    const title = document.createElement('div');
-    title.className = 'section-title';
-    title.textContent = '🎯 推荐工具入口';
-    sec.appendChild(title);
+    sec.appendChild(createSectionTitle('target', '推荐工具入口'));
 
     const box = document.createElement('div');
     box.className = 'tool-rec-box';
@@ -667,10 +968,7 @@ function appendAssistantPlan(plan, citedSources = []) {
   if (plan.field_recommendations?.length) {
     const sec = document.createElement('div');
     sec.className = 'card-section';
-    const title = document.createElement('div');
-    title.className = 'section-title';
-    title.textContent = '🧪 表单与下拉选项建议';
-    sec.appendChild(title);
+    sec.appendChild(createSectionTitle('flask', '表单与下拉选项建议'));
 
     for (const rec of plan.field_recommendations) {
       const item = document.createElement('div');
@@ -755,10 +1053,8 @@ function appendAssistantPlan(plan, citedSources = []) {
     headerRow.style.alignItems = 'center';
     headerRow.style.marginBottom = '6px';
 
-    const title = document.createElement('div');
-    title.className = 'section-title';
+    const title = createSectionTitle('sparkles', `分步高亮引导 · ${plan.guide_steps.length} 步`);
     title.style.marginBottom = '0';
-    title.textContent = `✨ 分步高亮引导（${plan.guide_steps.length} 步）`;
 
     const startAllBtn = document.createElement('button');
     startAllBtn.className = 'mini-btn mini-btn-primary';
@@ -843,7 +1139,11 @@ function renderStandaloneHistory() {
       appendUserMessage(m.content || '');
     } else if (m.role === 'assistant') {
       if (m.web_guide_plan) {
-        appendAssistantPlan({ ...m.web_guide_plan, reply: m.content || m.web_guide_plan.reply || '' });
+        appendAssistantPlan(
+          { ...m.web_guide_plan, reply: m.content || m.web_guide_plan.reply || '' },
+          [],
+          m.reasoning || ''
+        );
       } else {
         appendAssistantMarkdownMessage(m.content || '');
       }
@@ -901,7 +1201,7 @@ function renderSyncedMessages(tabState) {
   }
 
   if (tabState?.is_generating) {
-    appendPendingMessage('Scholar Navis 正在生成回复（桌面端与扩展将自动保持同步）...');
+    appendPendingMessage('Scholar Navis 正在生成回复，桌面端与扩展自动同步');
   }
 }
 
@@ -958,15 +1258,17 @@ async function refreshScholarTabs({ autoLoad = true, activateInGui = false } = {
   if (state.scholarTabs.length === 0) {
     const emptyOpt = document.createElement('option');
     emptyOpt.value = '';
-    emptyOpt.textContent = '(无标签页，发送时自动新建)';
+    emptyOpt.textContent = '暂无标签页，发送时自动新建';
     els.scholarTabSelect.appendChild(emptyOpt);
   } else {
     for (const t of state.scholarTabs) {
       const opt = document.createElement('option');
       opt.value = t.id;
-      const webTag = t.has_web_context ? ' 🌐' : '';
-      const genTag = t.is_generating ? ' ⏳' : '';
-      opt.textContent = `${t.name} (${t.message_count})${webTag}${genTag}`;
+      const tags = [];
+      if (t.has_web_context) tags.push('网页');
+      if (t.is_generating) tags.push('生成中');
+      const suffix = tags.length ? ` · ${tags.join('/')}` : '';
+      opt.textContent = `${t.name} [${t.message_count}]${suffix}`;
       els.scholarTabSelect.appendChild(opt);
     }
   }
@@ -989,14 +1291,14 @@ async function refreshScholarTabs({ autoLoad = true, activateInGui = false } = {
 function startPollingLoop() {
   if (state.pollTimer) clearInterval(state.pollTimer);
   state.pollTimer = setInterval(() => {
-    if (!state.busy && !document.hidden && isScholarBackend()) {
+    if (!state.busy && !document.hidden && isScholarBackend() && els.settingsView.classList.contains('hidden')) {
       refreshScholarTabs({ autoLoad: true, activateInGui: false }).catch(() => {});
     }
   }, 2500);
 }
 
 // =========================================================================
-// Sending Queries (Synced Scholar Navis Mode vs Standalone Mode)
+// Sending Queries (Streaming in Both Synced & Standalone Modes)
 // =========================================================================
 async function handleSendQuery(overrideQuery = null) {
   if (state.busy) return;
@@ -1005,10 +1307,12 @@ async function handleSendQuery(overrideQuery = null) {
 
   if (!overrideQuery) els.userInput.value = '';
   state.busy = true;
-  els.btnSend.disabled = true;
-  els.btnSend.textContent = isScholarBackend() ? '同步生成中...' : '分析网页中...';
+  setSendButtonState(true, isScholarBackend() ? '同步生成中...' : '分析网页中...');
 
   appendUserMessage(query);
+  const streamCard = createStreamingAssistantCard(
+    isScholarBackend() ? '正在连接 Scholar Navis...' : '正在思考并分析网页...'
+  );
 
   try {
     await refreshSnapshot();
@@ -1031,24 +1335,33 @@ async function handleSendQuery(overrideQuery = null) {
         await refreshScholarTabs({ autoLoad: false });
       }
 
-      const sendRes = await sendBg({
-        type: 'NAVIS_SCHOLAR_SEND_IN_TAB',
-        settings: state.settings,
-        tabId: state.selectedScholarTabId,
-        prompt: query,
-        displayText: query,
-        webContext,
-        useAcademicAgent: state.useScholarTools,
-        useExternalTools: false,
-      });
-      if (!sendRes.ok || !sendRes.result) {
-        throw new Error(sendRes.error || 'Scholar Navis 生成失败');
+      const streamRes = await sendBgStream(
+        {
+          type: 'NAVIS_SCHOLAR_SEND_IN_TAB_STREAM',
+          settings: state.settings,
+          tabId: state.selectedScholarTabId,
+          prompt: query,
+          displayText: query,
+          webContext,
+          useAcademicAgent: state.useScholarTools,
+          useExternalTools: false,
+        },
+        {
+          onStatus: (phase, detail) => streamCard.setStatus(phase, detail),
+          onClearStatus: () => streamCard.clearStatus(),
+          onChunk: (reasoning, content) => streamCard.appendChunk(reasoning, content),
+        }
+      );
+
+      if (!streamRes?.result) {
+        throw new Error('Scholar Navis 生成失败');
       }
 
+      streamCard.remove();
       const tabState = await loadScholarTab(state.selectedScholarTabId, { forceRender: true });
       await refreshScholarTabs({ autoLoad: false });
 
-      const replyMsg = sendRes.result.message || {};
+      const replyMsg = streamRes.result.message || {};
       let plan = replyMsg.web_guide_plan || null;
       if (!plan && replyMsg.content) {
         const parsed = parseGuideResponse(replyMsg.content);
@@ -1077,7 +1390,7 @@ async function handleSendQuery(overrideQuery = null) {
       return;
     }
 
-    // Standalone OpenAI / Gemini mode (local to extension)
+    // Standalone OpenAI / Gemini mode (local to extension with SSE streaming)
     if (!state.snapshot) {
       throw new Error('未能读取当前网页 DOM，请确认当前标签页为常规 http/https 网页并重试。');
     }
@@ -1090,28 +1403,40 @@ async function handleSendQuery(overrideQuery = null) {
       activeGuide: state.guideState,
     });
 
-    const llmRes = await sendBg({
-      type: 'NAVIS_LLM_CHAT',
-      settings: state.settings,
-      messages,
-    });
-    if (!llmRes.ok) {
-      throw new Error(llmRes.error || 'AI 响应失败');
+    const streamRes = await sendBgStream(
+      {
+        type: 'NAVIS_LLM_CHAT_STREAM',
+        settings: state.settings,
+        messages,
+      },
+      {
+        onStatus: (phase, detail) => streamCard.setStatus(phase, detail),
+        onClearStatus: () => streamCard.clearStatus(),
+        onChunk: (reasoning, content) => streamCard.appendChunk(reasoning, content),
+      }
+    );
+
+    const acc = streamCard.getAccumulated();
+    const rawContent = streamRes?.content || acc.content;
+    if (!rawContent) {
+      throw new Error('AI 响应为空');
     }
 
-    const plan = parseGuideResponse(llmRes.content);
+    streamCard.remove();
+    const plan = parseGuideResponse(rawContent);
     state.lastPlan = plan;
     state.history.push({ role: 'user', content: query });
     state.history.push({
       role: 'assistant',
       content: plan.reply,
+      reasoning: acc.reasoning || undefined,
       web_guide_plan:
         plan.guide_steps.length || plan.field_recommendations.length || plan.recommended_tool
           ? plan
           : undefined,
     });
     await chrome.storage.local.set({ [STANDALONE_HISTORY_KEY]: state.history.slice(-40) });
-    appendAssistantPlan(plan);
+    appendAssistantPlan(plan, [], acc.reasoning);
 
     if (plan.guide_steps?.length && plan.guide_steps[0].selector) {
       const startRes = await sendBg({ type: 'NAVIS_START_GUIDE', plan });
@@ -1121,11 +1446,11 @@ async function handleSendQuery(overrideQuery = null) {
       }
     }
   } catch (err) {
+    streamCard.remove();
     appendErrorMessage(`请求失败: ${err?.message || err}`);
   } finally {
     state.busy = false;
-    els.btnSend.disabled = false;
-    els.btnSend.textContent = '发送引导请求';
+    setSendButtonState(false, '发送引导请求');
   }
 }
 
@@ -1244,19 +1569,20 @@ els.chkScholarTools.addEventListener('change', async () => {
 });
 
 els.btnIndexToggle.addEventListener('click', () => {
-  els.settingsDrawer.classList.add('hidden');
   els.indexDrawer.classList.toggle('hidden');
   renderIndexList();
 });
 els.btnCloseIndex.addEventListener('click', () => els.indexDrawer.classList.add('hidden'));
 els.indexFilterInput.addEventListener('input', renderIndexList);
 
-els.btnSettingsToggle.addEventListener('click', () => {
-  els.indexDrawer.classList.add('hidden');
-  els.settingsDrawer.classList.toggle('hidden');
-});
-els.btnCloseSettings.addEventListener('click', () => els.settingsDrawer.classList.add('hidden'));
+els.btnSettingsToggle.addEventListener('click', () => openSettingsView(true));
+els.btnCloseSettings.addEventListener('click', () => openSettingsView(false));
 els.cfgBackend.addEventListener('change', toggleBackendPanels);
+els.cfgTheme?.addEventListener('change', async () => {
+  const mode = els.cfgTheme.value || 'auto';
+  applyTheme(mode);
+  await chrome.storage.local.set({ [THEME_KEY]: state.theme });
+});
 
 els.btnTestConn.addEventListener('click', async () => {
   const cfg = readSettingsForm();
@@ -1278,14 +1604,17 @@ els.btnTestConn.addEventListener('click', async () => {
     els.cfgScholarProvider.replaceChildren();
     const defOpt = document.createElement('option');
     defOpt.value = '';
-    defOpt.textContent = '(使用服务端当前激活配置)';
+    defOpt.textContent = '默认激活配置源';
     els.cfgScholarProvider.appendChild(defOpt);
 
     for (const p of info.providers) {
       const opt = document.createElement('option');
       opt.value = p.id;
-      opt.textContent = `${p.name}${p.is_active ? ' [当前激活]' : ''}`;
+      opt.textContent = `${p.name}${p.is_active ? ' · 当前激活' : ''}`;
       els.cfgScholarProvider.appendChild(opt);
+    }
+    if (cfg.scholarProviderId) {
+      els.cfgScholarProvider.value = cfg.scholarProviderId;
     }
     if (info.activeProvider && !els.cfgScholarModel.value.trim()) {
       els.cfgScholarModel.value = info.activeProvider.current_model || '';
@@ -1301,8 +1630,13 @@ els.btnTestConn.addEventListener('click', async () => {
 
 els.btnSaveSettings.addEventListener('click', async () => {
   const cfg = readSettingsForm();
+  const nextTheme = els.cfgTheme?.value || state.theme || 'auto';
+  applyTheme(nextTheme);
   state.settings = cfg;
-  await chrome.storage.local.set({ [SETTINGS_KEY]: cfg });
+  await chrome.storage.local.set({
+    [SETTINGS_KEY]: cfg,
+    [THEME_KEY]: state.theme,
+  });
   els.settingsStatus.className = 'settings-status ok';
   els.settingsStatus.textContent = '设置已保存。';
   updateScholarSyncUi();

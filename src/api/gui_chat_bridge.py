@@ -4,13 +4,15 @@ from __future__ import annotations
 
 import concurrent.futures
 import logging
+import queue
 import threading
 import uuid
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Callable, Dict, Optional, Tuple
 
 from PySide6.QtCore import QObject, Qt, QTimer, Signal, Slot
 
 from src.core import chat_session
+from src.core.think_tags import ThinkStreamSplitter
 
 logger = logging.getLogger("API.GuiChatBridge")
 
@@ -127,11 +129,61 @@ class GuiChatBridge:
         with self._state_lock:
             return self._tab_versions.get(tab_id, 0)
 
-    def register_turn_waiter(self, turn_id: str) -> threading.Event:
+    def register_turn_waiter(self, turn_id: str, *, with_stream: bool = False) -> threading.Event:
         evt = threading.Event()
+        stream_q = queue.Queue() if with_stream else None
+        splitter = ThinkStreamSplitter() if with_stream else None
         with self._state_lock:
-            self._pending_turns[turn_id] = {"event": evt, "result": None}
+            self._pending_turns[turn_id] = {
+                "event": evt,
+                "result": None,
+                "stream_queue": stream_q,
+                "splitter": splitter,
+            }
         return evt
+
+    def get_turn_stream_queue(self, turn_id: str) -> Optional[queue.Queue]:
+        with self._state_lock:
+            slot = self._pending_turns.get(turn_id)
+            return slot.get("stream_queue") if slot else None
+
+    def emit_turn_status(self, turn_id: Optional[str], phase: str, detail: str = "") -> None:
+        if not turn_id:
+            return
+        with self._state_lock:
+            slot = self._pending_turns.get(turn_id)
+            stream_q = slot.get("stream_queue") if slot else None
+        if stream_q is not None:
+            stream_q.put({"event": "status", "phase": phase, "detail": detail})
+
+    def emit_turn_token(self, turn_id: Optional[str], token: str) -> None:
+        if not turn_id or not token:
+            return
+        with self._state_lock:
+            slot = self._pending_turns.get(turn_id)
+            if slot is None or slot.get("stream_queue") is None:
+                return
+            stream_q = slot["stream_queue"]
+            splitter: Optional[ThinkStreamSplitter] = slot.get("splitter")
+
+        stripped = token.strip()
+        if stripped in ("Initializing...", "Initializing"):
+            stream_q.put({"event": "status", "phase": "thinking"})
+            return
+        if token == "[CLEAR_SEARCH]":
+            stream_q.put({"event": "clear_status"})
+            return
+        if token == "[START_LLM_NETWORK]":
+            stream_q.put({"event": "status", "phase": "connecting"})
+            return
+
+        if splitter is not None:
+            reasoning, content = splitter.feed(token)
+        else:
+            reasoning, content = "", token
+
+        if reasoning or content:
+            stream_q.put({"event": "delta", "reasoning": reasoning, "content": content})
 
     def complete_turn_waiter(self, turn_id: Optional[str], payload: Dict[str, Any]) -> None:
         if not turn_id:
@@ -141,6 +193,17 @@ class GuiChatBridge:
             if slot is None:
                 return
             slot["result"] = payload
+            stream_q = slot.get("stream_queue")
+            splitter: Optional[ThinkStreamSplitter] = slot.get("splitter")
+            if stream_q is not None:
+                if splitter is not None:
+                    tail_r, tail_c = splitter.flush()
+                    if tail_r or tail_c:
+                        stream_q.put({"event": "delta", "reasoning": tail_r, "content": tail_c})
+                if payload.get("ok"):
+                    stream_q.put({"event": "done", "result": payload})
+                else:
+                    stream_q.put({"event": "error", "error": str(payload.get("error") or "Generation failed")})
             slot["event"].set()
 
     def pop_turn_result(self, turn_id: str) -> Optional[Dict[str, Any]]:
@@ -310,7 +373,7 @@ class GuiChatBridge:
             out.append(item)
         return out
 
-    def send_message_in_gui_tab(
+    def _dispatch_turn_to_gui(
         self,
         tab_id: str,
         prompt: str,
@@ -320,14 +383,14 @@ class GuiChatBridge:
         use_academic_agent: Optional[bool] = None,
         use_external_tools: Optional[bool] = None,
         extra_instruction: str = "",
-        timeout: float = 300.0,
-    ) -> Dict[str, Any]:
-        """Dispatch a turn inside a live GUI ChatConversation and await completion."""
+        with_stream: bool = False,
+    ) -> Tuple[str, threading.Event, Optional[queue.Queue]]:
         if isinstance(page_context, dict) and page_context:
             chat_session.save_tab_payload(tab_id, "web_guide_context", page_context)
 
         turn_id = f"bridge-{uuid.uuid4().hex[:12]}"
-        evt = self.register_turn_waiter(turn_id)
+        evt = self.register_turn_waiter(turn_id, with_stream=with_stream)
+        stream_q = self.get_turn_stream_queue(turn_id)
 
         def _launch_on_main():
             ct = self._chat_tool
@@ -335,7 +398,6 @@ class GuiChatBridge:
             if tab is None:
                 self.complete_turn_waiter(turn_id, {"ok": False, "error": f"Tab '{tab_id}' not found"})
                 return
-            # Ensure prefetched or disk history is populated before building UI if conv is absent
             if tab.get("conv") is None and tab.get("messages") is None:
                 tab["messages"] = chat_session.load_tab(tab_id)
             ct.activate_tab(tab_id)
@@ -372,6 +434,55 @@ class GuiChatBridge:
             _try_send(0)
 
         self._run_main(_launch_on_main)
+        return turn_id, evt, stream_q
+
+    def start_message_in_gui_tab_stream(
+        self,
+        tab_id: str,
+        prompt: str,
+        *,
+        display_text: Optional[str] = None,
+        page_context: Optional[Dict[str, Any]] = None,
+        use_academic_agent: Optional[bool] = None,
+        use_external_tools: Optional[bool] = None,
+        extra_instruction: str = "",
+    ) -> Tuple[str, threading.Event, queue.Queue]:
+        turn_id, evt, stream_q = self._dispatch_turn_to_gui(
+            tab_id,
+            prompt,
+            display_text=display_text,
+            page_context=page_context,
+            use_academic_agent=use_academic_agent,
+            use_external_tools=use_external_tools,
+            extra_instruction=extra_instruction,
+            with_stream=True,
+        )
+        assert stream_q is not None
+        return turn_id, evt, stream_q
+
+    def send_message_in_gui_tab(
+        self,
+        tab_id: str,
+        prompt: str,
+        *,
+        display_text: Optional[str] = None,
+        page_context: Optional[Dict[str, Any]] = None,
+        use_academic_agent: Optional[bool] = None,
+        use_external_tools: Optional[bool] = None,
+        extra_instruction: str = "",
+        timeout: float = 300.0,
+    ) -> Dict[str, Any]:
+        """Dispatch a turn inside a live GUI ChatConversation and await completion."""
+        turn_id, evt, _ = self._dispatch_turn_to_gui(
+            tab_id,
+            prompt,
+            display_text=display_text,
+            page_context=page_context,
+            use_academic_agent=use_academic_agent,
+            use_external_tools=use_external_tools,
+            extra_instruction=extra_instruction,
+            with_stream=False,
+        )
         finished = evt.wait(timeout=timeout)
         result = self.pop_turn_result(turn_id)
         if not finished or result is None:

@@ -243,11 +243,11 @@ def render_plan_markdown(plan: Dict[str, Any], prose_prefix: str = "") -> str:
         menu = rec_tool.get("menu_path") or ""
         link_part = f"[{title}]({url})" if url else f"**{title}**"
         menu_part = f"（菜单路径：`{menu}`）" if menu else ""
-        lines.append(f"### 🎯 推荐网页入口\n- {link_part}{menu_part}")
+        lines.append(f"### 推荐网页入口\n- {link_part}{menu_part}")
 
     field_recs = plan.get("field_recommendations") or []
     if field_recs:
-        sec = ["### 🧪 表单参数建议"]
+        sec = ["### 表单参数建议"]
         for r in field_recs:
             label = r.get("field_label") or r.get("selector") or "参数"
             val = r.get("recommended_label") or r.get("recommended_value") or ""
@@ -257,7 +257,7 @@ def render_plan_markdown(plan: Dict[str, Any], prose_prefix: str = "") -> str:
 
     steps = plan.get("guide_steps") or []
     if steps:
-        sec = ["### ✨ 操作引导步骤"]
+        sec = ["### 操作引导步骤"]
         for i, s in enumerate(steps, 1):
             stitle = s.get("title") or f"步骤 {i}"
             sinst = s.get("instruction") or ""
@@ -265,5 +265,3 @@ def render_plan_markdown(plan: Dict[str, Any], prose_prefix: str = "") -> str:
         lines.append("\n".join(sec))
 
     return "\n\n".join(part for part in lines if part).strip()
-
-

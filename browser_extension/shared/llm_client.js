@@ -1,8 +1,8 @@
-// Unified LLM & Scholar Navis Tab Sync Client
+// Unified LLM & Scholar Navis Tab Sync Client (Streaming + Non-Streaming)
 
 export const DEFAULT_LLM_SETTINGS = {
   backend: 'scholar_navis', // 'scholar_navis' | 'openai' | 'gemini'
-  scholarBaseUrl: 'http://127.0.0.1:8000',
+  scholarBaseUrl: 'http://127.0.0.1:48600',
   scholarApiKey: '',
   scholarProviderId: '',
   scholarModel: '',
@@ -39,6 +39,153 @@ async function readErrorBody(res) {
     return `HTTP ${res.status}`;
   }
 }
+
+// =========================================================================
+// Pure-JS Think Tag & SSE Stream Helpers
+// =========================================================================
+
+const THINK_OPEN_RE = /<\s*\??\s*(?:think|thinking|reasoning|reasoning_content)\s*>|<\s*[|｜]\s*(?:begin\s*[▁_\s]*of\s*[▁_\s]*thinking|think|thinking|reasoning|reasoning_content)\s*[|｜]\s*>|◁\s*think\s*▷/i;
+const THINK_CLOSE_RE = /<\s*[/?]+\s*(?:think|thinking|reasoning|reasoning_content)\s*>|<\s*[|｜]\s*(?:\s*\/\s*)?(?:end\s*[▁_\s]*of\s*[▁_\s]*thinking|think|thinking|reasoning)\s*[|｜]\s*>|◁\s*\/\s*think\s*▷/i;
+const THINK_SCAN_RE = new RegExp(`(?<open>${THINK_OPEN_RE.source})|(?<close>${THINK_CLOSE_RE.source})`, 'gi');
+const PARTIAL_TAG_RE = /<[^<>]{0,64}$/;
+
+export class ThinkTagStreamSplitter {
+  constructor() {
+    this._buffer = '';
+    this._inThink = false;
+    this._native = false;
+  }
+
+  feedChunk(reasoning = '', content = '') {
+    let outReasoning = '';
+    let outContent = '';
+
+    if (reasoning) {
+      const drained = this._drain();
+      outReasoning += drained.reasoning;
+      outContent += drained.content;
+      this._inThink = true;
+      this._native = true;
+      outReasoning += String(reasoning);
+    }
+
+    if (content) {
+      if (this._native) {
+        this._native = false;
+        this._inThink = false;
+      }
+      let work = this._buffer + String(content);
+      this._buffer = '';
+      const partial = PARTIAL_TAG_RE.exec(work);
+      if (partial && work.length - partial.index <= 64) {
+        this._buffer = work.slice(partial.index);
+        work = work.slice(0, partial.index);
+      }
+      const scanned = this._scan(work);
+      outReasoning += scanned.reasoning;
+      outContent += scanned.content;
+    }
+
+    return { reasoning: outReasoning, content: outContent };
+  }
+
+  flush() {
+    return this._drain();
+  }
+
+  _drain() {
+    if (!this._buffer) return { reasoning: '', content: '' };
+    const pending = this._buffer;
+    this._buffer = '';
+    return this._scan(pending);
+  }
+
+  _scan(work) {
+    if (!work) return { reasoning: '', content: '' };
+    let reasoning = '';
+    let content = '';
+    let pos = 0;
+    THINK_SCAN_RE.lastIndex = 0;
+    let m;
+    while ((m = THINK_SCAN_RE.exec(work)) !== null) {
+      const seg = work.slice(pos, m.index);
+      if (seg) {
+        if (this._inThink) reasoning += seg;
+        else content += seg;
+      }
+      this._inThink = Boolean(m.groups?.open);
+      pos = THINK_SCAN_RE.lastIndex;
+    }
+    const tail = work.slice(pos);
+    if (tail) {
+      if (this._inThink) reasoning += tail;
+      else content += tail;
+    }
+    return { reasoning, content };
+  }
+}
+
+async function consumeSseStream(res, onPayload) {
+  if (!res.body || typeof res.body.getReader !== 'function') {
+    const raw = await res.text();
+    for (const line of raw.split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (!trimmed.startsWith('data:')) continue;
+      const dataStr = trimmed.slice(5).trim();
+      if (!dataStr || dataStr === '[DONE]') continue;
+      try {
+        await onPayload(JSON.parse(dataStr));
+      } catch {
+        // ignore malformed chunk
+      }
+    }
+    return;
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder('utf-8');
+  let buffer = '';
+
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    let nlIdx;
+    while ((nlIdx = buffer.indexOf('\n')) !== -1) {
+      const line = buffer.slice(0, nlIdx).trim();
+      buffer = buffer.slice(nlIdx + 1);
+      if (!line.startsWith('data:')) continue;
+      const dataStr = line.slice(5).trim();
+      if (!dataStr || dataStr === '[DONE]') continue;
+      try {
+        await onPayload(JSON.parse(dataStr));
+      } catch {
+        // ignore keepalive or malformed JSON line
+      }
+    }
+  }
+
+  const tail = (buffer + decoder.decode()).trim();
+  if (tail.startsWith('data:')) {
+    const dataStr = tail.slice(5).trim();
+    if (dataStr && dataStr !== '[DONE]') {
+      try {
+        await onPayload(JSON.parse(dataStr));
+      } catch {
+        // ignore
+      }
+    }
+  }
+}
+
+function isEventStreamResponse(res) {
+  const ct = String(res.headers?.get?.('content-type') || '').toLowerCase();
+  return ct.includes('text/event-stream');
+}
+
+// =========================================================================
+// Connection Test & Non-Streaming Endpoints
+// =========================================================================
 
 export async function testBackendConnection(settings, fetchImpl = fetch) {
   const cfg = { ...DEFAULT_LLM_SETTINGS, ...settings };
@@ -199,6 +346,19 @@ export async function saveScholarWebContext(settings, tabId, webContext, fetchIm
   return res.json();
 }
 
+function buildScholarTabMessageBody(cfg, payload) {
+  const body = {
+    prompt: payload.prompt,
+    display_text: payload.displayText || payload.prompt,
+    web_context: payload.webContext ?? null,
+    use_academic_agent: Boolean(payload.useAcademicAgent),
+    use_external_tools: Boolean(payload.useExternalTools),
+    model: cfg.scholarModel || 'default',
+  };
+  if (cfg.scholarProviderId) body.provider_id = cfg.scholarProviderId;
+  return body;
+}
+
 export async function sendScholarTabMessage(
   settings,
   tabId,
@@ -213,15 +373,13 @@ export async function sendScholarTabMessage(
 ) {
   const cfg = { ...DEFAULT_LLM_SETTINGS, ...settings };
   const base = trimSlash(cfg.scholarBaseUrl);
-  const body = {
+  const body = buildScholarTabMessageBody(cfg, {
     prompt,
-    display_text: displayText || prompt,
-    web_context: webContext,
-    use_academic_agent: Boolean(useAcademicAgent),
-    use_external_tools: Boolean(useExternalTools),
-    model: cfg.scholarModel || 'default',
-  };
-  if (cfg.scholarProviderId) body.provider_id = cfg.scholarProviderId;
+    displayText,
+    webContext,
+    useAcademicAgent,
+    useExternalTools,
+  });
 
   const res = await fetchImpl(`${base}/api/chat/tabs/${encodeURIComponent(tabId)}/messages`, {
     method: 'POST',
@@ -232,6 +390,287 @@ export async function sendScholarTabMessage(
     throw new Error(`Scholar Navis 标签发送失败 (${res.status}): ${await readErrorBody(res)}`);
   }
   return res.json();
+}
+
+export async function sendScholarTabMessageStream(
+  settings,
+  tabId,
+  payload,
+  onChunk = () => {},
+  fetchImpl = fetch
+) {
+  const cfg = { ...DEFAULT_LLM_SETTINGS, ...settings };
+  const base = trimSlash(cfg.scholarBaseUrl);
+  const body = buildScholarTabMessageBody(cfg, payload);
+
+  const res = await fetchImpl(
+    `${base}/api/chat/tabs/${encodeURIComponent(tabId)}/messages/stream`,
+    {
+      method: 'POST',
+      headers: {
+        ...buildScholarHeaders(cfg, true),
+        Accept: 'text/event-stream',
+      },
+      body: JSON.stringify(body),
+    }
+  );
+
+  // Seamless fallback if an older server doesn't expose /stream or returns JSON
+  if (res.status === 404 || res.status === 405) {
+    return sendScholarTabMessage(settings, tabId, payload, fetchImpl);
+  }
+  if (!res.ok) {
+    throw new Error(`Scholar Navis 标签发送失败 (${res.status}): ${await readErrorBody(res)}`);
+  }
+  if (!isEventStreamResponse(res)) {
+    return res.json();
+  }
+
+  let finalResult = null;
+  let streamError = null;
+  await consumeSseStream(res, (ev) => {
+    if (!ev || typeof ev !== 'object') return;
+    if (ev.event === 'status') {
+      onChunk({ type: 'status', phase: ev.phase || 'thinking', detail: ev.detail || '' });
+    } else if (ev.event === 'clear_status') {
+      onChunk({ type: 'clear_status' });
+    } else if (ev.event === 'delta') {
+      onChunk({
+        type: 'delta',
+        reasoning: ev.reasoning || '',
+        content: ev.content || '',
+      });
+    } else if (ev.event === 'done') {
+      finalResult = ev.result || null;
+    } else if (ev.event === 'error') {
+      streamError = ev.error || 'Scholar Navis 生成失败';
+    }
+  });
+
+  if (streamError) {
+    throw new Error(streamError);
+  }
+  if (!finalResult) {
+    throw new Error('Scholar Navis 流式响应意外中断');
+  }
+  return finalResult;
+}
+
+function buildGeminiPayload(messages, temperature) {
+  const systemParts = [];
+  const contents = [];
+  for (const msg of messages) {
+    if (msg.role === 'system') {
+      systemParts.push({ text: String(msg.content || '') });
+    } else {
+      contents.push({
+        role: msg.role === 'assistant' ? 'model' : 'user',
+        parts: [{ text: String(msg.content || '') }],
+      });
+    }
+  }
+
+  const payload = {
+    contents,
+    generationConfig: {
+      temperature,
+    },
+  };
+  if (systemParts.length > 0) {
+    payload.systemInstruction = { parts: systemParts };
+  }
+  return payload;
+}
+
+export async function requestChatCompletionStream(
+  settings,
+  messages,
+  options = {},
+  onChunk = () => {},
+  fetchImpl = fetch
+) {
+  const cfg = { ...DEFAULT_LLM_SETTINGS, ...settings };
+  const temperature = options.temperature ?? cfg.temperature ?? 0.2;
+  const splitter = new ThinkTagStreamSplitter();
+
+  if (cfg.backend === 'scholar_navis') {
+    const base = trimSlash(cfg.scholarBaseUrl);
+    const headers = {
+      ...buildScholarHeaders(cfg, true),
+      Accept: 'text/event-stream',
+    };
+    const body = {
+      model: cfg.scholarModel || 'default',
+      messages,
+      stream: true,
+      temperature,
+      kb_id: 'none',
+      use_academic_agent: false,
+      use_external_tools: false,
+      force_translate: false,
+    };
+    if (cfg.scholarProviderId) body.provider_id = cfg.scholarProviderId;
+
+    const res = await fetchImpl(`${base}/v1/chat/completions`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(body),
+    });
+    if (!res.ok) {
+      throw new Error(`Scholar Navis 请求失败 (${res.status}): ${await readErrorBody(res)}`);
+    }
+    if (!isEventStreamResponse(res)) {
+      const data = await res.json();
+      const content = data?.choices?.[0]?.message?.content;
+      if (!content) throw new Error('Scholar Navis 返回为空');
+      const split = splitter.feedChunk(data?.choices?.[0]?.message?.reasoning_content || '', content);
+      const tail = splitter.flush();
+      onChunk({
+        type: 'delta',
+        reasoning: split.reasoning + tail.reasoning,
+        content: split.content + tail.content,
+      });
+      return content;
+    }
+
+    let fullContent = '';
+    await consumeSseStream(res, (ev) => {
+      const delta = ev?.choices?.[0]?.delta || {};
+      const r = delta.reasoning_content || delta.reasoning || '';
+      const c = delta.content || '';
+      if (!r && !c) return;
+      const out = splitter.feedChunk(r, c);
+      if (out.content) fullContent += out.content;
+      if (out.reasoning || out.content) {
+        onChunk({ type: 'delta', reasoning: out.reasoning, content: out.content });
+      }
+    });
+    const tail = splitter.flush();
+    if (tail.content) fullContent += tail.content;
+    if (tail.reasoning || tail.content) {
+      onChunk({ type: 'delta', reasoning: tail.reasoning, content: tail.content });
+    }
+    if (!fullContent) throw new Error('Scholar Navis 返回为空');
+    return fullContent;
+  }
+
+  if (cfg.backend === 'openai') {
+    const base = trimSlash(cfg.openaiBaseUrl);
+    const headers = {
+      'Content-Type': 'application/json',
+      Accept: 'text/event-stream',
+    };
+    if (cfg.openaiApiKey) headers.Authorization = `Bearer ${cfg.openaiApiKey}`;
+
+    const res = await fetchImpl(`${base}/chat/completions`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        model: cfg.openaiModel || 'gpt-4o-mini',
+        messages,
+        stream: true,
+        temperature,
+      }),
+    });
+    if (!res.ok) {
+      throw new Error(`OpenAI API 请求失败 (${res.status}): ${await readErrorBody(res)}`);
+    }
+
+    if (!isEventStreamResponse(res)) {
+      const data = await res.json();
+      const content = data?.choices?.[0]?.message?.content;
+      if (!content) throw new Error('OpenAI API 返回为空');
+      const split = splitter.feedChunk(data?.choices?.[0]?.message?.reasoning_content || '', content);
+      const tail = splitter.flush();
+      onChunk({
+        type: 'delta',
+        reasoning: split.reasoning + tail.reasoning,
+        content: split.content + tail.content,
+      });
+      return content;
+    }
+
+    let fullContent = '';
+    await consumeSseStream(res, (ev) => {
+      const delta = ev?.choices?.[0]?.delta || {};
+      const r = delta.reasoning_content || delta.reasoning || '';
+      const c = delta.content || '';
+      if (!r && !c) return;
+      const out = splitter.feedChunk(r, c);
+      if (out.content) fullContent += out.content;
+      if (out.reasoning || out.content) {
+        onChunk({ type: 'delta', reasoning: out.reasoning, content: out.content });
+      }
+    });
+    const tail = splitter.flush();
+    if (tail.content) fullContent += tail.content;
+    if (tail.reasoning || tail.content) {
+      onChunk({ type: 'delta', reasoning: tail.reasoning, content: tail.content });
+    }
+    if (!fullContent) throw new Error('OpenAI API 返回为空');
+    return fullContent;
+  }
+
+  if (cfg.backend === 'gemini') {
+    if (!cfg.geminiApiKey) throw new Error('未配置 Gemini API Key');
+    const base = trimSlash(cfg.geminiBaseUrl);
+    const model = String(cfg.geminiModel || 'gemini-2.5-flash').replace(/^models\//, '');
+    const payload = buildGeminiPayload(messages, temperature);
+
+    const res = await fetchImpl(
+      `${base}/v1beta/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse&key=${encodeURIComponent(
+        cfg.geminiApiKey
+      )}`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'text/event-stream',
+        },
+        body: JSON.stringify(payload),
+      }
+    );
+    if (!res.ok) {
+      throw new Error(`Gemini API 请求失败 (${res.status}): ${await readErrorBody(res)}`);
+    }
+
+    if (!isEventStreamResponse(res)) {
+      const data = await res.json();
+      const parts = data?.candidates?.[0]?.content?.parts || [];
+      const reasoning = parts
+        .filter((p) => p.thought && typeof p.text === 'string')
+        .map((p) => p.text)
+        .join('');
+      const text = parts
+        .filter((p) => !p.thought && typeof p.text === 'string')
+        .map((p) => p.text)
+        .join('\n')
+        .trim();
+      if (!text) throw new Error('Gemini API 返回为空');
+      onChunk({ type: 'delta', reasoning, content: text });
+      return text;
+    }
+
+    let fullText = '';
+    await consumeSseStream(res, (ev) => {
+      const parts = ev?.candidates?.[0]?.content?.parts || [];
+      let r = '';
+      let c = '';
+      for (const p of parts) {
+        if (typeof p?.text !== 'string' || !p.text) continue;
+        if (p.thought) r += p.text;
+        else c += p.text;
+      }
+      if (c) fullText += c;
+      if (r || c) {
+        onChunk({ type: 'delta', reasoning: r, content: c });
+      }
+    });
+    if (!fullText.trim()) throw new Error('Gemini API 返回为空');
+    return fullText;
+  }
+
+  throw new Error(`未知后端类型: ${cfg.backend}`);
 }
 
 export async function requestChatCompletion(settings, messages, options = {}, fetchImpl = fetch) {
@@ -298,29 +737,7 @@ export async function requestChatCompletion(settings, messages, options = {}, fe
     if (!cfg.geminiApiKey) throw new Error('未配置 Gemini API Key');
     const base = trimSlash(cfg.geminiBaseUrl);
     const model = String(cfg.geminiModel || 'gemini-2.5-flash').replace(/^models\//, '');
-
-    const systemParts = [];
-    const contents = [];
-    for (const msg of messages) {
-      if (msg.role === 'system') {
-        systemParts.push({ text: String(msg.content || '') });
-      } else {
-        contents.push({
-          role: msg.role === 'assistant' ? 'model' : 'user',
-          parts: [{ text: String(msg.content || '') }],
-        });
-      }
-    }
-
-    const payload = {
-      contents,
-      generationConfig: {
-        temperature,
-      },
-    };
-    if (systemParts.length > 0) {
-      payload.systemInstruction = { parts: systemParts };
-    }
+    const payload = buildGeminiPayload(messages, temperature);
 
     const res = await fetchImpl(
       `${base}/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(cfg.geminiApiKey)}`,

@@ -170,6 +170,7 @@ class SettingsTool(EnvSectionMixin, McpSectionMixin, LlmSectionMixin,
             self.init_network_section()
             self.init_prompt_section()
             self.init_llm_section()
+            self.init_api_server_section()
             self.init_api_keys_section()
             self.init_agent_tool_section()
             self.init_backup_section()
@@ -209,6 +210,14 @@ class SettingsTool(EnvSectionMixin, McpSectionMixin, LlmSectionMixin,
         self.input_system_prompt.textChanged.connect(self._mark_unsaved)
 
         # API Server listeners
+        if hasattr(self, 'chk_api_auto_start'):
+            self.chk_api_auto_start.toggled.connect(self._mark_unsaved)
+        if hasattr(self, 'input_api_host'):
+            self.input_api_host.textChanged.connect(self._mark_unsaved)
+        if hasattr(self, 'input_api_port'):
+            self.input_api_port.textChanged.connect(self._mark_unsaved)
+        if hasattr(self, 'input_api_key'):
+            self.input_api_key.textChanged.connect(self._mark_unsaved)
 
         # LLM listeners
         self.input_llm_name.textChanged.connect(self._mark_unsaved)
@@ -276,7 +285,7 @@ class SettingsTool(EnvSectionMixin, McpSectionMixin, LlmSectionMixin,
             self._get_btn_style(btn_type="success"))
 
         # Default styling for the rest
-        for btn_name in ['btn_copy_params', 'btn_chat_typography', 'btn_reset_system_prompt']:
+        for btn_name in ['btn_copy_params', 'btn_chat_typography', 'btn_reset_system_prompt', 'btn_check_api_port']:
             if hasattr(self, btn_name):
                 getattr(self, btn_name).setStyleSheet(self._get_btn_style())
 
@@ -363,6 +372,7 @@ class SettingsTool(EnvSectionMixin, McpSectionMixin, LlmSectionMixin,
         if hasattr(self, 'btn_add_mcp'): self.btn_add_mcp.setIcon(tm.icon("add", "success"))
         if hasattr(self, 'btn_import_skill'): self.btn_import_skill.setIcon(tm.icon("download", "warning"))
         if hasattr(self, 'btn_refresh_mcp'): self.btn_refresh_mcp.setIcon(tm.icon("refresh", "text_main"))
+        if hasattr(self, 'btn_check_api_port'): self.btn_check_api_port.setIcon(tm.icon("test", "text_main"))
 
     def _load_current_settings(self, is_undo=False, reload_from_disk=True):
         self._is_loading = True
@@ -376,6 +386,27 @@ class SettingsTool(EnvSectionMixin, McpSectionMixin, LlmSectionMixin,
                 self._reload_backup_sources()
 
         # Load API Server settings into UI
+        if hasattr(self, 'chk_api_auto_start'):
+            self.chk_api_auto_start.setChecked(
+                bool(self.config.user_settings.get("api_server_auto_start", True))
+            )
+        if hasattr(self, 'input_api_host'):
+            self.input_api_host.setText(
+                str(self.config.user_settings.get("api_server_host", "127.0.0.1") or "127.0.0.1")
+            )
+        if hasattr(self, 'input_api_port'):
+            try:
+                api_port = int(self.config.user_settings.get("api_server_port", 48600))
+            except (ValueError, TypeError):
+                api_port = 48600
+            if not (1 <= api_port <= 65535):
+                api_port = 48600
+            self.input_api_port.setText(str(api_port))
+        if hasattr(self, 'input_api_key'):
+            self.input_api_key.setText(str(self.config.user_settings.get("api_server_key", "") or ""))
+        if hasattr(self, 'lbl_api_port_status'):
+            self.lbl_api_port_status.setText("")
+            self.lbl_api_port_status.setVisible(False)
 
         self.input_ncbi_email.setText(self.config.user_settings.get("ncbi_email", ""))
         self.input_ncbi_api_key.setText(self.config.user_settings.get("ncbi_api_key", ""))

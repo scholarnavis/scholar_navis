@@ -350,7 +350,7 @@ class ConfigManager:
             "system_prompt": "",
             # Rerank 精排参数：top_k 为精排后进入上下文的文档数；min_score 为分数阈值（0 关闭）
             "api_server_host": "127.0.0.1",
-            "api_server_port": 8000,
+            "api_server_port": 48600,
             "api_server_key": "",
             "api_server_auto_start": True,
             # R runtime path used by the visualization engine (empty = auto-detect)
