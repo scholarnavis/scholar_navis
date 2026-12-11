@@ -67,6 +67,12 @@ def artifact_roots() -> Tuple[str, ...]:
         roots.append(os.path.dirname(output_paths.plot_output_dir()))
     except Exception as exc:  # pragma: no cover - 纯防御
         logger.debug("Output root unavailable for artifact detection: %s", exc)
+    try:
+        from src.core import workspace_files
+        # 只收集用户结果目录 outputs/，刻意排除 scratch/（AI 中间草稿不随聊天归档）
+        roots.append(workspace_files.outputs_root())
+    except Exception as exc:  # pragma: no cover - 纯防御
+        logger.debug("Workspace outputs root unavailable for artifact detection: %s", exc)
     return tuple(dict.fromkeys(os.path.abspath(r) for r in roots if r))
 
 

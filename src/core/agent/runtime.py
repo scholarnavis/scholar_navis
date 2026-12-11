@@ -258,7 +258,7 @@ _TOOL_RESULT_CLEARED_TAG = "[Tool result cleared to save context]"
 # 砍掉的正是中段的 Methods / Results —— 模型抓了全文也拿不到要引的数值，抓全文
 # 这件动作本身变成负收益。预算只留一处来源（derive_context_budgets 的
 # tool_result_chars），由运行时注入给工具。
-_FULLTEXT_TOOLS = frozenset({"fetch_paper_fulltext", "fetch_webpage_content"})
+_FULLTEXT_TOOLS = frozenset({"fetch_paper_fulltext", "fetch_webpage_content", "read_workspace_file"})
 #: 注入全文预算时为工具返回值的 JSON 包装（status / source / chars / truncated）
 #: 留出的余量，避免包装把结果顶过 tool_result_chars 而触发二次截断。
 _RESULT_WRAPPER_RESERVE = 512
@@ -569,6 +569,108 @@ _ALWAYS_TOOLS = {
             },
         },
     },
+    "write_workspace_file": {
+        "type": "function",
+        "function": {
+            "name": "write_workspace_file",
+            "description": (
+                "Write or append a UTF-8 text file inside this conversation's sandboxed workspace. "
+                "Use scope='output' (default) for final user-facing deliverables (reports, curated "
+                "tables, summaries, scripts) stored under scholar_workspace/outputs/<tab_name>/. "
+                "Use scope='scratch' for intermediate AI working files (notes, partial extraction "
+                "buffers, raw intermediate chunks) stored separately under "
+                "scholar_workspace/scratch/<tab_name>/ to offload context and stay efficient. "
+                "Relative paths only — absolute paths and '..' are rejected by the sandbox. "
+                "For 'output' files, the result includes 'markdown_link' so you can give the "
+                "user a clickable hyperlink directly in your reply."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "relative_path": {
+                        "type": "string",
+                        "description": (
+                            "Relative file path inside the conversation folder (e.g. 'report.md' "
+                            "or 'tables/summary.csv'). Must NOT start with '/' or contain '..'."
+                        ),
+                    },
+                    "content": {
+                        "type": "string",
+                        "description": "UTF-8 text content to write.",
+                    },
+                    "scope": {
+                        "type": "string",
+                        "enum": ["output", "scratch"],
+                        "description": (
+                            "'output' (default) for final user-facing files in outputs/<tab_name>/; "
+                            "'scratch' for intermediate AI working files in scratch/<tab_name>/."
+                        ),
+                    },
+                    "mode": {
+                        "type": "string",
+                        "enum": ["overwrite", "append"],
+                        "description": "'overwrite' (default, atomic replace) or 'append'.",
+                    },
+                },
+                "required": ["relative_path", "content"],
+            },
+        },
+    },
+    "read_workspace_file": {
+        "type": "function",
+        "function": {
+            "name": "read_workspace_file",
+            "description": (
+                "Read a UTF-8 text file from this conversation's sandboxed workspace ('output' "
+                "or 'scratch'). Useful for inspecting intermediate scratch notes or saved outputs "
+                "without keeping everything in chat context. Supports offset_chars and max_chars."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "relative_path": {
+                        "type": "string",
+                        "description": "Relative file path inside the conversation folder.",
+                    },
+                    "scope": {
+                        "type": "string",
+                        "enum": ["scratch", "output"],
+                        "description": "Sandbox area to read from (default 'scratch').",
+                    },
+                    "offset_chars": {
+                        "type": "integer",
+                        "description": "Character offset to start reading from (default 0).",
+                    },
+                    "max_chars": {
+                        "type": "integer",
+                        "description": "Maximum characters to return in this chunk.",
+                    },
+                },
+                "required": ["relative_path"],
+            },
+        },
+    },
+    "list_workspace_files": {
+        "type": "function",
+        "function": {
+            "name": "list_workspace_files",
+            "description": (
+                "List files stored in this conversation's sandboxed workspace "
+                "('all', 'output', or 'scratch')."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "scope": {
+                        "type": "string",
+                        "enum": ["all", "output", "scratch"],
+                        "description": "Which workspace scope to list (default 'all').",
+                    },
+                },
+                "required": [],
+            },
+        },
+    },
 }
 
 
@@ -577,9 +679,12 @@ class AgentRuntime:
 
     def __init__(self, main_llm, skill_manager, mcp_manager, planner=None, cite_collector=None, log_fn=None,
                  plot_registry: Optional[Dict[str, Dict]] = None, plot_seq: int = 0,
-                 reference_registry=None, evidence_store: Optional[EvidenceStore] = None):
+                 reference_registry=None, evidence_store: Optional[EvidenceStore] = None,
+                 conversation_id: str = "", tab_name: str = ""):
         self.main_llm = main_llm
         self.skill_manager = skill_manager
+        self.conversation_id = str(conversation_id or "")
+        self.tab_name = str(tab_name or "")
         self.mcp_manager = mcp_manager
         self.registry = None
         if planner is not None:
@@ -1852,6 +1957,14 @@ class AgentRuntime:
         if name == "cite_references":
             return self._handle_cite_references(args)
 
+        # 1g. Sandboxed conversation workspace files (outputs/<tab> vs scratch/<tab>).
+        if name == "write_workspace_file":
+            return self._handle_write_workspace_file(args)
+        if name == "read_workspace_file":
+            return self._handle_read_workspace_file(args)
+        if name == "list_workspace_files":
+            return self._handle_list_workspace_files(args)
+
         # 2. Local Skills (academic + bioinformatics + external) — zero latency.
         if self.skill_manager.is_skill_available(name):
             # 日志前缀与证据链分类由同一处判定：分两处写会出现"日志说 academic、
@@ -1984,6 +2097,80 @@ class AgentRuntime:
         logger.error(f"LLM stream error captured.\n{payload['details']}")
         # 前置空行确保标记独占块级位置，Markdown 原样透传给 UI 提取
         return "\n\n" + error_marker(payload)
+
+    # ------------------------------------------------------------------ #
+    #  Sandboxed workspace file tools
+    # ------------------------------------------------------------------ #
+    def _handle_write_workspace_file(self, args: Dict) -> str:
+        from src.core.workspace_files import SandboxViolationError, write_file
+        args = args or {}
+        rel = args.get("relative_path", "")
+        content = args.get("content", "")
+        scope = args.get("scope", "output")
+        mode = args.get("mode", "overwrite")
+        try:
+            res = write_file(
+                relative_path=rel,
+                content=content,
+                scope=scope,
+                mode=mode,
+                tab_name=self.tab_name,
+                conversation_id=self.conversation_id,
+            )
+            self._record_provenance(
+                "write_workspace_file", "workspace",
+                {"relative_path": res.get("relative_path"), "scope": res.get("scope"),
+                 "mode": res.get("mode"), "bytes_written": res.get("bytes_written")},
+                "success", res.get("local_path", ""),
+            )
+            return json.dumps(res, ensure_ascii=False)
+        except (SandboxViolationError, OSError, ValueError) as e:
+            logger.warning("write_workspace_file rejected/failed: %s", e)
+            self._record_provenance(
+                "write_workspace_file", "workspace",
+                {"relative_path": str(rel), "scope": str(scope)}, "error", str(e),
+            )
+            return json.dumps({"status": "error", "message": str(e)}, ensure_ascii=False)
+
+    def _handle_read_workspace_file(self, args: Dict) -> str:
+        from src.core.workspace_files import SandboxViolationError, read_file
+        args = args or {}
+        rel = args.get("relative_path", "")
+        scope = args.get("scope", "scratch")
+        offset = args.get("offset_chars", 0)
+        budget = max(1_000, self._tool_result_chars - _RESULT_WRAPPER_RESERVE)
+        req_max = args.get("max_chars")
+        try:
+            max_chars = min(budget, max(1, int(req_max))) if req_max is not None else budget
+        except (TypeError, ValueError):
+            max_chars = budget
+        try:
+            res = read_file(
+                relative_path=rel,
+                scope=scope,
+                offset_chars=offset,
+                max_chars=max_chars,
+                tab_name=self.tab_name,
+                conversation_id=self.conversation_id,
+            )
+            return json.dumps(res, ensure_ascii=False)
+        except (SandboxViolationError, OSError, ValueError) as e:
+            logger.warning("read_workspace_file rejected/failed: %s", e)
+            return json.dumps({"status": "error", "message": str(e)}, ensure_ascii=False)
+
+    def _handle_list_workspace_files(self, args: Dict) -> str:
+        from src.core.workspace_files import SandboxViolationError, list_files
+        scope = (args or {}).get("scope", "all")
+        try:
+            res = list_files(
+                scope=scope,
+                tab_name=self.tab_name,
+                conversation_id=self.conversation_id,
+            )
+            return json.dumps(res, ensure_ascii=False)
+        except (SandboxViolationError, OSError, ValueError) as e:
+            logger.warning("list_workspace_files rejected/failed: %s", e)
+            return json.dumps({"status": "error", "message": str(e)}, ensure_ascii=False)
 
     # ------------------------------------------------------------------ #
     #  Provenance tracking
@@ -3273,6 +3460,16 @@ class AgentRuntime:
             step = "Preparing follow-up questions"
         elif name == "ask_user":
             step = "Checking one detail with you"
+        elif name == "write_workspace_file":
+            rel = _short(args.get("relative_path"), 80)
+            scope = str(args.get("scope") or "output").strip().lower()
+            label = "scratch note" if scope == "scratch" else "result file"
+            step = f"Saving {label}: {rel}" if rel else f"Saving {label}"
+        elif name == "read_workspace_file":
+            rel = _short(args.get("relative_path"), 80)
+            step = f"Reading workspace file: {rel}" if rel else "Reading workspace file"
+        elif name == "list_workspace_files":
+            step = "Checking workspace files"
         else:
             step = f"Working on {name.replace('_', ' ')}"
 

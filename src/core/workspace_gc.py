@@ -61,6 +61,8 @@ DEFAULT_POLICY: Dict[str, Any] = {
     "browser_cache_interval_hours": 24,
     # 半截临时文件（``.asset_*.part``）的保留时间（小时）。
     "stale_part_hours": 6,
+    # AI 中间工作文件（scholar_workspace/scratch/）保留天数；outputs/ 永不自动清理。
+    "scratch_days": 14,
 }
 
 #: Chromium 纯缓存目录名（大小写不敏感匹配）。**白名单**：Cookies、History、
@@ -341,6 +343,18 @@ def _gc_assets(grace_seconds: float, now: float, dry_run: bool) -> Dict[str, Any
     return stats
 
 
+def _gc_scratch(max_age_seconds: float, now: float, dry_run: bool) -> Dict[str, Any]:
+    """清理超期 AI 中间工作文件（``scholar_workspace/scratch/``）；``outputs/`` 永不动。"""
+    from src.core import workspace_files
+    root = workspace_files.scratch_root()
+    if not os.path.isdir(root):
+        return _empty_result("no_scratch")
+    stats = _gc_ttl_file_set(root, None, max_age_seconds, now, dry_run=dry_run)
+    if not dry_run:
+        _prune_empty_dirs(root)
+    return stats
+
+
 def _chromium_cache_dirs(root: str) -> List[str]:
     """列出 profile 下的纯缓存目录（命中即不再下钻，避免误判子目录）。"""
     found: List[str] = []
@@ -440,6 +454,8 @@ def collect(*, now: Optional[float] = None, dry_run: bool = False) -> Dict[str, 
             dry_run=dry_run),
         "assets": lambda: _gc_assets(
             cfg["asset_grace_days"] * 86400, current, dry_run),
+        "scratch": lambda: _gc_scratch(
+            cfg["scratch_days"] * 86400, current, dry_run),
     }
 
     state = _load_state()

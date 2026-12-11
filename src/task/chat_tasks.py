@@ -600,8 +600,20 @@ class ChatGenerationTask(BackgroundTask):
         self.trans_config = self.kwargs.get('trans_config')
         self.messages = self.kwargs.get('messages', [])
         self.kb_id = self.kwargs.get('kb_id')
-        # 所属对话 id：会话级私有文档（用户上传的 PDF）按它隔离。
+        # 所属对话 id：会话级私有文档（用户上传的 PDF）按它隔离；
+        # tab_name 用于工作区结果目录 scholar_workspace/outputs/<对话标签名>/。
         self.conversation_id = str(self.kwargs.get('conversation_id') or "")
+        self.tab_name = str(self.kwargs.get('tab_name') or "").strip()
+        if not self.tab_name and self.conversation_id:
+            try:
+                from src.core import chat_session
+                _active_id, _tabs = chat_session.load_manifest()
+                for _t in _tabs:
+                    if _t.get("id") == self.conversation_id and _t.get("name"):
+                        self.tab_name = str(_t["name"]).strip()
+                        break
+            except Exception:
+                pass
         # 语言检测（下方 ~371 行）之前就需 config 与翻译开关：独立翻译往返默认关闭，
         # 非英文输入交由主模型首轮内化；此处提前初始化以决定回复语言约束是否生效。
         self.config = ConfigManager()
@@ -1030,7 +1042,8 @@ class ChatGenerationTask(BackgroundTask):
             "3. SILENT EXECUTION: Never output your reasoning process for choosing a tool. YOU MUST USE THE NATIVE TOOL CALLING API FORMAT.\n"
             "4. FALLBACK TOOL CALLING (CRITICAL FOR REASONING MODELS): If your native function calling API is disabled (e.g., DeepSeek-R1), you MUST invoke tools manually by outputting exactly this JSON block in your response text: ```json {\"name\": \"tool_name\", \"arguments\": {\"arg\": \"value\"}} ```\n"
             "5. CROSS-DOMAIN FLEXIBILITY (CRITICAL): If the user's request matches the capability of ANY available tool (e.g., checking train tickets, weather, web search), you MUST use that tool to assist them, EVEN IF the request is not related to academic research.\n"
-            "6. DIAGRAMS: use mermaid code blocks ONLY for non-data diagrams (flowcharts, architecture, relationships). Data-driven charts/plots (bubble, bar, scatter, volcano, heatmap, enrichment) must ALWAYS be rendered via the dedicated charting tool (plot_chart), never as plain text or a mermaid diagram.\n\n"
+            "6. DIAGRAMS: use mermaid code blocks ONLY for non-data diagrams (flowcharts, architecture, relationships). Data-driven charts/plots (bubble, bar, scatter, volcano, heatmap, enrichment) must ALWAYS be rendered via the dedicated charting tool (plot_chart), never as plain text or a mermaid diagram.\n"
+            "7. WORKSPACE FILES (write_workspace_file / read_workspace_file / list_workspace_files): To keep context compact and deliver rich structured outputs, you can save files in this conversation's sandboxed workspace using relative paths only. Use scope='scratch' for intermediate working notes, extraction buffers, or multi-step drafts (stored separately and auto-managed), and use scope='output' for final user-facing result files (reports, tables, datasets, scripts). When you save an 'output' file that the user should open, include the returned 'markdown_link' verbatim in your response so the user can click to open it directly.\n\n"
             "CLARIFYING QUESTIONS (ask_user TOOL)\n"
             "You can pause and ask the user ONE clarifying question with clickable options via the ask_user tool. "
             "Write the question and 2-6 concrete options in the user's language. NEVER ask when the request is "
@@ -1178,6 +1191,8 @@ class ChatGenerationTask(BackgroundTask):
                 plot_seq=getattr(self, "_plot_seq_cache", 0),
                 reference_registry=reference_registry,
                 evidence_store=evidence_store,
+                conversation_id=self.conversation_id,
+                tab_name=self.tab_name,
             )
             # 付费墙全文的同轮会合通道：通知 -> 用户下载并选择 PDF -> 唤醒本线程。
             agent.fulltext_waiter = self._wait_for_fulltext
@@ -1602,6 +1617,8 @@ class ChatGenerationTask(BackgroundTask):
                 self.main_llm, skill_mgr, mcp_mgr, planner=planner,
                 cite_collector=_local_cite, log_fn=self.send_log,
                 evidence_store=evidence_store,
+                conversation_id=self.conversation_id,
+                tab_name=self.tab_name,
             )
             # 子任务同样要能请用户交全文：付费墙论文在并行子调查里一样常见，不接这
             # 条通道，子 Agent 只能写"本次未能取回全文"——而通知 + 同轮等待的能力

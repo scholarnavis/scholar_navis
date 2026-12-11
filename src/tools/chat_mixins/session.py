@@ -28,6 +28,17 @@ class ChatSessionMixin:
         """本会话所属标签页 id（由容器在构造时注入）。"""
         return str(getattr(self, "tab_id", "") or "")
 
+    def _tab_name(self) -> str:
+        """本会话所属标签页显示名（供工作区结果目录隔离使用）。"""
+        container = getattr(self, "tabs_container", None)
+        tab_id = self._tab_id()
+        if container is not None and hasattr(container, "tab_name") and tab_id:
+            try:
+                return str(container.tab_name(tab_id) or "")
+            except Exception:
+                pass
+        return ""
+
     def _snapshot_writable(self) -> bool:
         """当前是否允许把 ``self.history`` 写回磁盘快照。
 

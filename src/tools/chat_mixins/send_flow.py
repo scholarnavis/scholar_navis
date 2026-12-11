@@ -277,6 +277,7 @@ class ChatSendFlowMixin:
                 messages=list(self.history),
                 kb_id=kb_id,
                 conversation_id=self._tab_id(),
+                tab_name=self._tab_name(),
                 requires_translation=requires_translation,
                 external_files=current_external_files,
                 use_academic_agent=use_academic_agent,

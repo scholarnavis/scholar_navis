@@ -2556,7 +2556,8 @@ class TextFormatter:
                 ToastManager().show(f"File not found: {source_name or file_path}", "error")
             return
 
-        # 3.5 本地文件链接：图片走内部查看器（支持双击打开/保存），其余交由系统默认程序
+        # 3.5 本地文件链接（含工作区写入的结果文件）：图片/PDF/文本走各自内置查看器，
+        #     其余交由系统默认程序，缺失文件给出明确提示
         if scheme == "file":
             try:
                 file_path = url.toLocalFile()
@@ -2566,13 +2567,44 @@ class TextFormatter:
                     if is_windows() and file_path.startswith("/"):
                         file_path = file_path.lstrip("/")
 
-                from src.core.image_utils import is_image_file
-                from src.ui.components.image_viewer import open_image_viewer
+                if not file_path or not os.path.exists(file_path):
+                    ToastManager().show(
+                        f"File not found: {os.path.basename(file_path) if file_path else url.toString()}",
+                        "error",
+                    )
+                    return
 
-                if file_path and os.path.exists(file_path) and is_image_file(file_path):
+                from src.core.image_utils import is_image_file
+                if is_image_file(file_path):
+                    from src.ui.components.image_viewer import open_image_viewer
                     open_image_viewer(file_path, parent=qt_parent)
                     return
-                # 非图片本地文件保留原有行为（交由系统默认程序打开）
+
+                ext = file_extension(file_path)
+                source_name = os.path.basename(file_path)
+                if ext == "pdf":
+                    viewer = getattr(parent_widget, "pdf_viewer", None)
+                    if viewer is None:
+                        viewer_cls = load_webengine_viewer(
+                            "src.ui.components.pdf_viewer", "InternalPDFViewer"
+                        )
+                        if viewer_cls is None:
+                            QDesktopServices.openUrl(QUrl.fromLocalFile(file_path))
+                            return
+                        viewer = viewer_cls(qt_parent)
+                        parent_widget.pdf_viewer = viewer
+                    viewer.load_document(file_path, 0, "", display_name=source_name)
+                    return
+
+                if ext in TEXT_VIEWER_EXTS:
+                    from src.ui.components.text_viewer import InternalTextViewer
+                    if getattr(parent_widget, "text_viewer", None) is None:
+                        parent_widget.text_viewer = InternalTextViewer(qt_parent)
+                    parent_widget.text_viewer.load_document(file_path, "", display_name=source_name)
+                    return
+
+                QDesktopServices.openUrl(QUrl.fromLocalFile(file_path))
+                return
             except Exception as e:
                 logger.warning(f"Failed to open local file link: {e}")
 

@@ -25,6 +25,9 @@ ALWAYS_TOOL_KEYS = (
     "suggest_follow_ups",
     "cite_references",
     "request_fulltext",
+    "write_workspace_file",
+    "read_workspace_file",
+    "list_workspace_files",
 )
 
 #: 默认能力工具：取自学术技能池，但不参与标签筛选（绘图不能因为没勾标签就消失）。
