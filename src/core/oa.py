@@ -22,8 +22,10 @@
 
 import os
 import re
+import threading
 import urllib.parse
 import logging
+from concurrent.futures import ThreadPoolExecutor
 from html import unescape
 
 from src.core.config_manager import ConfigManager
@@ -57,6 +59,9 @@ class OAFetcher:
         #: 机构主机用的免代理会话（懒创建）。同一次取全文会命中多个主机，直接复用
         #: 一个会话会沿用主会话的代理设置，所以这里单独持有。
         self._direct_session = None
+        #: 并发查询多个 OA 来源时，每线程独立 session + 互斥保护共享统计列表。
+        self._session_lock = threading.Lock()
+        self._thread_sessions = threading.local()
 
     def is_supplement(self, url: str) -> bool:
         if not url:
@@ -187,7 +192,7 @@ class OAFetcher:
             self.logger.warning(f"OpenAlex query failed: {e}")
         return candidates, is_oa, landing
 
-    def _unpaywall_candidates(self, encoded_doi, user_email, request_func, failures=None):
+    def _unpaywall_candidates(self, encoded_doi, user_email, request_func, failures=None, io_lock=None):
         """Unpaywall 的全部 OA 位置；返回 ``(候选, 是否声明 OA, 落地页)``。
 
         Unpaywall 的 ``oa_locations`` 天然是"同一篇论文的所有合法副本"，正是多候选
@@ -214,8 +219,13 @@ class OAFetcher:
                 self.logger.warning("Unpaywall rejected the contact email (HTTP 422); "
                                     "set a real email in Settings to use it.")
                 if failures is not None:
-                    failures[:] = [f for f in failures
-                                   if not str(f).startswith("api.unpaywall.org")]
+                    if io_lock is not None:
+                        with io_lock:
+                            failures[:] = [f for f in failures
+                                           if not str(f).startswith("api.unpaywall.org")]
+                    else:
+                        failures[:] = [f for f in failures
+                                       if not str(f).startswith("api.unpaywall.org")]
                 return candidates, is_oa, landing
             if res.status_code != 200:
                 return candidates, is_oa, landing
@@ -293,9 +303,37 @@ class OAFetcher:
 
         checked: list = []
         failures: list = []
+        io_lock = threading.Lock()
+
+        def _append_checked(host: str):
+            with io_lock:
+                if host not in checked:
+                    checked.append(host)
+
+        def _append_failure(msg: str):
+            with io_lock:
+                failures.append(msg)
 
         if request_func is None:
-            session = create_robust_session()
+            def _get_thread_session():
+                sess = getattr(self._thread_sessions, "session", None)
+                if sess is None:
+                    sess = create_robust_session()
+                    self._thread_sessions.session = sess
+                return sess
+
+            def _get_thread_direct_session(url: str, base_session):
+                dsess = getattr(self._thread_sessions, "direct_session", None)
+                if dsess is None:
+                    dsess = create_robust_session(url)
+                    dsess.headers.update(base_session.headers)
+                    self._thread_sessions.direct_session = dsess
+                    with self._session_lock:
+                        if self._direct_session is None:
+                            self._direct_session = dsess
+                            self.logger.info("Institutional host detected; using a "
+                                             "proxy-bypassed session for it.")
+                return dsess
 
             def default_request(url, headers=None, timeout=15):
                 # 鉴权熔断：本轮内该 host 已累计 2 次 401/403 时零开销跳过
@@ -303,20 +341,15 @@ class OAFetcher:
                 # NCBI 的 www host 与 Entrez 在熔断器内归一为同一服务键）。
                 host = urllib.parse.urlsplit(url).netloc
                 if is_auth_blocked(url):
-                    failures.append(f"{host} (auth-rejected earlier this round; skipped)")
+                    _append_failure(f"{host} (auth-rejected earlier this round; skipped)")
                     raise RuntimeError(
                         f"Request skipped: '{url}' blocked by the "
                         f"auth-rejection breaker for the current chat round.")
                 # 机构主机（TAIR 等）按机构出口 IP 授权，必须直连：代理出口 IP 会
-                # 让订阅级权限消失。会话按主机选，头部沿用主会话那份浏览器伪装。
-                active = session
-                if is_direct_host(url):
-                    if self._direct_session is None:
-                        self._direct_session = create_robust_session(url)
-                        self._direct_session.headers.update(session.headers)
-                        self.logger.info("Institutional host detected; using a "
-                                         "proxy-bypassed session for it.")
-                    active = self._direct_session
+                # 让订阅级权限消失。会话按主机与线程隔离，头部沿用浏览器伪装。
+                base_session = _get_thread_session()
+                active = (_get_thread_direct_session(url, base_session)
+                          if is_direct_host(url) else base_session)
                 req_headers = active.headers.copy()
                 if headers:
                     req_headers.update(headers)
@@ -328,10 +361,9 @@ class OAFetcher:
                     record_auth_rejection(
                         url, context=f"HTTP {res.status_code} via OAFetcher.")
                 if res.status_code == 200:
-                    if host not in checked:
-                        checked.append(host)
+                    _append_checked(host)
                 else:
-                    failures.append(f"{host} (HTTP {res.status_code})")
+                    _append_failure(f"{host} (HTTP {res.status_code})")
                 return res
 
             request_func = default_request
@@ -340,19 +372,33 @@ class OAFetcher:
         is_oa_declared = False
         resolver_landing = ""
 
-        # ---- 元数据索引：OpenAlex + Unpaywall（合并候选，不早退）----
-        if source in ["auto", "openalex"]:
-            self.logger.debug("Querying OpenAlex...")
-            found, oa, landing = self._openalex_candidates(
-                clean_doi, request_func, os.environ.get("OPENALEX_API_KEY", ""))
-            candidates.extend(found)
-            is_oa_declared = is_oa_declared or oa
-            resolver_landing = resolver_landing or landing
+        # ---- 元数据索引：OpenAlex + Unpaywall 并行查询（合并候选，保持优先顺序）----
+        want_openalex = source in ["auto", "openalex"]
+        want_unpaywall = source in ["auto", "unpaywall"]
+        oa_key = os.environ.get("OPENALEX_API_KEY", "")
 
-        if source in ["auto", "unpaywall"]:
+        def _query_openalex():
+            self.logger.debug("Querying OpenAlex...")
+            return self._openalex_candidates(clean_doi, request_func, oa_key)
+
+        def _query_unpaywall():
             self.logger.debug("Querying Unpaywall...")
-            found, oa, landing = self._unpaywall_candidates(
-                encoded, user_email, request_func, failures)
+            return self._unpaywall_candidates(
+                encoded, user_email, request_func, failures, io_lock=io_lock)
+
+        stage1_results = []
+        if want_openalex and want_unpaywall:
+            with ThreadPoolExecutor(max_workers=2, thread_name_prefix="oa-meta") as pool:
+                f_oa = pool.submit(_query_openalex)
+                f_upw = pool.submit(_query_unpaywall)
+                stage1_results = [f_oa.result(), f_upw.result()]
+        else:
+            if want_openalex:
+                stage1_results.append(_query_openalex())
+            if want_unpaywall:
+                stage1_results.append(_query_unpaywall())
+
+        for found, oa, landing in stage1_results:
             candidates.extend(found)
             is_oa_declared = is_oa_declared or oa
             resolver_landing = resolver_landing or landing
@@ -369,21 +415,34 @@ class OAFetcher:
         if deduped:
             return self._oa_result(deduped, landing_url, checked, failures)
 
-        # ---- PubMed Central（NCBI 的 OA 嗅探）：只需要邮箱，API key 可选 ----
-        if source in ["auto", "pubmed", "pmc"] and user_email:
-            self.logger.debug("Querying PMC API...")
-            found = self._pmc_candidates(encoded, user_email, ncbi_api_key, request_func)
-            deduped = self._dedupe(found)
-            if deduped:
-                return self._oa_result(deduped, landing_url, checked, failures)
+        # ---- PubMed Central & Semantic Scholar 并行兜底（PMC 候选优先合并）----
+        want_pmc = source in ["auto", "pubmed", "pmc"] and bool(user_email)
+        want_s2 = source in ["auto", "semantic_scholar"]
 
-        # ---- Semantic Scholar ----
-        if source in ["auto", "semantic_scholar"]:
+        def _query_pmc():
+            self.logger.debug("Querying PMC API...")
+            return self._pmc_candidates(encoded, user_email, ncbi_api_key, request_func)
+
+        def _query_s2():
             self.logger.debug("Querying Semantic Scholar...")
-            found = self._s2_candidates(clean_doi, request_func, checked, failures)
-            deduped = self._dedupe(found)
-            if deduped:
-                return self._oa_result(deduped, landing_url, checked, failures)
+            return self._s2_candidates(clean_doi, request_func, checked, failures, io_lock=io_lock)
+
+        stage2_candidates = []
+        if want_pmc and want_s2:
+            with ThreadPoolExecutor(max_workers=2, thread_name_prefix="oa-fb") as pool:
+                f_pmc = pool.submit(_query_pmc)
+                f_s2 = pool.submit(_query_s2)
+                stage2_candidates.extend(f_pmc.result())
+                stage2_candidates.extend(f_s2.result())
+        else:
+            if want_pmc:
+                stage2_candidates.extend(_query_pmc())
+            if want_s2:
+                stage2_candidates.extend(_query_s2())
+
+        deduped = self._dedupe(stage2_candidates)
+        if deduped:
+            return self._oa_result(deduped, landing_url, checked, failures)
 
         # 落地页只在上面探测过一次（此处不再重复请求同一个页面）：走完 PMC / S2
         # 仍无候选，就说明这篇确实没有可下载的 OA 副本。
@@ -445,7 +504,7 @@ class OAFetcher:
             self.logger.warning(f"PMC query failed: {e}")
         return candidates
 
-    def _s2_candidates(self, clean_doi, request_func, checked, failures):
+    def _s2_candidates(self, clean_doi, request_func, checked, failures, io_lock=None):
         """Semantic Scholar 的 OA PDF 候选。"""
         candidates = []
         try:
@@ -469,7 +528,11 @@ class OAFetcher:
                 raise ValueError("S2 request failed - response is None")
 
             res.raise_for_status()
-            if "api.semanticscholar.org" not in checked:
+            if io_lock is not None:
+                with io_lock:
+                    if "api.semanticscholar.org" not in checked:
+                        checked.append("api.semanticscholar.org")
+            elif "api.semanticscholar.org" not in checked:
                 checked.append("api.semanticscholar.org")
 
             response_text = res.text
@@ -488,7 +551,11 @@ class OAFetcher:
                     candidates.append((self.normalize_pdf_url(raw_pdf_url),
                                        "Semantic Scholar"))
         except Exception as e:
-            failures.append(f"api.semanticscholar.org ({e})")
+            if io_lock is not None:
+                with io_lock:
+                    failures.append(f"api.semanticscholar.org ({e})")
+            else:
+                failures.append(f"api.semanticscholar.org ({e})")
             self.logger.warning(f"Semantic Scholar check/query failed: {repr(e)}")
         return candidates
 

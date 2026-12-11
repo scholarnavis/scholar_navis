@@ -155,6 +155,8 @@ export const TRANSLATIONS = {
     btn_highlight_step: '高亮定位',
     btn_jump_continue: '跳转并继续',
     step_suggested_value: '建议值: {val}',
+    btn_copy_code: '复制',
+    btn_copied_code: '已复制',
 
     // Settings Page
     btn_back: '返回',
@@ -329,6 +331,8 @@ export const TRANSLATIONS = {
     btn_highlight_step: 'Highlight',
     btn_jump_continue: 'Open & Continue',
     step_suggested_value: 'Suggested: {val}',
+    btn_copy_code: 'Copy',
+    btn_copied_code: 'Copied',
 
     // Settings Page
     btn_back: 'Back',

@@ -2,6 +2,7 @@
 
 拆分自 src/tools/chat_tool.py：负责 AI 输出的流式渲染、任务事件分发与收尾状态恢复。
 """
+from collections import deque
 import logging
 import re
 
@@ -301,36 +302,82 @@ class ChatResponseFlowMixin:
             # 取全文：任务线程正挂起等这份 PDF（本轮尚未结束）。
             self._open_fulltext_dialog(dict(payload.get("data") or {}))
 
-    # ------------------------------------------------------------------ 取全文
+    # ------------------------------------------------------------------ 取全文（FIFO 队列）
+
+    def _ensure_fulltext_queue_state(self):
+        if not hasattr(self, "_fulltext_queue") or self._fulltext_queue is None:
+            self._fulltext_queue = deque()
+        if not hasattr(self, "_fulltext_queue_total"):
+            self._fulltext_queue_total = 0
+        if not hasattr(self, "_fulltext_queue_done"):
+            self._fulltext_queue_done = 0
+        if not hasattr(self, "_fulltext_active_data"):
+            self._fulltext_active_data = None
+        return self._fulltext_queue
 
     def _open_fulltext_dialog(self, data: dict):
-        """准备取全文窗口并发系统通知；**不抢焦点、不切换当前窗口**。
-
-        任务线程已经等在 :mod:`src.core.fulltext_bridge` 上，用户交回 PDF 后本轮从
-        原处继续，已检索到的来源、计划与引用注册表都不丢。窗口以
-        ``WA_ShowWithoutActivating`` 在后台打开（用户在任务栏能看到它），同时发一条
-        带应用名与图标的系统通知；只有用户点通知时，才由
-        :meth:`_on_fulltext_notification_clicked` 把它拉到前台。
-        """
+        """把取全文请求加入本对话的 FIFO 队列；当前无弹窗时立即打开，否则排队依次处理。"""
         conversation_id = str(self._tab_id() or "")
         if not conversation_id:
             logger.warning("fulltext_request event carries no conversation id; picker skipped.")
             return
+        queue = self._ensure_fulltext_queue_state()
+        req_id = str(data.get("request_id") or "").strip()
+
+        active_data = getattr(self, "_fulltext_active_data", None) or {}
+        if req_id and (
+            str(active_data.get("request_id") or "").strip() == req_id
+            or any(str(q.get("request_id") or "").strip() == req_id for q in queue)
+        ):
+            logger.debug("Duplicate fulltext_request ignored (req=%s).", req_id)
+            return
+
+        active_dialog = getattr(self, "_fulltext_dialog", None)
+        if active_dialog is not None:
+            queue.append(dict(data))
+            self._fulltext_queue_total = max(
+                int(getattr(self, "_fulltext_queue_total", 1) or 1) + 1,
+                int(getattr(self, "_fulltext_queue_done", 0) or 0) + 1 + len(queue),
+            )
+            if hasattr(active_dialog, "set_queue_status"):
+                active_dialog.set_queue_status(
+                    self._fulltext_queue_done + 1,
+                    self._fulltext_queue_total,
+                )
+            logger.info("Full-text request queued (%d/%d waiting, conversation=%s, req=%s).",
+                        len(queue), self._fulltext_queue_total, conversation_id,
+                        req_id or "default")
+            return
+
+        self._fulltext_queue_done = 0
+        self._fulltext_queue_total = 1 + len(queue)
+        self._show_fulltext_dialog(data, conversation_id)
+
+    def _show_fulltext_dialog(self, data: dict, conversation_id: str):
+        """显示单条取全文窗口（不抢焦点）并更新系统通知。"""
         from PySide6.QtCore import Qt
 
         from src.ui.components.fulltext_request import FullTextRequestDialog
 
-        self._close_fulltext_dialog()
-        logger.info("Preparing the full-text picker in the background (conversation=%s).",
-                    conversation_id)
-        # 本类（ChatConversation）是 QObject（BaseTool），不能当 QDialog 的父窗口；
-        # 与其它对话内弹窗一致，父窗口取对话页面控件（事件到达时界面早已建好）。
-        dialog = FullTextRequestDialog(getattr(self, "widget", None), data=data,
-                                       conversation_id=conversation_id)
+        queue = self._ensure_fulltext_queue_state()
+        current_idx = int(getattr(self, "_fulltext_queue_done", 0) or 0) + 1
+        total_count = max(current_idx + len(queue), int(getattr(self, "_fulltext_queue_total", 1) or 1))
+        self._fulltext_queue_total = total_count
+
+        logger.info("Preparing the full-text picker in the background (conversation=%s, queue=%d/%d).",
+                    conversation_id, current_idx, total_count)
+        dialog = FullTextRequestDialog(
+            getattr(self, "widget", None),
+            data=data,
+            conversation_id=conversation_id,
+            queue_index=current_idx,
+            queue_total=total_count,
+        )
         dialog.setAttribute(Qt.WA_ShowWithoutActivating, True)
         dialog.finished.connect(
             lambda *_, d=dialog: self._on_fulltext_dialog_finished(d))
         self._fulltext_dialog = dialog
+        self._fulltext_active_data = dict(data)
         self._fulltext_conversation_id = conversation_id
         dialog.show()
         self._notify_fulltext_request(data, conversation_id)
@@ -355,11 +402,7 @@ class ChatResponseFlowMixin:
         if doi:
             lines.append(f"DOI: {doi}")
         if url:
-            # 没有 DOI 的样例（部分 RSS 条目）只有落地页：把链接写进通知，用户才知道
-            # 该去哪儿下载它。
             lines.append(tr("Link: {url}").format(url=url))
-        # 与窗口同一口径：模型写的 reason 优先，其次是自动升级带来的 note
-        # （如"自动下载没有成功（出版社 403）"）。
         detail = (tr("Needed for: {reason}").format(reason=reason) if reason else
                   str(data.get("note") or "").strip())
         if detail:
@@ -370,8 +413,6 @@ class ChatResponseFlowMixin:
         notified = notifier.notify(f"{__app_name__} · {tr('Full text needed')}", body,
                                    notification_id=conversation_id, timeout_ms=20000)
         if not notified:
-            # 没有系统通知通道时至少给一条应用内提示：否则窗口静静等在后台，
-            # 用户既没看到通知、也不知道这一轮正卡在等他选文件。
             logger.info("No system notification channel; the picker waits in the background.")
             ToastManager().show(tr("The full-text picker is waiting for your PDF."), "info")
         logger.debug("Full-text notification for conversation %s delivered=%s.",
@@ -391,17 +432,79 @@ class ChatResponseFlowMixin:
         dialog.raise_()
         dialog.activateWindow()
 
-    def _on_fulltext_dialog_finished(self, dialog):
-        """``finished`` 回调：只清掉"这一个"窗口（旧窗口迟到不应误关新窗口）。"""
-        if getattr(self, "_fulltext_dialog", None) is dialog:
-            self._close_fulltext_dialog()
+    def _drain_fulltext_queue(self, conversation_id: str, reason: str):
+        """排干队列里尚未弹窗的剩余请求，并逐个唤醒等待中的任务线程。"""
+        queue = self._ensure_fulltext_queue_state()
+        if not queue:
+            return
+        from src.core import fulltext_bridge
 
-    def _close_fulltext_dialog(self):
-        """窗口已交付/取消：清掉引用与通知状态，避免再次被拉到前台。"""
+        cid = str(conversation_id or (self._tab_id() if hasattr(self, "_tab_id") else "") or "")
+        while queue:
+            item = queue.popleft()
+            req_id = str(item.get("request_id") or "").strip() or None
+            if cid:
+                fulltext_bridge.signal(cid, False, "", reason, request_id=req_id)
+
+    def _on_fulltext_dialog_finished(self, dialog):
+        """``finished`` 回调：交回/跳过当前篇后自动弹出队列里的下一篇。"""
+        if getattr(self, "_fulltext_dialog", None) is not dialog:
+            return
+        skip_all = bool(getattr(dialog, "skip_all", False))
+        cid = str(getattr(self, "_fulltext_conversation_id", "") or self._tab_id() or "")
+        self._fulltext_dialog = None
+        self._fulltext_active_data = None
+        try:
+            dialog.deleteLater()
+        except Exception:
+            pass
+
+        queue = self._ensure_fulltext_queue_state()
+        if skip_all:
+            self._drain_fulltext_queue(cid, "the user skipped all remaining full-text requests")
+            self._fulltext_queue_done = 0
+            self._fulltext_queue_total = 0
+            self._fulltext_conversation_id = ""
+            try:
+                from src.ui.components.system_notify import system_notifier
+                system_notifier().dismiss()
+            except Exception as e:
+                logger.debug("Notification dismiss skipped: %s", e)
+            return
+
+        if queue and cid:
+            self._fulltext_queue_done = int(getattr(self, "_fulltext_queue_done", 0) or 0) + 1
+            next_data = queue.popleft()
+            self._show_fulltext_dialog(next_data, cid)
+            return
+
+        self._fulltext_queue_done = 0
+        self._fulltext_queue_total = 0
+        self._fulltext_conversation_id = ""
+        try:
+            from src.ui.components.system_notify import system_notifier
+            system_notifier().dismiss()
+        except Exception as e:
+            logger.debug("Notification dismiss skipped: %s", e)
+
+    def _close_fulltext_dialog(self, drain_queue: bool = False, reason: str = "chat finished"):
+        """关闭当前窗口（可选排干队列），防止关闭后遗留悬空等待。"""
+        cid = str(getattr(self, "_fulltext_conversation_id", "")
+                  or (self._tab_id() if hasattr(self, "_tab_id") else "") or "")
+        if drain_queue:
+            self._drain_fulltext_queue(cid, reason)
+            self._fulltext_queue_done = 0
+            self._fulltext_queue_total = 0
+
         dialog = getattr(self, "_fulltext_dialog", None)
         self._fulltext_dialog = None
+        self._fulltext_active_data = None
         self._fulltext_conversation_id = ""
         if dialog is not None:
+            try:
+                dialog.close()
+            except Exception:
+                pass
             try:
                 dialog.deleteLater()
             except Exception:      # 窗口可能已随父控件销毁
@@ -414,9 +517,13 @@ class ChatResponseFlowMixin:
             logger.debug("Notification dismiss skipped: %s", e)
 
     def on_chat_finished(self, is_cancelled=False):
-        # 本轮已结束：取全文窗口不再有等待方，留着只会让用户选完才发现没人接。
-        if getattr(self, "_fulltext_dialog", None) is not None:
-            self._close_fulltext_dialog()
+        # 本轮已结束：排干剩余队列并关闭取全文窗口，避免用户选完才发现没人接。
+        if (getattr(self, "_fulltext_dialog", None) is not None
+                or getattr(self, "_fulltext_queue", None)):
+            self._close_fulltext_dialog(
+                drain_queue=True,
+                reason="cancelled by the user" if is_cancelled else "chat finished",
+            )
         if hasattr(self, '_render_timer'):
             self._render_timer.stop()
         self.set_controls_enabled(True)

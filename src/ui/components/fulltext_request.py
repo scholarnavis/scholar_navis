@@ -2,15 +2,17 @@
 
 为什么不再监听目录
 ------------------
-旧实现会在"收件目录 + 用户配置的额外目录"里定时扫描 PDF，并按 DOI / 标题词自动
+旧实现会在“收件目录 + 用户配置的额外目录”里定时扫描 PDF，并按 DOI / 标题词自动
 认领。目录一旦混进同领域的旧论文，认错文件的代价是模型读了另一篇、结论整段错位，
-而用户完全看不出问题出在"自动认领"。现在只保留一件事：**用户自己选文件**，交回的
+而用户完全看不出问题出在“自动认领”。现在只保留一件事：**用户自己选文件**，交回的
 是哪份就是哪份（见 :mod:`src.core.fulltext_bridge` 的同轮会合通道）。
 
-窗口不抢焦点
-------------
+窗口不抢焦点 + 队列展示
+----------------------
 触发方式由上层决定：本窗口由调用方以非激活方式 ``show()``，同时发一条系统通知
 （见 :mod:`src.ui.components.system_notify`）。用户点击通知时才把它拉到前台。
+当多路工具/子 Agent 同时需要多篇全文时，由聊天页 FIFO 队列依次弹出，窗口顶部动态
+显示队列进度（``第 X / Y 篇``），并支持“跳过剩余”一键释放队列中剩余请求。
 """
 
 import logging
@@ -48,7 +50,7 @@ def _looks_like_pdf(path: str) -> bool:
 def _has_text_layer(path: str) -> bool:
     """这份 PDF 是否带可抽取的文本层（纯扫描件没有）。
 
-    窗口只交付"能读"的文件：整篇是扫描图时，任务线程解析为空、这一轮照样白等，
+    窗口只交付“能读”的文件：整篇是扫描图时，任务线程解析为空、这一轮照样白等，
     而窗口在交付瞬间就关闭，用户连重选的入口都没有。只读前几页，几十毫秒。
     解析器不可用时返回 ``True``——判断不了就不要拦。
     """
@@ -76,12 +78,18 @@ class _DropZone(QFrame):
 
 
 class FullTextRequestDialog(BaseDialog):
-    """一次取一份全文：用户选择或拖入 PDF，交回后唤醒挂起的本轮生成。"""
+    """一次取一份全文：用户选择或拖入 PDF，交回后唤醒挂起的本轮生成（支持队列进度）。"""
 
-    def __init__(self, parent=None, data=None, conversation_id=""):
+    def __init__(self, parent=None, data=None, conversation_id="",
+                 queue_index: int = 1, queue_total: int = 1):
         super().__init__(parent, title=tr("Full text needed"), width=560)
         self._data = dict(data or {})
         self._conversation_id = str(conversation_id or "")
+        self._request_id = str(self._data.get("request_id") or "")
+        self._queue_index = max(1, int(queue_index or 1))
+        self._queue_total = max(self._queue_index, int(queue_total or 1))
+        #: 用户点“跳过剩余”时由上层队列排干后续请求。
+        self.skip_all = False
         #: 已交付（或已确认没有等待方）后不再重复通知等待方。
         self._settled = False
         self._build_ui()
@@ -95,7 +103,13 @@ class FullTextRequestDialog(BaseDialog):
         doi = str(self._data.get("doi") or "").strip()
         url = str(self._data.get("url") or "").strip()
 
-        # 不要说"付费墙"：自动下载失败可能是出版社 WAF 拦截，与是否付费无关。
+        self.lbl_queue = QLabel("")
+        self.lbl_queue.setWordWrap(True)
+        self.lbl_queue.setObjectName("FulltextQueueBadge")
+        self.lbl_queue.setVisible(False)
+        self.content_layout.addWidget(self.lbl_queue)
+
+        # 不要说“付费墙”：自动下载失败可能是出版社 WAF 拦截，与是否付费无关。
         # 具体原因由下方 note/reason 另行说明。
         head = QLabel(tr(
             "The answer needs the full text of this paper. Download the PDF in "
@@ -117,7 +131,7 @@ class FullTextRequestDialog(BaseDialog):
         self.lbl_meta.setTextInteractionFlags(Qt.TextSelectableByMouse)
         self.content_layout.addWidget(self.lbl_meta)
 
-        # reason = 模型自己写的"为什么需要它"；note = 自动升级带来的"为什么没拿到"
+        # reason = 模型自己写的“为什么需要它”；note = 自动升级带来的“为什么没拿到”
         # （已是完整句子，不再套 "Needed for:"）。两者只显示一条，优先 reason。
         reason = str(self._data.get("reason") or "").strip()
         note = str(self._data.get("note") or "").strip()
@@ -150,6 +164,8 @@ class FullTextRequestDialog(BaseDialog):
         self.status_label.setVisible(False)
         self.content_layout.addWidget(self.status_label)
 
+        self.btn_skip_all = self.add_button(tr("Skip Remaining"), self._on_skip_all)
+        self.btn_skip_all.setVisible(False)
         btn_cancel = self.add_button(tr("Cancel"), self._on_cancel)
         btn_cancel.setFixedWidth(90)
         if url or doi:
@@ -157,6 +173,32 @@ class FullTextRequestDialog(BaseDialog):
             btn_open.setFixedWidth(100)
         btn_pick = self.add_button(tr("Choose PDF"), self._pick_file, is_primary=True)
         btn_pick.setFixedWidth(112)
+
+        self.set_queue_status(self._queue_index, self._queue_total)
+
+    def set_queue_status(self, current_index: int, total_count: int) -> None:
+        """动态刷新队列进度提示与“跳过剩余”按钮可见性。"""
+        self._queue_index = max(1, int(current_index or 1))
+        self._queue_total = max(self._queue_index, int(total_count or 1))
+        remaining = max(0, self._queue_total - self._queue_index)
+        if self._queue_total > 1:
+            if remaining > 0:
+                text = tr("Queue: {current} / {total} ({remaining} more waiting)").format(
+                    current=self._queue_index,
+                    total=self._queue_total,
+                    remaining=remaining,
+                )
+            else:
+                text = tr("Queue: {current} / {total} (last in queue)").format(
+                    current=self._queue_index,
+                    total=self._queue_total,
+                )
+            self.lbl_queue.setText(text)
+            self.lbl_queue.setVisible(True)
+        else:
+            self.lbl_queue.setText("")
+            self.lbl_queue.setVisible(False)
+        self.btn_skip_all.setVisible(remaining > 0)
 
     def _apply_theme(self):
         super()._apply_theme()
@@ -171,6 +213,10 @@ class FullTextRequestDialog(BaseDialog):
             QFrame#FulltextDropZone:hover {{ border: 1px dashed {tm.color('accent')}; }}
             QLabel#FulltextPaper {{
                 color: {tm.color('text_main')}; font-size: 14px;
+                font-weight: {strong_weight_css()}; border: none; background: transparent;
+            }}
+            QLabel#FulltextQueueBadge {{
+                color: {tm.color('accent')}; font-size: 12px;
                 font-weight: {strong_weight_css()}; border: none; background: transparent;
             }}
             QLabel#FulltextMeta, QLabel#FulltextDropHint {{
@@ -198,7 +244,7 @@ class FullTextRequestDialog(BaseDialog):
                 tr("That is not a readable PDF file: {name}").format(
                     name=os.path.basename(path or "-")), error=True)
             return
-        # 0 字节 / 还在写入的文件先挡住：交给任务只会换来一次"PDF 无法解析"，
+        # 0 字节 / 还在写入的文件先挡住：交给任务只会换来一次“PDF 无法解析”，
         # 而那时窗口已经关了，用户连重选的入口都没有。
         if not _looks_like_pdf(path):
             self._set_status(
@@ -217,7 +263,10 @@ class FullTextRequestDialog(BaseDialog):
 
         from src.core import fulltext_bridge
 
-        if not fulltext_bridge.signal(self._conversation_id, True, path):
+        if not fulltext_bridge.signal(
+            self._conversation_id, True, path,
+            request_id=self._request_id or None,
+        ):
             # 等待点已经不在了（多为用户中途终止了本次生成）：如实说明，别把文件默默吞掉。
             logger.info("Full-text PDF not accepted (no waiter) for conversation %s.",
                         self._conversation_id)
@@ -228,23 +277,31 @@ class FullTextRequestDialog(BaseDialog):
             self._settled = True
             return
 
-        logger.info("Full-text PDF handed over: %s (conversation=%s).",
-                    os.path.basename(path), self._conversation_id)
+        logger.info("Full-text PDF handed over: %s (conversation=%s, req=%s).",
+                    os.path.basename(path), self._conversation_id,
+                    self._request_id or "default")
         self._settled = True
         self.accept()
 
-    def _cancel_pending(self):
-        """告知等待方"用户没给文件"，避免任务线程白等到超时。"""
+    def _cancel_pending(self, message: str = "the user closed the picker without a file"):
+        """告知等待方“用户没给文件”，避免任务线程白等到超时。"""
         if self._settled or not self._conversation_id:
             return
         self._settled = True
         from src.core import fulltext_bridge
 
-        fulltext_bridge.signal(self._conversation_id, False, "",
-                               "the user closed the picker without a file")
+        fulltext_bridge.signal(
+            self._conversation_id, False, "", message,
+            request_id=self._request_id or None,
+        )
 
     def _on_cancel(self):
         self._cancel_pending()
+        self.reject()
+
+    def _on_skip_all(self):
+        self.skip_all = True
+        self._cancel_pending("the user skipped all remaining full-text requests")
         self.reject()
 
     def closeEvent(self, event):

@@ -264,19 +264,27 @@ _FULLTEXT_TOOLS = frozenset({"fetch_paper_fulltext", "fetch_webpage_content", "r
 _RESULT_WRAPPER_RESERVE = 512
 
 # ---- 自动取全文失败 -> 请用户交 PDF ----
-#: "请用户交 PDF"的弹窗在进程内**串行化**：主 Agent 与 N 路并行子 Agent 都可能撞上
-#: 付费墙，同时弹两个模态窗只会互相遮挡。跨 runtime 共享，故放在模块级。
+#: 兼容保留模块锁；实际多路并发弹窗由任务层 + UI 端 FIFO 队列管理，不再长持锁阻塞入队。
 _FULLTEXT_DIALOG_LOCK = threading.Lock()
-#: 本轮已问过的 DOI（跨主 Agent / 子 Agent 共享）：同一篇只问一次，用户放弃后不再
-#: 反复弹窗。每轮入口由任务层调用 :func:`reset_fulltext_escalation` 清空。
+#: 本轮已问过的文献标识（跨主 Agent / 子 Agent 共享）：同一篇只问一次，用户放弃后不再
+#: 反复弹窗。并发命中同一篇时共享同一个等待事件，用户交回 PDF 后两路都能拿到正文。
+#: 每轮入口由任务层调用 :func:`reset_fulltext_escalation` 清空。
 _FULLTEXT_ASKED_DOIS: "set[str]" = set()
+_FULLTEXT_INFLIGHT: "dict[str, dict]" = {}
 _FULLTEXT_ASKED_LOCK = threading.Lock()
 
 
 def reset_fulltext_escalation() -> None:
-    """清空"本轮问过哪些 DOI"（任务层每轮入口调用一次）。"""
+    """清空"本轮问过哪些文献"与在途会合状态（任务层每轮入口调用一次）。"""
     with _FULLTEXT_ASKED_LOCK:
         _FULLTEXT_ASKED_DOIS.clear()
+        for entry in _FULLTEXT_INFLIGHT.values():
+            ev = entry.get("event")
+            if ev is not None and not ev.is_set():
+                if entry.get("result") is None:
+                    entry["result"] = (False, "", "reset by new turn")
+                ev.set()
+        _FULLTEXT_INFLIGHT.clear()
 _ALWAYS_TOOLS = {
     "generate_image": {
         "type": "function",
@@ -725,6 +733,10 @@ class AgentRuntime:
         # prompt_tokens 为每次 LLM 调用重发的全部上下文之和（计费视角累计），
         # completion_tokens 含各步工具调用输出与最终流式回答。
         self.last_usage = {"prompt_tokens": 0, "completion_tokens": 0, "estimated": False}
+        self._usage_lock = threading.Lock()
+        self._tool_result_cache: Dict[Tuple[str, str], str] = {}
+        self._query_translation_cache: Dict[str, str] = {}
+        self._tool_cache_lock = threading.Lock()
         # 按主模型上下文窗口动态推导治理预算：litellm 自带的模型元数据
         # （model_cost，含 max_input_tokens）优先，内置家族表兜底，使
         # DeepSeek(1M) / GPT / Claude / Gemini / Qwen / 本地小模型各按
@@ -735,6 +747,7 @@ class AgentRuntime:
         _base_url = str(getattr(self.main_llm, "base_url", "") or "")
         _declared = (getattr(self.main_llm, "config_data", None) or {}).get("context_window")
         _ctx_window, _window_source = resolve_window(_model_name, _base_url, _declared)
+        self._context_window = _ctx_window
         _budgets = derive_context_budgets(_ctx_window)
         self._tool_result_chars = _budgets["tool_result_chars"]
         self._tool_token_budget = _budgets["tool_token_budget"]
@@ -1055,19 +1068,36 @@ class AgentRuntime:
                 m.pop("reasoning_content", None)
 
     def _accumulate_usage(self, messages: List[Dict], response) -> None:
-        """累计单次 LLM 调用的 token 用量（真实 usage 优先，估算兜底）。"""
+        """累计单次 LLM 调用的 token 用量（真实 usage 优先，估算兜底；线程安全）。"""
         usage = None
         if isinstance(response, dict):
             usage = response.pop("_usage", None)
+        lock = getattr(self, "_usage_lock", None)
         if usage:
-            self.last_usage["prompt_tokens"] += int(usage.get("prompt_tokens") or 0)
-            self.last_usage["completion_tokens"] += int(usage.get("completion_tokens") or 0)
+            p_tok = int(usage.get("prompt_tokens") or 0)
+            c_tok = int(usage.get("completion_tokens") or 0)
+            if lock is not None:
+                with lock:
+                    self.last_usage["prompt_tokens"] += p_tok
+                    self.last_usage["completion_tokens"] += c_tok
+            else:
+                self.last_usage["prompt_tokens"] += p_tok
+                self.last_usage["completion_tokens"] += c_tok
             return
-        self.last_usage["estimated"] = True
-        self.last_usage["prompt_tokens"] += estimate_message_tokens(messages)
+        est_p = estimate_message_tokens(messages)
+        est_c = 0
         if isinstance(response, dict):
-            text = (response.get("content") or "") + (response.get("reasoning_content") or "")
-            self.last_usage["completion_tokens"] += estimate_tokens(text)
+            txt = (response.get("content") or "") + (response.get("reasoning_content") or "")
+            est_c = estimate_tokens(txt)
+        if lock is not None:
+            with lock:
+                self.last_usage["estimated"] = True
+                self.last_usage["prompt_tokens"] += est_p
+                self.last_usage["completion_tokens"] += est_c
+        else:
+            self.last_usage["estimated"] = True
+            self.last_usage["prompt_tokens"] += est_p
+            self.last_usage["completion_tokens"] += est_c
 
     def _finalize_usage(self, final_text: str) -> None:
         """把最终流式回答的 completion token 计入统计。
@@ -1519,9 +1549,12 @@ class AgentRuntime:
             }
             cache_key = (name, json.dumps(args, sort_keys=True,
                                           ensure_ascii=False, default=str))
-            if cacheable and cache_key in self._tool_result_cache:
-                results[idx] = self._tool_result_cache[cache_key]
-                return idx
+            if cacheable:
+                with self._tool_cache_lock:
+                    cached = self._tool_result_cache.get(cache_key)
+                if cached is not None:
+                    results[idx] = cached
+                    return idx
             self._emit_tool_start(name, args, emit_token)
             try:
                 raw = self._dispatch_tool(name, args, emit_token)
@@ -1530,9 +1563,10 @@ class AgentRuntime:
                 results[idx] = raw
                 # 缓存只收"本来就短"的结果：超长文本缓存的是一份原始大字符串，
                 # 既占内存又不是最终送进上下文的那份。
-                if cacheable and len(raw) <= self._tool_result_chars \
-                        and len(self._tool_result_cache) < 64:
-                    self._tool_result_cache[cache_key] = raw
+                if cacheable and len(raw) <= self._tool_result_chars:
+                    with self._tool_cache_lock:
+                        if len(self._tool_result_cache) < 64:
+                            self._tool_result_cache[cache_key] = raw
             except Exception as e:
                 logger.error(f"Tool '{name}' raised unexpectedly: {e}")
                 results[idx] = f"[TOOL ERROR] Execution of '{name}' raised: {e}"
@@ -1549,13 +1583,19 @@ class AgentRuntime:
                 for _ in as_completed(futures):
                     pass
 
-        # 超长结果先交给摘要子代理压缩，再由下面的回填循环做最终裁剪。
-        # 直接 head+tail 截断切掉的往往是中段的结论与数值，模型看不到就当作不存在；
-        # 摘要保留"要点 + 可引用原文 + 出处标识"，体积小得多且仍然可校验
-        # （原文在 _run_one 里已先进证据库）。
+        # 文献检索大结果先交给上下文预算感知的并行分批子代理消化（每批 N 篇，保留逐字引文与
+        # 原生 citation_token）；其余超长结果或子代理不可用时退回确定性压缩 / 摘要子代理。
+        # （原文与引用号在 _run_one 里已先进证据库与注册表，分批压缩不破坏任何逐字校验。）
         for i, p in enumerate(parsed):
             raw = results[i]
-            if raw and len(raw) > self._tool_result_chars:
+            if not raw:
+                continue
+            digested = self._maybe_batch_literature_result(
+                p["name"], raw, emit_token=emit_token, is_cancelled=is_cancelled
+            )
+            if digested is not None:
+                results[i] = digested
+            elif len(raw) > self._tool_result_chars:
                 results[i] = self._compress_tool_result(p["name"], raw)
 
         # 顺序回填 tool 消息，保证与 assistant.tool_calls 对齐。
@@ -1660,6 +1700,33 @@ class AgentRuntime:
             if len(rendered) <= budget:
                 return rendered
         return _render(records[:1], 90, len(records) - 1)
+
+    def _maybe_batch_literature_result(
+        self,
+        name: str,
+        raw: str,
+        emit_token: Optional[Callable[[str], None]] = None,
+        is_cancelled: Optional[Callable[[], bool]] = None,
+    ) -> Optional[str]:
+        """Run context-aware parallel subagent batching on large literature lists."""
+        try:
+            from src.core.agent.literature_batcher import batch_review_literature
+
+            return batch_review_literature(
+                tool_name=name,
+                raw_json=raw,
+                query=self.current_query,
+                llm=self.main_llm,
+                context_window=getattr(self, "_context_window", 32_768),
+                tool_result_chars=self._tool_result_chars,
+                is_cancelled=is_cancelled,
+                log_fn=self.log_fn,
+                on_usage=lambda resp, msgs: self._accumulate_usage(msgs, resp),
+                emit_token=emit_token,
+            )
+        except Exception as exc:
+            logger.debug("Literature batch review skipped for '%s': %s", name, exc)
+            return None
 
     def _compress_tool_result(self, name: str, raw: str) -> str:
         """把超长工具结果压成"够用且可引用"的摘要；任何失败都退回截断。
@@ -2835,17 +2902,26 @@ class AgentRuntime:
     #: 全文抽取向导的输入上限（字符）：全文只在这个一次性调用里出现，主模型只拿简报。
     _FULLTEXT_ANALYST_CHARS = 60000
 
-    def _handle_request_fulltext(self, args: dict) -> str:
-        """Ask the user for one paper's PDF, wait in-turn, return a reading brief.
+    @classmethod
+    def _fulltext_paper_key(cls, doi: str, url: str, title: str) -> str:
+        norm_doi = cls._normalize_doi(doi)
+        if norm_doi:
+            return f"doi:{norm_doi}"
+        clean_url = str(url or "").strip().lower()
+        if clean_url:
+            return f"url:{clean_url}"
+        clean_title = " ".join(str(title or "").lower().split())
+        if clean_title:
+            return f"title:{clean_title}"
+        return ""
 
-        The paywall escape hatch: retrieval already reports whether an open-access body
-        exists (see :mod:`src.core.academic.literature`). When it does not, this call raises
-        a system notification (the picker itself opens without stealing focus), blocks the
-        task thread on :mod:`src.core.fulltext_bridge` until the user picks a file, then
-        hands it to a one-shot reading sub-agent. The model gets key points + verbatim
-        quotes + page numbers
-        instead of a 50k-character body, so the main context and the citation registry stay
-        intact.
+    def _handle_request_fulltext(self, args: dict) -> str:
+        """Ask the user for one paper's PDF, wait in-turn (with queue + dedupe), return a reading brief.
+
+        Multiple concurrent workers / subagents can request different papers at once:
+        distinct papers enqueue in the UI FIFO queue without blocking each other's
+        submission, while concurrent requests for the SAME paper share one in-flight
+        waiter so the user is never prompted twice.
         """
         args = args or {}
         title = " ".join(str(args.get("title") or "").split())[:200]
@@ -2896,13 +2972,54 @@ class AgentRuntime:
                             "plainly that only the abstract was available."),
             }, ensure_ascii=False)
 
-        self.log_fn("INFO", f"Requesting the full text from the user: "
-                            f"{(title or doi or url)[:80]}")
-        try:
-            ok, path, note = waiter(payload)
-        except Exception as e:
-            self.log_fn("WARNING", f"Full-text rendezvous failed: {e}")
-            ok, path, note = False, "", str(e)
+        paper_key = "" if self.fulltext_link_exempt else self._fulltext_paper_key(doi, url, title)
+        inflight_entry = None
+        is_owner = True
+
+        if paper_key:
+            with _FULLTEXT_ASKED_LOCK:
+                existing = _FULLTEXT_INFLIGHT.get(paper_key)
+                if existing is not None:
+                    inflight_entry = existing
+                    is_owner = False
+                elif paper_key in _FULLTEXT_ASKED_DOIS:
+                    return json.dumps({
+                        "status": "unavailable",
+                        "message": ("This paper's full text was already requested during this "
+                                    "turn and no usable PDF was obtained. Do NOT ask again this "
+                                    "turn: answer with the sources you already have."),
+                    }, ensure_ascii=False)
+                else:
+                    _FULLTEXT_ASKED_DOIS.add(paper_key)
+                    inflight_entry = {"event": threading.Event(), "result": None}
+                    _FULLTEXT_INFLIGHT[paper_key] = inflight_entry
+                    is_owner = True
+
+        if not is_owner and inflight_entry is not None:
+            self.log_fn("INFO", f"Waiting on existing in-flight full-text request: "
+                                f"{(title or doi or url)[:80]}")
+            from src.core import fulltext_bridge
+            inflight_entry["event"].wait(timeout=fulltext_bridge.DEFAULT_TIMEOUT)
+            res_tuple = inflight_entry.get("result")
+            ok, path, note = res_tuple if isinstance(res_tuple, tuple) else (False, "", "in-flight request ended")
+        else:
+            self.log_fn("INFO", f"Requesting the full text from the user: "
+                                f"{(title or doi or url)[:80]}")
+            ok, path, note = False, "", ""
+            try:
+                ok, path, note = waiter(payload)
+            except Exception as e:
+                self.log_fn("WARNING", f"Full-text rendezvous failed: {e}")
+                ok, path, note = False, "", str(e)
+            finally:
+                if inflight_entry is not None:
+                    inflight_entry["result"] = (bool(ok), str(path or ""), str(note or ""))
+                    inflight_entry["event"].set()
+                    if paper_key:
+                        with _FULLTEXT_ASKED_LOCK:
+                            if _FULLTEXT_INFLIGHT.get(paper_key) is inflight_entry:
+                                _FULLTEXT_INFLIGHT.pop(paper_key, None)
+
         if not ok or not path:
             return json.dumps({
                 "status": "unavailable",
@@ -3039,30 +3156,31 @@ class AgentRuntime:
             return raw
 
         doi = self._normalize_doi(data.get("doi") or (args or {}).get("doi") or "")
-        with _FULLTEXT_DIALOG_LOCK:
+        title = self._title_for_doi(doi) or str((args or {}).get("title") or "").strip()
+        landing = str(data.get("landing_page_url") or (args or {}).get("url") or "").strip()
+        paper_key = "" if self.fulltext_link_exempt else self._fulltext_paper_key(doi, landing, title)
+        if paper_key:
             with _FULLTEXT_ASKED_LOCK:
-                if doi and doi in _FULLTEXT_ASKED_DOIS:
+                if paper_key in _FULLTEXT_ASKED_DOIS and paper_key not in _FULLTEXT_INFLIGHT:
                     return raw
-                if doi:
-                    _FULLTEXT_ASKED_DOIS.add(doi)
-            failed = [str(x) for x in (data.get("sources_failed") or []) if str(x).strip()]
-            self.log_fn(
-                "INFO",
-                "Open-access full text unavailable for "
-                f"{doi or 'this paper'}; asking the user to hand over the PDF.")
-            # 给用户看的原因要区分"没有免费副本"与"自动下载被拦"：前者是论文性质，
-            # 后者多半是出版社 WAF 挡了机器请求——把技术细节括在句子里，便于用户
-            # 判断该不该自己再试一次下载。
-            note = (tr("The automatic download did not succeed ({detail}).").format(
-                        detail="; ".join(failed[:2]))
-                    if failed else
-                    tr("No open-access copy was found for this paper."))
-            answer_raw = self._handle_request_fulltext({
-                "doi": doi,
-                "title": self._title_for_doi(doi),
-                "url": "",
-                "note": note,
-            })
+        failed = [str(x) for x in (data.get("sources_failed") or []) if str(x).strip()]
+        self.log_fn(
+            "INFO",
+            "Open-access full text unavailable for "
+            f"{doi or 'this paper'}; queueing user full-text request.")
+        # 给用户看的原因要区分"没有免费副本"与"自动下载被拦"：前者是论文性质，
+        # 后者多半是出版社 WAF 挡了机器请求——把技术细节括在句子里，便于用户
+        # 判断该不该自己再试一次下载。
+        note = (tr("The automatic download did not succeed ({detail}).").format(
+                    detail="; ".join(failed[:2]))
+                if failed else
+                tr("No open-access copy was found for this paper."))
+        answer_raw = self._handle_request_fulltext({
+            "doi": doi,
+            "title": title,
+            "url": landing,
+            "note": note,
+        })
 
         try:
             answer = json.loads(answer_raw) if isinstance(answer_raw, str) else {}

@@ -923,6 +923,9 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "This answer relies on an abstract only. Sign in to fetch the full text of {t}.":
             "本次回答依据的是摘要。登录后可获取《{t}》全文。",
         "Full text needed": "需要论文全文",
+        "Skip Remaining": "跳过剩余",
+        "Queue: {current} / {total} ({remaining} more waiting)": "队列进度：第 {current} / {total} 篇（还有 {remaining} 篇等待）",
+        "Queue: {current} / {total} (last in queue)": "队列进度：第 {current} / {total} 篇（最后 1 篇）",
         # ---- 全文下载进度 ----
         "Downloading…": "正在下载…",
         "elapsed": "已用",

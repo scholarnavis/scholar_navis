@@ -14,6 +14,7 @@ import {
 } from '../shared/i18n.js';
 import { createSvgIcon } from '../shared/icons.js';
 import { DEFAULT_LLM_SETTINGS } from '../shared/llm_client.js';
+import { renderMarkdownSafe } from '../shared/markdown_renderer.js';
 
 const SETTINGS_KEY = 'navis_llm_settings';
 const THEME_KEY = 'navis_theme';
@@ -337,190 +338,11 @@ function buildCurrentWebContext(userQuery = '') {
 // =========================================================================
 // XSS-Safe Markdown Renderer
 // =========================================================================
-function sanitizeHref(rawUrl) {
-  const s = String(rawUrl || '').trim();
-  if (/^(https?:|file:)/i.test(s)) return s;
-  return '';
-}
-
-function cleanSyncedText(rawText) {
-  let txt = String(rawText || '');
-  txt = txt.replace(/<think>[\s\S]*?<\/think>/gi, '');
-  txt = txt.replace(/\[mcp_process\][\s\S]*?\[\/mcp_process\]/gi, '');
-  txt = txt.replace(/<br\s*\/?>\s*<hr\b[\s\S]*$/i, '');
-  txt = txt.replace(/<a\b[^>]*href=["']ref:\/\/[^"']*["'][^>]*>([\s\S]*?)<\/a>/gi, '$1');
-  txt = txt.replace(/<\/?(?:sup|b|strong|em|span|div|br)\b[^>]*>/gi, (m) =>
-    /^<br/i.test(m) ? '\n' : ''
-  );
-  return txt.trim();
-}
-
-function appendInlineFormatted(parent, text) {
-  const tokenRe = /(`[^`]+`|\*\*[^*]+\*\*|\[[^\]]+\]\([^)]+\))/g;
-  let lastIndex = 0;
-  let match;
-  while ((match = tokenRe.exec(text)) !== null) {
-    if (match.index > lastIndex) {
-      parent.appendChild(document.createTextNode(text.slice(lastIndex, match.index)));
-    }
-    const token = match[0];
-    if (token.startsWith('`') && token.endsWith('`')) {
-      const code = document.createElement('code');
-      code.textContent = token.slice(1, -1);
-      parent.appendChild(code);
-    } else if (token.startsWith('**') && token.endsWith('**')) {
-      const strong = document.createElement('strong');
-      strong.textContent = token.slice(2, -2);
-      parent.appendChild(strong);
-    } else if (token.startsWith('[')) {
-      const linkMatch = /^\[([^\]]+)\]\(([^)]+)\)$/.exec(token);
-      if (linkMatch) {
-        const href = sanitizeHref(linkMatch[2]);
-        if (href) {
-          const a = document.createElement('a');
-          a.href = href;
-          a.target = '_blank';
-          a.rel = 'noopener noreferrer';
-          a.textContent = linkMatch[1];
-          parent.appendChild(a);
-        } else {
-          parent.appendChild(document.createTextNode(linkMatch[1]));
-        }
-      } else {
-        parent.appendChild(document.createTextNode(token));
-      }
-    }
-    lastIndex = tokenRe.lastIndex;
-  }
-  if (lastIndex < text.length) {
-    parent.appendChild(document.createTextNode(text.slice(lastIndex)));
-  }
-}
-
-function renderMarkdownSafe(container, rawText) {
-  container.replaceChildren();
-  const text = cleanSyncedText(rawText);
-  if (!text) return;
-
-  const lines = text.split(/\r?\n/);
-  let inCode = false;
-  let codeLines = [];
-  let listEl = null;
-  let listType = '';
-  let paraLines = [];
-
-  const flushPara = () => {
-    if (!paraLines.length) return;
-    const p = document.createElement('p');
-    appendInlineFormatted(p, paraLines.join('\n'));
-    container.appendChild(p);
-    paraLines = [];
-  };
-
-  const flushList = () => {
-    if (listEl) {
-      container.appendChild(listEl);
-      listEl = null;
-      listType = '';
-    }
-  };
-
-  for (const line of lines) {
-    if (/^\s*```/.test(line)) {
-      flushPara();
-      flushList();
-      if (!inCode) {
-        inCode = true;
-        codeLines = [];
-      } else {
-        const pre = document.createElement('pre');
-        pre.className = 'md-code-block';
-        const code = document.createElement('code');
-        code.textContent = codeLines.join('\n');
-        pre.appendChild(code);
-        container.appendChild(pre);
-        inCode = false;
-        codeLines = [];
-      }
-      continue;
-    }
-
-    if (inCode) {
-      codeLines.push(line);
-      continue;
-    }
-
-    const trimmed = line.trim();
-    if (!trimmed) {
-      flushPara();
-      flushList();
-      continue;
-    }
-
-    const headingMatch = /^(#{1,4})\s+(.+)$/.exec(trimmed);
-    if (headingMatch) {
-      flushPara();
-      flushList();
-      const level = headingMatch[1].length;
-      const h = document.createElement('div');
-      h.className = `md-heading md-h${level}`;
-      appendInlineFormatted(h, headingMatch[2]);
-      container.appendChild(h);
-      continue;
-    }
-
-    const ulMatch = /^\s*[-*•]\s+(.+)$/.exec(line);
-    if (ulMatch) {
-      flushPara();
-      if (listType !== 'ul') {
-        flushList();
-        listEl = document.createElement('ul');
-        listType = 'ul';
-      }
-      const li = document.createElement('li');
-      appendInlineFormatted(li, ulMatch[1]);
-      listEl.appendChild(li);
-      continue;
-    }
-
-    const olMatch = /^\s*\d+[.)]\s+(.+)$/.exec(line);
-    if (olMatch) {
-      flushPara();
-      if (listType !== 'ol') {
-        flushList();
-        listEl = document.createElement('ol');
-        listType = 'ol';
-      }
-      const li = document.createElement('li');
-      appendInlineFormatted(li, olMatch[1]);
-      listEl.appendChild(li);
-      continue;
-    }
-
-    const quoteMatch = /^\s*>\s*(.+)$/.exec(line);
-    if (quoteMatch) {
-      flushPara();
-      flushList();
-      const bq = document.createElement('blockquote');
-      appendInlineFormatted(bq, quoteMatch[1]);
-      container.appendChild(bq);
-      continue;
-    }
-
-    flushList();
-    paraLines.push(line);
-  }
-
-  if (inCode && codeLines.length) {
-    const pre = document.createElement('pre');
-    pre.className = 'md-code-block';
-    const code = document.createElement('code');
-    code.textContent = codeLines.join('\n');
-    pre.appendChild(code);
-    container.appendChild(pre);
-  }
-  flushPara();
-  flushList();
+function renderFormattedMarkdown(container, rawText) {
+  renderMarkdownSafe(container, rawText, {
+    copyLabel: msg('btn_copy_code'),
+    copiedLabel: msg('btn_copied_code'),
+  });
 }
 
 function splitPreviewForStreaming(rawContent) {
@@ -961,7 +783,7 @@ function createStreamingAssistantCard(initialStatusText = null) {
     renderTimer = null;
     const { prose, generatingGuideJson } = splitPreviewForStreaming(accContent);
     if (prose) {
-      renderMarkdownSafe(mdBody, prose);
+      renderFormattedMarkdown(mdBody, prose);
     } else {
       mdBody.replaceChildren();
     }
@@ -1060,7 +882,7 @@ function appendAssistantMarkdownMessage(text, citedSources = []) {
 
   const body = document.createElement('div');
   body.className = 'msg-markdown';
-  renderMarkdownSafe(body, text);
+  renderFormattedMarkdown(body, text);
   card.appendChild(body);
 
   appendCitedSourcesSection(card, citedSources);
@@ -1092,7 +914,7 @@ function appendAssistantPlan(rawPlan, citedSources = [], reasoning = '') {
 
   const reply = document.createElement('div');
   reply.className = 'msg-markdown';
-  renderMarkdownSafe(reply, plan.reply || '');
+  renderFormattedMarkdown(reply, plan.reply || '');
   card.appendChild(reply);
 
   // Recommended tool section

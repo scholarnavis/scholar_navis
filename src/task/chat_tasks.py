@@ -377,6 +377,12 @@ class ChatGenerationTask(BackgroundTask):
         super().cancel()
         if hasattr(self, 'main_llm') and self.main_llm: self.main_llm.cancel()
         if hasattr(self, 'trans_llm') and self.trans_llm: self.trans_llm.cancel()
+        try:
+            from src.core import fulltext_bridge
+            if getattr(self, "conversation_id", ""):
+                fulltext_bridge.cancel_conversation(self.conversation_id)
+        except Exception:
+            pass
 
     def _main_model_facts(self):
         """主模型能力事实：``(模型名, base_url, 用户声明的窗口)``，预算推导的唯一入口。
@@ -1499,24 +1505,26 @@ class ChatGenerationTask(BackgroundTask):
             self.logger.warning(f"Provenance emission skipped: {e}")
 
     def _wait_for_fulltext(self, request: dict):
-        """挂起本线程，等用户把 PDF 交进来；返回 ``(ok, path, note)``。
+        """把一条全文请求加入同轮队列并挂起本线程，等用户把 PDF 交进来；返回 ``(ok, path, note)``。
 
-        界面收到 ``fulltext_request`` 事件后发一条系统通知，并把取全文窗口以**不抢焦点**
-        的方式放到后台；用户自己选择/拖入 PDF 后即经 :mod:`src.core.fulltext_bridge`
-        唤醒这里。等待期间本轮**尚未结束**：计划、已检索到的来源、引用注册表、思考过程
-        全留在上下文里，不存在"新起一轮"的信息断层。
+        每条请求分配唯一 ``request_id`` 登记到 :mod:`src.core.fulltext_bridge`，并经
+        ``fulltext_request`` 事件进入 UI 的 FIFO 队列：多路并发命中付费墙时不会互抢
+        或覆盖弹窗，UI 依次展示队列中的每篇论文，拿到对应 PDF 后立即唤醒该等待线程。
         """
         from src.core import fulltext_bridge
 
-        handle = fulltext_bridge.begin(self.conversation_id)
+        req_data = dict(request or {})
+        request_id = str(req_data.get("request_id") or "").strip() or f"ft_{uuid.uuid4().hex[:12]}"
+        req_data["request_id"] = request_id
+        handle = fulltext_bridge.begin(self.conversation_id, request_id=request_id)
         if handle is None:
             return False, "", "no conversation context"
         self._emit_state(TaskState.PROCESSING, -1, "", payload={
             "event": "fulltext_request",
             "mode": "wait",
-            "data": dict(request or {}),
+            "data": req_data,
         })
-        self.send_log("INFO", "Waiting for the user to hand over the PDF full text...")
+        self.send_log("INFO", f"Waiting for the user to hand over the PDF full text ({request_id})...")
         return fulltext_bridge.wait(
             self.conversation_id, handle,
             timeout=fulltext_bridge.DEFAULT_TIMEOUT,

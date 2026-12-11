@@ -109,6 +109,10 @@ const ICON_PATHS = {
     ['path', { d: 'M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71' }],
     ['path', { d: 'M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71' }],
   ],
+  copy: [
+    ['rect', { width: '14', height: '14', x: '8', y: '8', rx: '2', ry: '2' }],
+    ['path', { d: 'M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2' }],
+  ],
   x: [
     ['path', { d: 'M18 6 6 18' }],
     ['path', { d: 'm6 6 12 12' }],
@@ -118,8 +122,11 @@ const ICON_PATHS = {
   ],
 };
 
-export function createSvgIcon(name, { size = 14, className = '' } = {}) {
-  const svg = document.createElementNS(SVG_NS, 'svg');
+export function createSvgIcon(name, { size = 14, className = '', doc = globalThis.document } = {}) {
+  const createEl = doc.createElementNS
+    ? (tag) => doc.createElementNS(SVG_NS, tag)
+    : (tag) => doc.createElement(tag);
+  const svg = createEl('svg');
   svg.setAttribute('viewBox', '0 0 24 24');
   svg.setAttribute('width', String(size));
   svg.setAttribute('height', String(size));
@@ -138,7 +145,7 @@ export function createSvgIcon(name, { size = 14, className = '' } = {}) {
 
   const shapes = ICON_PATHS[name] || ICON_PATHS.sparkles;
   for (const [tag, attrs] of shapes) {
-    const el = document.createElementNS(SVG_NS, tag);
+    const el = createEl(tag);
     for (const [k, v] of Object.entries(attrs)) {
       el.setAttribute(k, v);
     }

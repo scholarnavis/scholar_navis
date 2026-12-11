@@ -1,24 +1,23 @@
-"""全文获取的"同轮等待"通道（对话任务 ↔ UI）。
+"""全文获取的“同轮等待”通道（对话任务 ↔ UI，支持多路并发请求排队）。
 
 为什么需要它
 ------------
-模型在调用 ``request_fulltext`` 之后唯一想要的是"那篇论文的全文"。如果把它做成
-"结束本轮 + 用户登录后新起一轮"，模型就丢掉了这一轮的工作记忆（计划、已检索到的
+模型在调用 ``request_fulltext`` 之后唯一想要的是“那篇论文的全文”。如果把它做成
+“结束本轮 + 用户登录后新起一轮”，模型就丢掉了这一轮的工作记忆（计划、已检索到的
 结论、已引用过的来源），续跑只能靠重述重建——信息量必然下降。
 
-因此本模块提供一次**同轮会合**：任务线程在工具调用里挂起等待，UI 在 PDF 入库后
-把结果交回来，模型带着"全文已就绪"的工具结果继续跑完这一轮。上下文、引用注册表、
-思考过程全部沿用，不存在"新开一轮"的断层。
+因此本模块提供**同轮会合**：任务线程在工具调用里挂起等待，UI 在 PDF 入库后
+把结果交回来，模型带着“全文已就绪”的工具结果继续跑完这一轮。上下文、引用注册表、
+思考过程全部沿用，不存在“新开一轮”的断层。
 
-两条触发路径共用这一通道：模型显式调用 ``request_fulltext``；以及
-``fetch_paper_fulltext`` 报告取不到正文时运行时**自动升级**（见
-``AgentRuntime._escalate_fulltext``，弹窗在进程内串行化、同一篇每轮只问一次）。
-
-实现口径
---------
-* 每个对话最多一个等待点（同一轮不可能并发请求两篇全文）；
-* 结果槽一旦写入，等待方取走即清空，避免上一轮的 PDF 被下一轮误领；
-* 等待方以 0.25 秒粒度轮询，因此"用户点停止"能立即退出，不必等超时；
+并发与队列口径
+--------------
+* 多路并发工具或 Deep 模式子 Agent 可能在同一轮同时命中多篇付费墙文献；每次请求
+  分配独立 ``request_id`` 并在本通道互不覆盖地挂起等待，由 UI 端按 FIFO 顺序依次
+  弹窗交接；
+* 未传 ``request_id`` 时退回旧的单槽（``"__default__"``），保持自检与旧调用方完全兼容；
+* 同一 ``request_id`` 结果槽一旦写入，等待方取走即释放，避免误领；
+* 等待方以 0.25 秒粒度轮询，因此“用户点停止”或对话关闭能立即退出，不必等超时；
 * 纯内存结构：进程退出即失效，不留任何持久化状态。
 """
 
@@ -34,38 +33,102 @@ logger = logging.getLogger("Core.FulltextBridge")
 #: 默认最长等待（秒）。用户下载 + 选择文件 + PDF 解析都在里面，给足余量但不无限等。
 DEFAULT_TIMEOUT = 900.0
 _POLL = 0.25
+_DEFAULT_REQUEST_ID = "__default__"
 
 _lock = threading.Lock()
-_waiters: Dict[str, Dict[str, Any]] = {}
+#: conversation_id -> {request_id: handle}（Python dict 保持 FIFO 插入顺序）
+_waiters: Dict[str, Dict[str, Dict[str, Any]]] = {}
 
 
-def begin(conversation_id: str) -> Optional[Dict[str, Any]]:
-    """为一个对话登记等待点；返回句柄（重复登记会覆盖旧的）。"""
+def begin(conversation_id: str, request_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    """为一个对话（及可选的 ``request_id``）登记等待点；返回句柄。
+
+    传入不同 ``request_id`` 时同一对话允许多个请求同时在队列里等待；同一
+    ``request_id``（或均省略走默认槽）重复登记会覆盖并唤醒旧的句柄。
+    """
     cid = str(conversation_id or "")
     if not cid:
         return None
-    handle = {"event": threading.Event(), "result": None, "started": time.time()}
+    rid = str(request_id or _DEFAULT_REQUEST_ID)
+    handle = {
+        "event": threading.Event(),
+        "result": None,
+        "started": time.time(),
+        "request_id": rid,
+    }
     with _lock:
-        previous = _waiters.get(cid)
+        slots = _waiters.setdefault(cid, {})
+        previous = slots.get(rid)
         if previous is not None and not previous["event"].is_set():
-            # 上一轮还挂着（用户中途取消后没清理干净）：让它先退出，避免两个
-            # 等待点抢同一份 PDF。
             previous["event"].set()
-        _waiters[cid] = handle
+        slots[rid] = handle
     return handle
 
 
-def release(conversation_id: str) -> None:
-    """注销等待点（等待方退出时调用，幂等）。"""
-    with _lock:
-        _waiters.pop(str(conversation_id or ""), None)
+def release(conversation_id: str, request_id: Optional[str] = None) -> None:
+    """注销等待点（等待方退出时调用，幂等）。
 
-
-def signal(conversation_id: str, ok: bool, path: str = "", message: str = "") -> bool:
-    """把结果交给等待方；没有等待点时返回 ``False``（例如手动上传的 PDF）。"""
+    传入 ``request_id`` 时只释放对应条目；省略时唤醒并清理该对话的全部等待点。
+    """
     cid = str(conversation_id or "")
+    if not cid:
+        return
+    if request_id is None:
+        cancel_conversation(cid, message="released")
+        return
+    rid = str(request_id)
     with _lock:
-        handle = _waiters.get(cid)
+        slots = _waiters.get(cid)
+        if not slots:
+            return
+        slots.pop(rid, None)
+        if not slots:
+            _waiters.pop(cid, None)
+
+
+def cancel_conversation(conversation_id: str, message: str = "cancelled by the user") -> int:
+    """取消并唤醒某个对话下仍在排队的全部全文请求；返回被唤醒的条数。"""
+    cid = str(conversation_id or "")
+    if not cid:
+        return 0
+    with _lock:
+        slots = _waiters.pop(cid, None) or {}
+    woken = 0
+    for handle in slots.values():
+        event = handle.get("event")
+        if event is not None and not event.is_set():
+            if handle.get("result") is None:
+                handle["result"] = (False, "", str(message or "cancelled"))
+            event.set()
+            woken += 1
+    return woken
+
+
+def signal(conversation_id: str, ok: bool, path: str = "", message: str = "",
+           request_id: Optional[str] = None) -> bool:
+    """把结果交给等待方；没有对应等待点时返回 ``False``。"""
+    cid = str(conversation_id or "")
+    if not cid:
+        return False
+    with _lock:
+        slots = _waiters.get(cid)
+        if not slots:
+            return False
+        handle = None
+        if request_id is not None and str(request_id).strip():
+            cand = slots.get(str(request_id))
+            if cand is not None and not cand["event"].is_set():
+                handle = cand
+        else:
+            cand = slots.get(_DEFAULT_REQUEST_ID)
+            if cand is not None and not cand["event"].is_set():
+                handle = cand
+            else:
+                # 兜底：按 FIFO 顺序找最早一个未触发的句柄
+                for item in slots.values():
+                    if not item["event"].is_set():
+                        handle = item
+                        break
         if handle is None:
             return False
         handle["result"] = (bool(ok), str(path or ""), str(message or ""))
@@ -80,10 +143,12 @@ def wait(conversation_id: str, handle: Optional[Dict[str, Any]],
     """阻塞等待结果，返回 ``(ok, path, message)``。
 
     超时 / 用户取消 / 等待点被替换时返回 ``(False, "", 原因)``：调用方据此把
-    "没等到"如实告诉模型，让它用现有证据作答，而不是继续空转。
+    “没等到”如实告诉模型，让它用现有证据作答，而不是继续空转。
     """
     if handle is None:
         return False, "", "no wait handle"
+    cid = str(conversation_id or "")
+    rid = str(handle.get("request_id") or _DEFAULT_REQUEST_ID)
     event: threading.Event = handle["event"]
     deadline = time.time() + max(1.0, float(timeout))
     while True:
@@ -92,27 +157,50 @@ def wait(conversation_id: str, handle: Optional[Dict[str, Any]],
         if cancel_check is not None:
             try:
                 if cancel_check():
-                    release(conversation_id)
+                    release(cid, request_id=rid)
                     return False, "", "cancelled by the user"
             except Exception:
                 pass
         if time.time() > deadline:
-            release(conversation_id)
+            release(cid, request_id=rid)
             return False, "", f"timed out after {float(timeout):g}s"
         with _lock:
-            if _waiters.get(str(conversation_id or "")) is not handle:
+            slots = _waiters.get(cid) or {}
+            if slots.get(rid) is not handle:
                 return False, "", "wait superseded by another request"
     result = handle.get("result")
-    release(conversation_id)
+    release(cid, request_id=rid)
     if not isinstance(result, tuple) or len(result) != 3:
         return False, "", "no result"
     return result  # type: ignore[return-value]
 
 
-def pending(conversation_id: str) -> bool:
-    """该对话当前是否有人在等全文（供 UI 判断"这次下载要不要交回去"）。"""
+def pending(conversation_id: str, request_id: Optional[str] = None) -> bool:
+    """该对话（或指定 request_id）当前是否有人在等全文。"""
+    cid = str(conversation_id or "")
     with _lock:
-        return str(conversation_id or "") in _waiters
+        slots = _waiters.get(cid)
+        if not slots:
+            return False
+        if request_id is not None:
+            return str(request_id) in slots
+        return bool(slots)
 
 
-__all__ = ["begin", "release", "signal", "wait", "pending", "DEFAULT_TIMEOUT"]
+def pending_count(conversation_id: str) -> int:
+    """该对话当前排队的全文请求数量。"""
+    cid = str(conversation_id or "")
+    with _lock:
+        return len(_waiters.get(cid) or {})
+
+
+__all__ = [
+    "begin",
+    "cancel_conversation",
+    "pending",
+    "pending_count",
+    "release",
+    "signal",
+    "wait",
+    "DEFAULT_TIMEOUT",
+]

@@ -3,6 +3,7 @@ import json
 import os
 import re
 import tempfile
+import threading
 import time
 import urllib.parse
 import xml.etree.ElementTree as ET
@@ -34,14 +35,12 @@ _FULLTEXT_MAX_BYTES = 12 * 1024 * 1024
 _FULLTEXT_CHARS = 60000
 #: 检索结果里自动附全文的条数与每条字符上限：保证"有全文就用全文"，又不至于
 #: 一次工具调用把上下文挤爆（30 条记录 × 全文 ≈ 上百万字符，必须设上限）。
-_FULLTEXT_ATTACH_LIMIT = 2
+_FULLTEXT_ATTACH_LIMIT = 3
 _FULLTEXT_ATTACH_CHARS = 20000
 #: 检索时扫描的候选条数：其中可能只有少数进了 PMC，所以窗口要大于附带条数。
 _FULLTEXT_SCAN_LIMIT = 8
-#: PMC 没补满时，额外用 OA 解析器补全的条数上限（每条最多试 _FULLTEXT_OA_URLS 个直链）。
-#: 设为 0 即退回"检索阶段只走 Europe PMC"的旧行为——非 PMC 期刊（MDPI / Frontiers /
-#: Elsevier OA / Springer OA …）的正文就只能等模型显式调用 fetch_paper_fulltext。
-_FULLTEXT_OA_FALLBACK = 1
+#: PMC 没补满时，额外用 OA 解析器补全的条数上限（并发探测，不显著增加检索耗时）。
+_FULLTEXT_OA_FALLBACK = 2
 #: 检索阶段每条记录最多试几个候选直链：这里要给检索让路，不做穷举。
 _FULLTEXT_OA_URLS = 2
 #: 显式取全文时每条记录最多试几个候选直链（含出版社落地页直链，可放宽）。
@@ -289,6 +288,7 @@ _ARXIV_NS = {"a": "http://www.w3.org/2005/Atom",
              "arxiv": "http://arxiv.org/schemas/atom"}
 
 
+_ARXIV_STATE_LOCK = threading.Lock()
 _ARXIV_FAILURES = 0
 _ARXIV_COOLDOWN_UNTIL = 0.0
 
@@ -302,9 +302,11 @@ def _arxiv_records(query: str, max_results: int = 10):
     """
     global _ARXIV_FAILURES, _ARXIV_COOLDOWN_UNTIL
     now = time.time()
-    if now < _ARXIV_COOLDOWN_UNTIL:
+    with _ARXIV_STATE_LOCK:
+        cooldown_until = _ARXIV_COOLDOWN_UNTIL
+    if now < cooldown_until:
         raise RuntimeError(
-            f"arXiv temporarily skipped for {int(_ARXIV_COOLDOWN_UNTIL - now)}s "
+            f"arXiv temporarily skipped for {int(cooldown_until - now)}s "
             "after repeated network timeouts.")
     global_rate_limiter.acquire("arxiv", rps=0.33)
     params = {
@@ -320,12 +322,14 @@ def _arxiv_records(query: str, max_results: int = 10):
                           params=params, timeout=8)
         res.raise_for_status()
     except Exception:
-        _ARXIV_FAILURES += 1
-        if _ARXIV_FAILURES >= 2:
-            _ARXIV_COOLDOWN_UNTIL = time.time() + 600
-            logger.warning("arXiv disabled for 10 minutes after repeated timeouts.")
+        with _ARXIV_STATE_LOCK:
+            _ARXIV_FAILURES += 1
+            if _ARXIV_FAILURES >= 2:
+                _ARXIV_COOLDOWN_UNTIL = time.time() + 600
+                logger.warning("arXiv disabled for 10 minutes after repeated timeouts.")
         raise
-    _ARXIV_FAILURES = 0
+    with _ARXIV_STATE_LOCK:
+        _ARXIV_FAILURES = 0
     root = ET.fromstring(res.text)
     records = []
     for entry in root.findall("a:entry", _ARXIV_NS):
@@ -422,37 +426,65 @@ def _refine_query(text: str) -> str:
 def _attach_fulltext(records, limit: int = _FULLTEXT_ATTACH_LIMIT,
                      chars: int = _FULLTEXT_ATTACH_CHARS,
                      scan: int = _FULLTEXT_SCAN_LIMIT) -> int:
-    """给最值得读的若干条记录补 OA 全文，返回补到全文的条数。
+    """并发给最值得读的若干条记录补 OA 全文，返回补到全文的条数。
 
     "有全文就用全文"要花真实网络时间，所以只给最可能被引用的记录补全文：有 DOI、
-    正式论文优先，引用数高的优先；其余记录保留摘要。拿不到全文时绝不编造内容。
+    正式论文优先，引用数高的优先；同一批次内并发抓 XML / OA PDF，并按原优先级
+    顺序回填，保证确定性与速度兼得。
     """
     pool = [r for r in records if isinstance(r, dict) and r.get("doi")]
     pool.sort(key=lambda r: (-_cite_count(r),
                              str(r.get("type") or "article") != "article"))
     window = pool[:max(0, int(scan))]
-    # 检索阶段先用 Europe PMC（一次批量解析 PMCID + 少量 XML 请求，快且无反爬）；
-    # 高引论文多数是付费墙经典文献，没有 PMC 副本，所以扫描窗口要比附带条数大，
-    # 否则每次都白跑。
-    pmcids = europe_pmc_pmcids([r.get("doi") for r in window])
     want = max(0, int(limit))
-    filled = 0
-    for record in window:
-        if filled >= want:
-            break
+    if not window or want <= 0:
+        return 0
+    # 检索阶段先用 Europe PMC（一次批量解析 PMCID + 并发 XML 请求，快且无反爬）。
+    pmcids = europe_pmc_pmcids([r.get("doi") for r in window])
+    pmc_candidates = []
+    for idx, record in enumerate(window):
         pmcid = pmcids.get(_normalize_doi(record.get("doi")))
-        if not pmcid:
-            continue
-        text = _europe_pmc_xml_text(pmcid)
-        if len(text) < _MIN_FULLTEXT_CHARS:
-            continue
-        _set_record_fulltext(record, text, chars, "Europe PMC")
-        filled += 1
-        logger.info(f"Full text attached for {record.get('doi')} via {pmcid} "
-                    f"({len(text)} chars)")
-    # PMC 没补满时，用 OA 解析器给非 PMC 期刊（MDPI / Frontiers / Elsevier OA /
-    # Springer OA …）补一条：只补 1 条、每条最多 2 个候选，检索延迟可控。否则这些
-    # 期刊在检索结果里永远只有摘要，用户看到的"有正文"就只剩 PNAS / 牛津系。
+        if pmcid:
+            pmc_candidates.append((idx, record, pmcid))
+
+    filled = 0
+    if pmc_candidates:
+        # 优先并发拉前 want + 2 个候选（防个别 XML 空/太短）；若还不够再补剩余。
+        batch_size = min(len(pmc_candidates), max(want * 2, want + 2))
+        cursor = 0
+        while cursor < len(pmc_candidates) and filled < want:
+            chunk = pmc_candidates[cursor:cursor + batch_size]
+            cursor += len(chunk)
+            texts = {}
+            if len(chunk) == 1:
+                idx, _rec, pmcid = chunk[0]
+                texts[idx] = _europe_pmc_xml_text(pmcid)
+            else:
+                with ThreadPoolExecutor(max_workers=min(4, len(chunk)),
+                                        thread_name_prefix="epmc-xml") as pool_exec:
+                    fut_map = {
+                        pool_exec.submit(_europe_pmc_xml_text, pmcid): idx
+                        for idx, _rec, pmcid in chunk
+                    }
+                    for fut in as_completed(fut_map):
+                        idx = fut_map[fut]
+                        try:
+                            texts[idx] = fut.result() or ""
+                        except Exception as e:
+                            logger.debug(f"Parallel Europe PMC XML failed: {e}")
+                            texts[idx] = ""
+            for idx, record, pmcid in chunk:
+                if filled >= want:
+                    break
+                body = texts.get(idx, "")
+                if len(body) < _MIN_FULLTEXT_CHARS:
+                    continue
+                _set_record_fulltext(record, body, chars, "Europe PMC")
+                filled += 1
+                logger.info(f"Full text attached for {record.get('doi')} via {pmcid} "
+                            f"({len(body)} chars)")
+
+    # PMC 没补满时，并发用 OA 解析器给非 PMC 期刊补全文。
     if filled < want and _FULLTEXT_OA_FALLBACK > 0:
         filled += _attach_oa_fulltext(window, pmcids, min(_FULLTEXT_OA_FALLBACK,
                                                           want - filled), chars)
@@ -467,36 +499,74 @@ def _set_record_fulltext(record, text: str, chars: int, source: str):
     record["full_text_truncated"] = len(text) > chars
 
 
-def _attach_oa_fulltext(window, pmcids, want: int, chars: int) -> int:
-    """给"不在 PMC 里"的高价值记录补 OA PDF 正文；返回补到的条数。
+def _fetch_one_oa_record(doi: str) -> tuple:
+    """单条非 PMC 记录的 OA 全文尝试（供并发调度）；返回 ``(text, source_label)``。"""
+    lower_doi = doi.lower()
+    if lower_doi.startswith(("10.1101/", "10.48550/arxiv.")):
+        pre_url, pre_label = _preprint_pdf_url(doi)
+        if pre_url:
+            text = _pdf_url_to_text(pre_url, label=pre_label)
+            if len(text) >= _MIN_FULLTEXT_CHARS:
+                return text, f"Preprint ({pre_label})"
+    try:
+        found = OAFetcher().fetch_best_oa_pdf(doi, ncbi_email,
+                                              ncbi_api_key=ncbi_api_key)
+    except Exception as e:
+        logger.debug(f"Search-time OA lookup failed for {doi}: {e}")
+        return "", ""
+    urls = _oa_candidate_urls(found)[:_FULLTEXT_OA_URLS]
+    for url in urls:
+        text = _pdf_url_to_text(url, label="Search OA PDF")
+        if len(text) >= _MIN_FULLTEXT_CHARS:
+            return text, "Open access PDF"
+    return "", ""
 
-    成本上限写死在常量里（条数 + 每条候选数），因为它跑在检索主路径上：宁可少补
-    一条，也不该让一次文献检索多花十几秒。
-    """
+
+def _attach_oa_fulltext(window, pmcids, want: int, chars: int) -> int:
+    """并发给"不在 PMC 里"的高价值记录补 OA PDF 正文；返回补到的条数。"""
     if want <= 0:
         return 0
-    filled = 0
-    for record in window:
-        if filled >= want:
-            break
+    oa_candidates = []
+    for idx, record in enumerate(window):
+        if record.get("full_text"):
+            continue
         doi = _normalize_doi(record.get("doi"))
         if not doi or pmcids.get(doi):
-            continue      # PMC 已有副本：上面那一轮已经处理过（或已尝试过）
-        try:
-            found = OAFetcher().fetch_best_oa_pdf(doi, ncbi_email,
-                                                  ncbi_api_key=ncbi_api_key)
-        except Exception as e:
-            logger.debug(f"Search-time OA lookup failed for {doi}: {e}")
-            continue
-        urls = _oa_candidate_urls(found)[:_FULLTEXT_OA_URLS]
-        for url in urls:
-            text = _pdf_url_to_text(url, label="Search OA PDF")
-            if len(text) < _MIN_FULLTEXT_CHARS:
-                continue
-            _set_record_fulltext(record, text, chars, "Open access PDF")
-            filled += 1
-            logger.info(f"Search-time OA full text attached for {doi} ({len(text)} chars)")
+            continue      # PMC 已有副本：上面那一轮已经处理过
+        oa_candidates.append((idx, record, doi))
+    if not oa_candidates:
+        return 0
+
+    probe = oa_candidates[:min(len(oa_candidates), max(want + 2, 4))]
+    fetched = {}
+    if len(probe) == 1:
+        idx, _rec, doi = probe[0]
+        fetched[idx] = _fetch_one_oa_record(doi)
+    else:
+        with ThreadPoolExecutor(max_workers=min(4, len(probe)),
+                                thread_name_prefix="oa-attach") as pool_exec:
+            fut_map = {
+                pool_exec.submit(_fetch_one_oa_record, doi): idx
+                for idx, _rec, doi in probe
+            }
+            for fut in as_completed(fut_map):
+                idx = fut_map[fut]
+                try:
+                    fetched[idx] = fut.result()
+                except Exception as e:
+                    logger.debug(f"Parallel OA attach failed: {e}")
+                    fetched[idx] = ("", "")
+
+    filled = 0
+    for idx, record, doi in probe:
+        if filled >= want:
             break
+        body, src_label = fetched.get(idx, ("", ""))
+        if len(body) < _MIN_FULLTEXT_CHARS:
+            continue
+        _set_record_fulltext(record, body, chars, src_label or "Open access PDF")
+        filled += 1
+        logger.info(f"Search-time OA full text attached for {doi} via {src_label} ({len(body)} chars)")
     return filled
 
 
@@ -1180,33 +1250,42 @@ def _oa_pdf_fulltext(doi: str, report: dict | None = None) -> str:
         return ""
 
 
+def _query_biorxiv_server(server: str, host: str, clean_doi: str) -> tuple:
+    try:
+        res = mcp_request("GET",
+                          f"https://api.biorxiv.org/details/{server}/{clean_doi}", timeout=15)
+        if res.status_code != 200:
+            return "", ""
+        collection = (res.json() or {}).get("collection") or []
+        versions = [int(c.get("version") or 0) for c in collection]
+        if not versions:
+            return "", ""
+        latest = max(versions)
+        return (f"https://{host}/content/{clean_doi}v{latest}.full.pdf",
+                f"{server} preprint v{latest}")
+    except Exception as e:
+        logger.debug(f"{server} preprint lookup failed for {clean_doi}: {e}")
+        return "", ""
+
+
 def _preprint_pdf_url(doi: str) -> tuple:
     """DOI 本身就是预印本时给出官方 PDF 直链，返回 ``(url, 标签)``；否则 ``("", "")``。
 
-    预印本正文始终免费，不必等 OA 解析器判断"有没有免费版本"：期刊版本可能落在付费墙，
-    预印本本身却一直可读。bioRxiv / medRxiv 要先问 API 拿最新版本号（``...v3.full.pdf``），
+    bioRxiv / medRxiv 并行查各自接口拿最新版本号（``...v3.full.pdf``），
     arXiv 的 id 直接嵌在 DOI 里。
-
-    只认"DOI 即预印本"这一种情况：期刊论文"另有预印本"的反查不做——两者 DOI 不同，按
-    标题去配容易配错论文，宁可不给。
     """
     clean = _normalize_doi(doi).lower()
     if clean.startswith("10.1101/"):
-        for server, host in (("biorxiv", "www.biorxiv.org"), ("medrxiv", "www.medrxiv.org")):
-            try:
-                res = mcp_request("GET",
-                                  f"https://api.biorxiv.org/details/{server}/{clean}", timeout=15)
-                if res.status_code != 200:
-                    continue
-                collection = (res.json() or {}).get("collection") or []
-                versions = [int(c.get("version") or 0) for c in collection]
-                if not versions:
-                    continue
-                latest = max(versions)
-                return (f"https://{host}/content/{clean}v{latest}.full.pdf",
-                        f"{server} preprint v{latest}")
-            except Exception as e:
-                logger.debug(f"{server} preprint lookup failed for {clean}: {e}")
+        servers = (("biorxiv", "www.biorxiv.org"), ("medrxiv", "www.medrxiv.org"))
+        with ThreadPoolExecutor(max_workers=2, thread_name_prefix="preprint") as pool:
+            futs = [pool.submit(_query_biorxiv_server, srv, host, clean) for srv, host in servers]
+            for fut in futs:
+                try:
+                    url, label = fut.result()
+                    if url:
+                        return url, label
+                except Exception:
+                    pass
         return "", ""
     if clean.startswith("10.48550/arxiv."):
         arxiv_id = clean.split("arxiv.", 1)[1]
@@ -1217,26 +1296,27 @@ def _preprint_pdf_url(doi: str) -> tuple:
 def fulltext_text(doi: str, report: dict | None = None):
     """取一篇论文的合法全文，返回 ``(正文, 来源标签)``；都拿不到时返回 ``("", "")``。
 
-    顺序：Europe PMC XML（最稳） -> 预印本官方 PDF（DOI 即预印本时） -> OA PDF
-    （OpenAlex / Unpaywall / PMC / Semantic Scholar 的候选，以及出版社落地页
-    ``citation_pdf_url`` 兜底，逐个尝试）。这些都是合法来源；出版社付费墙不在其中——
-    需要付费墙正文时由 ``request_fulltext`` 请用户交回自己订阅得到的 PDF。
-
-    拿不到全文**不等于**工具失败：调用方应退回摘要，并如实说明"仅有摘要"。
-
-    ``report``（``{"checked": [...], "failures": [...]}``）给出时逐来源记录：谁明确
-    回答过"没有 OA"、谁请求失败或被熔断。调用方据此决定措辞——只有 failures 为空
-    时才可以断言该文没有开放获取版本。
+    预印本 DOI 直接先走官方直链，其余论文顺序：Europe PMC XML（最稳） -> 预印本直链
+    -> OA PDF（OpenAlex / Unpaywall / PMC / Semantic Scholar 并发解析）。
     """
+    clean_lower = _normalize_doi(doi).lower()
+    if clean_lower.startswith(("10.1101/", "10.48550/arxiv.")):
+        url, label = _preprint_pdf_url(doi)
+        if url:
+            text = _pdf_url_to_text(url, report=report, label=label)
+            if len(text) >= _MIN_FULLTEXT_CHARS:
+                logger.info(f"Preprint full text: {doi} -> {label} ({len(text)} chars)")
+                return text, f"Preprint ({label})"
     text = europe_pmc_fulltext(doi, report=report)
     if len(text) >= _MIN_FULLTEXT_CHARS:
         return text, "Europe PMC"
-    url, label = _preprint_pdf_url(doi)
-    if url:
-        text = _pdf_url_to_text(url, report=report, label=label)
-        if len(text) >= _MIN_FULLTEXT_CHARS:
-            logger.info(f"Preprint full text: {doi} -> {label} ({len(text)} chars)")
-            return text, f"Preprint ({label})"
+    if not clean_lower.startswith(("10.1101/", "10.48550/arxiv.")):
+        url, label = _preprint_pdf_url(doi)
+        if url:
+            text = _pdf_url_to_text(url, report=report, label=label)
+            if len(text) >= _MIN_FULLTEXT_CHARS:
+                logger.info(f"Preprint full text: {doi} -> {label} ({len(text)} chars)")
+                return text, f"Preprint ({label})"
     text = _oa_pdf_fulltext(doi, report=report)
     if len(text) >= _MIN_FULLTEXT_CHARS:
         return text, "Open access PDF"
