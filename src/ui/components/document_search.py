@@ -15,6 +15,7 @@
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QLabel, QLineEdit, QPushButton, QToolBar
 
+from src.core.i18n import tr
 from src.core.theme_manager import ThemeManager, strong_weight_css
 
 logger = __import__("logging").getLogger(__name__)
@@ -30,24 +31,24 @@ class DocumentSearchBarMixin:
         self.search_toolbar.setMovable(False)
 
         self.search_input = QLineEdit()
-        self.search_input.setPlaceholderText("Search in document (Enter to find next)...")
+        self.search_input.setPlaceholderText(tr("Search in document (Enter to find next)..."))
         self.search_input.setMinimumWidth(250)
         self.search_input.returnPressed.connect(self._find_next)
 
-        self.btn_do_search = QPushButton(" Search")
+        self.btn_do_search = QPushButton(f" {tr('Search')}")
         self.btn_do_search.clicked.connect(self._find_next)
 
         self.lbl_search_count = QLabel(" 0 / 0 ")
         self.lbl_search_count.setStyleSheet(
             f"color: {tm.color('text_main')}; font-weight: {strong_weight_css()}; padding: 0 10px;")
 
-        self.btn_find_prev = QPushButton(" Prev")
+        self.btn_find_prev = QPushButton(f" {tr('Prev')}")
         self.btn_find_prev.clicked.connect(self._find_prev)
 
-        self.btn_find_next = QPushButton(" Next")
+        self.btn_find_next = QPushButton(f" {tr('Next')}")
         self.btn_find_next.clicked.connect(self._find_next)
 
-        self.btn_close_search = QPushButton(" Close")
+        self.btn_close_search = QPushButton(f" {tr('Close')}")
         self.btn_close_search.clicked.connect(self._close_search)
 
         for widget in (self.search_input, self.btn_do_search, self.lbl_search_count,

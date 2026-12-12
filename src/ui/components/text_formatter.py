@@ -16,7 +16,7 @@ from PySide6.QtCore import QUrl
 from src.core.chat_typography import (PARAM_BY_NAME as _TYPO_PARAMS,
                                       clamp, clamp_font_size, heading_metrics)
 from src.core.file_types import TEXT_VIEWER_EXTS, file_extension
-from src.core.platform_env import is_windows
+from src.core.platform_env import is_windows, open_with_system, prepare_external_open_path
 from src.core.references import (CITE_LINK_RE, CITE_LINK_TEMPLATE,
                                  render_footer_references, split_footer,
                                  strip_citation_markers)
@@ -2530,7 +2530,7 @@ class TextFormatter:
                         if viewer_cls is None:
                             # 内置阅读器不可用时退化为系统默认程序打开：路径本来就能
                             # 交给外部程序（见下方 else 分支），总好过点了没反应。
-                            QDesktopServices.openUrl(QUrl.fromLocalFile(file_path))
+                            open_with_system(prepare_external_open_path(file_path, display_name=source_name, default_ext=".pdf"))
                             return
                         viewer = viewer_cls(qt_parent)
                         parent_widget.pdf_viewer = viewer
@@ -2544,12 +2544,16 @@ class TextFormatter:
                     parent_widget.text_viewer.load_document(file_path, text_snippet, display_name=source_name)
 
                 else:
-                    temp_dir = tempfile.gettempdir()
-                    safe_name = source_name if source_name else "document.bin"
-                    temp_file_path = os.path.join(temp_dir, f"scholar_navis_view_{safe_name}")
                     try:
-                        shutil.copy2(file_path, temp_file_path)
-                        QDesktopServices.openUrl(QUrl.fromLocalFile(temp_file_path))
+                        target_path = prepare_external_open_path(
+                            file_path,
+                            display_name=source_name or "document.bin",
+                        )
+                        if not open_with_system(target_path):
+                            ToastManager().show(
+                                f"Failed to invoke external program: {os.path.basename(target_path)}",
+                                "error",
+                            )
                     except Exception as e:
                         ToastManager().show(f"Failed to invoke external program: {str(e)}", "error")
             else:
@@ -2589,7 +2593,7 @@ class TextFormatter:
                             "src.ui.components.pdf_viewer", "InternalPDFViewer"
                         )
                         if viewer_cls is None:
-                            QDesktopServices.openUrl(QUrl.fromLocalFile(file_path))
+                            open_with_system(prepare_external_open_path(file_path, display_name=source_name, default_ext=".pdf"))
                             return
                         viewer = viewer_cls(qt_parent)
                         parent_widget.pdf_viewer = viewer
@@ -2603,7 +2607,11 @@ class TextFormatter:
                     parent_widget.text_viewer.load_document(file_path, "", display_name=source_name)
                     return
 
-                QDesktopServices.openUrl(QUrl.fromLocalFile(file_path))
+                if not open_with_system(os.path.abspath(file_path)):
+                    ToastManager().show(
+                        f"Failed to invoke external program: {os.path.basename(file_path)}",
+                        "error",
+                    )
                 return
             except Exception as e:
                 logger.warning(f"Failed to open local file link: {e}")

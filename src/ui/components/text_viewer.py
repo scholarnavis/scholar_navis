@@ -16,14 +16,15 @@ import os
 import re
 import shutil
 
-from PySide6.QtCore import Qt, QUrl, QEvent
-from PySide6.QtGui import (QColor, QDesktopServices, QShortcut, QKeySequence,
+from PySide6.QtCore import Qt, QEvent
+from PySide6.QtGui import (QColor, QShortcut, QKeySequence,
                            QTextCharFormat, QTextCursor, QTextDocument)
 from PySide6.QtWidgets import (QMainWindow, QToolBar, QMessageBox,
-                               QTextBrowser, QLabel)
+                               QTextBrowser)
 
 from src.core.file_types import MARKDOWN_EXTS
-from src.core.signals import GlobalSignals
+from src.core.i18n import tr
+from src.core.platform_env import open_with_system, prepare_external_open_path
 from src.core.theme_manager import ThemeManager, apply_native_titlebar_theme, strong_weight_css
 from src.ui.components.document_search import DocumentSearchBarMixin
 from src.ui.components.file_dialogs import save_file_name
@@ -38,7 +39,7 @@ HIGHLIGHT_MAX_BYTES = 1_500_000
 class InternalTextViewer(DocumentSearchBarMixin, QMainWindow):
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("Text Document Viewer")
+        self.setWindowTitle(tr("Text Document Viewer"))
         self.resize(1000, 800)
 
         self.original_file_path = ""
@@ -57,9 +58,6 @@ class InternalTextViewer(DocumentSearchBarMixin, QMainWindow):
         self.text_browser.installEventFilter(self)
 
         # 使用 QShortcut 强制注册快捷键，避免 QTextBrowser 吞噬键盘事件
-        self.shortcut_space = QShortcut(QKeySequence(Qt.Key_Space), self)
-        self.shortcut_space.activated.connect(self._trigger_translation)
-
         self.shortcut_ctrl_f = QShortcut(QKeySequence("Ctrl+F"), self)
         self.shortcut_ctrl_f.activated.connect(self._toggle_search)
 
@@ -130,6 +128,7 @@ class InternalTextViewer(DocumentSearchBarMixin, QMainWindow):
         if hasattr(self, 'act_zoom_in'):
             self.act_zoom_in.setIcon(tm.icon("add", "text_main"))
             self.act_zoom_out.setIcon(tm.icon("remove", "text_main"))
+            self.act_search.setIcon(tm.icon("search", "text_main"))
             self.act_open_sys.setIcon(tm.icon("link", "text_main"))
             self.act_export.setIcon(tm.icon("download", "text_main"))
 
@@ -152,25 +151,26 @@ class InternalTextViewer(DocumentSearchBarMixin, QMainWindow):
     def _setup_toolbar(self):
         tm = ThemeManager()
 
-        tb1 = QToolBar()
-        tb1.setMovable(False)
-        self.addToolBar(Qt.TopToolBarArea, tb1)
+        tb = QToolBar()
+        tb.setMovable(False)
+        self.addToolBar(Qt.TopToolBarArea, tb)
 
-        self.act_zoom_in = tb1.addAction(tm.icon("add", "text_main"), "Zoom In", self.zoom_in)
-        self.act_zoom_out = tb1.addAction(tm.icon("remove", "text_main"), "Zoom Out", self.zoom_out)
+        self.act_zoom_in = tb.addAction(tm.icon("add", "text_main"), tr("Zoom In"), self.zoom_in)
+        self.act_zoom_in.setToolTip(tr("Zoom In"))
 
-        self.addToolBarBreak(Qt.TopToolBarArea)
+        self.act_zoom_out = tb.addAction(tm.icon("remove", "text_main"), tr("Zoom Out"), self.zoom_out)
+        self.act_zoom_out.setToolTip(tr("Zoom Out"))
 
-        tb2 = QToolBar()
-        tb2.setMovable(False)
-        self.addToolBar(Qt.TopToolBarArea, tb2)
+        tb.addSeparator()
 
-        self.act_open_sys = tb2.addAction(tm.icon("link", "text_main"), "Open in System", self.open_system_app)
-        self.act_export = tb2.addAction(tm.icon("download", "text_main"), "Export File", self.export_file)
+        self.act_search = tb.addAction(tm.icon("search", "text_main"), tr("Search (Ctrl+F)"), self._toggle_search)
+        self.act_search.setToolTip(tr("Search (Ctrl+F)"))
 
-        hint = QLabel("  (Tip: Select text and Press Space to Translate)")
-        hint.setStyleSheet(f"color: {tm.color('text_muted')}; font-style: italic; font-size: 13px; padding-left: 10px;")
-        tb2.addWidget(hint)
+        self.act_open_sys = tb.addAction(tm.icon("link", "text_main"), tr("Open in System"), self.open_system_app)
+        self.act_open_sys.setToolTip(tr("Open in System"))
+
+        self.act_export = tb.addAction(tm.icon("download", "text_main"), tr("Export File"), self.export_file)
+        self.act_export.setToolTip(tr("Export File"))
 
     def zoom_in(self):
         self.text_browser.zoomIn(2)
@@ -193,7 +193,7 @@ class InternalTextViewer(DocumentSearchBarMixin, QMainWindow):
     def load_document(self, file_path, highlight_text="", display_name=""):
         self.original_file_path = file_path
         self.display_name = display_name or os.path.basename(file_path)
-        self.setWindowTitle(f"Text Viewer - {self.display_name}")
+        self.setWindowTitle(tr("Text Viewer - {name}").format(name=self.display_name))
 
         try:
             self._raw_content = self._read_file_content(file_path)
@@ -210,7 +210,11 @@ class InternalTextViewer(DocumentSearchBarMixin, QMainWindow):
             self.activateWindow()
         except Exception as e:
             logger.exception("Failed to open text document: %s", e)
-            QMessageBox.critical(self, "Error", f"Failed to open text document:\n{e}")
+            QMessageBox.critical(
+                self,
+                tr("Error"),
+                tr("Failed to open text document:\n{error}").format(error=e),
+            )
 
     @staticmethod
     def _read_file_content(file_path):
@@ -432,14 +436,6 @@ class InternalTextViewer(DocumentSearchBarMixin, QMainWindow):
             self.text_browser.ensureCursorVisible()
 
     # --------------------------------------------------------- 交互 / 搜索 ---
-    def _trigger_translation(self):
-        """获取选中文本并触发翻译信号"""
-        cursor = self.text_browser.textCursor()
-        selected_text = cursor.selectedText().strip()
-        if selected_text and hasattr(GlobalSignals(), 'sig_invoke_translator'):
-            clean_text = selected_text.replace('\u2029', '\n')
-            GlobalSignals().sig_invoke_translator.emit(clean_text)
-
     def _do_search(self, forward=True):
         """通用搜索逻辑：带循环查找和精确计数展示"""
         text = self.search_input.text()
@@ -484,22 +480,39 @@ class InternalTextViewer(DocumentSearchBarMixin, QMainWindow):
     def open_system_app(self):
         if self.original_file_path and os.path.exists(self.original_file_path):
             try:
-                import tempfile
-                temp_dir = tempfile.gettempdir()
-                safe_name = self.display_name if self.display_name else "document.txt"
-                temp_file_path = os.path.join(temp_dir, f"scholar_navis_sys_{safe_name}")
-                shutil.copy2(self.original_file_path, temp_file_path)
-                QDesktopServices.openUrl(QUrl.fromLocalFile(temp_file_path))
+                target_path = prepare_external_open_path(
+                    self.original_file_path,
+                    display_name=self.display_name,
+                )
+                if not open_with_system(target_path):
+                    raise RuntimeError(tr("Could not open the file with the system viewer."))
             except Exception as e:
-                QMessageBox.critical(self, "Error", f"Failed to open with system app:\n{str(e)}")
+                QMessageBox.critical(
+                    self,
+                    tr("Error"),
+                    tr("Failed to open with system app:\n{error}").format(error=str(e)),
+                )
 
     def export_file(self):
         if not self.original_file_path or not os.path.exists(self.original_file_path):
             return
-        save_path, _ = save_file_name(self, "Export Original File", self.display_name, "All Files (*.*)")
+        save_path, _ = save_file_name(
+            self,
+            tr("Export Original File"),
+            self.display_name,
+            tr("All Files (*.*)"),
+        )
         if save_path:
             try:
                 shutil.copy2(self.original_file_path, save_path)
-                QMessageBox.information(self, "Success", f"File exported successfully to:\n{save_path}")
+                QMessageBox.information(
+                    self,
+                    tr("Success"),
+                    tr("File exported successfully to:\n{path}").format(path=save_path),
+                )
             except Exception as e:
-                QMessageBox.critical(self, "Error", f"Failed to export file:\n{str(e)}")
+                QMessageBox.critical(
+                    self,
+                    tr("Error"),
+                    tr("Failed to export file:\n{error}").format(error=str(e)),
+                )

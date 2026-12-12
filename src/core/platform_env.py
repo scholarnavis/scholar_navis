@@ -41,6 +41,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 
 logger = logging.getLogger("Core.PlatformEnv")
 
@@ -235,6 +236,64 @@ def open_with_system(target: str) -> bool:
     if not candidates:
         logger.warning("No CLI opener (xdg-open/gio/kde-open) available")
     return _launch_first(candidates, target)
+
+
+def prepare_external_open_path(
+    file_path: str,
+    display_name: str = "",
+    default_ext: str = "",
+) -> str:
+    """解析交给 :func:`open_with_system` 的本地文件路径。
+
+    优先直接打开原文件，避免注入 ``scholar_navis_sys_`` 临时前缀、破坏
+    Markdown 相对链接，或重复拷贝大文件；仅当原文件缺少目标扩展名、
+    或显式传入的带扩展名 ``display_name`` 与原文件名不一致时，才在
+    ``<temp>/scholar_navis_open/`` 下生成保留干净文件名的临时副本。
+    """
+    abs_path = os.path.abspath(file_path)
+    orig_name = os.path.basename(abs_path)
+    orig_ext = os.path.splitext(orig_name)[1].lower()
+
+    norm_default_ext = (default_ext or "").strip().lower()
+    if norm_default_ext and not norm_default_ext.startswith("."):
+        norm_default_ext = f".{norm_default_ext}"
+
+    clean_display = (
+        str(display_name or "")
+        .strip()
+        .replace("\\", "/")
+        .split("/")[-1]
+        .replace("\x00", "")
+        .strip()
+    )
+    if clean_display in ("", ".", ".."):
+        clean_display = ""
+    disp_ext = os.path.splitext(clean_display)[1].lower() if clean_display else ""
+
+    has_required_ext = bool(orig_ext) and (not norm_default_ext or orig_ext == norm_default_ext)
+    matches_display = (
+        not clean_display
+        or clean_display == orig_name
+        or (not disp_ext and has_required_ext)
+    )
+    if has_required_ext and matches_display:
+        return abs_path
+
+    target_name = clean_display or orig_name or "document"
+    if is_windows():
+        target_name = re.sub(r'[<>:"/|?*]', "_", target_name)
+    target_ext = os.path.splitext(target_name)[1].lower()
+    if norm_default_ext and target_ext != norm_default_ext:
+        if not target_ext:
+            target_name = f"{target_name}{norm_default_ext}"
+    elif not target_ext and orig_ext:
+        target_name = f"{target_name}{orig_ext}"
+
+    open_dir = os.path.join(tempfile.gettempdir(), "scholar_navis_open")
+    os.makedirs(open_dir, exist_ok=True)
+    temp_file_path = os.path.join(open_dir, target_name)
+    shutil.copy2(abs_path, temp_file_path)
+    return temp_file_path
 
 
 def reveal_in_file_manager(path: str) -> bool:
