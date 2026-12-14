@@ -6,8 +6,8 @@
   持久化保留，不被 :mod:`src.core.workspace_gc` 自动清理；被对话引用时纳入
   :mod:`src.core.workspace_refs` 归档与路径重映射范围。
 * ``scratch/<对话标签名>/`` —— AI 自己的中间工作文件（笔记、原始片段缓冲、多步分析
-  草稿等），用于减少上下文 token 占用、提升长任务效率。与结果目录隔离，由
-  :mod:`src.core.workspace_gc` 按 TTL 统一清理。
+  草稿、从浏览器导入的 ``inputs/`` 原始数据等），用于减少上下文 token 占用、提升长任务效率。
+  与结果目录隔离，由 :mod:`src.core.workspace_gc` 按 TTL 统一清理。
 
 沙盒约束（防提示词注入 / 路径穿越 / 符号链接逃逸）：
 
@@ -20,7 +20,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
+import mimetypes
 import os
 import pathlib
 import re
@@ -43,8 +45,8 @@ DEFAULT_TAB_DIRNAME = "default"
 MAX_TAB_DIR_CHARS = 80
 MAX_FILENAME_CHARS = 180
 MAX_PATH_DEPTH = 8
-MAX_WRITE_BYTES = 10 * 1024 * 1024       # 单次写入上限 10 MiB
-MAX_FILE_BYTES = 32 * 1024 * 1024        # 单文件（含追加）上限 32 MiB
+MAX_WRITE_BYTES = 10 * 1024 * 1024       # 单次文本写入上限 10 MiB
+MAX_FILE_BYTES = 32 * 1024 * 1024        # 单文件（含追加 / 导入）上限 32 MiB
 MAX_FILES_PER_DIR = 200                  # 单会话单区最多保留文件数
 DEFAULT_READ_MAX_CHARS = 20_000
 
@@ -54,6 +56,33 @@ _WINDOWS_RESERVED_NAMES = frozenset({
     *(f"COM{i}" for i in range(1, 10)),
     *(f"LPT{i}" for i in range(1, 10)),
 })
+
+_TEXT_SNIFF_EXT_MAP = {
+    ".fasta": "fasta",
+    ".fa": "fasta",
+    ".fna": "fasta",
+    ".faa": "fasta",
+    ".ffn": "fasta",
+    ".fastq": "fastq",
+    ".fq": "fastq",
+    ".gff": "gff",
+    ".gff3": "gff",
+    ".gtf": "gtf",
+    ".vcf": "vcf",
+    ".bed": "bed",
+    ".csv": "csv",
+    ".tsv": "tsv",
+    ".txt": "text",
+    ".md": "markdown",
+    ".json": "json",
+    ".yaml": "yaml",
+    ".yml": "yaml",
+    ".xml": "xml",
+    ".html": "html",
+    ".htm": "html",
+    ".newick": "newick",
+    ".nwk": "newick",
+}
 
 # 并发子 Agent / 多工具并行写同一会话沙盒时的互斥锁
 _IO_LOCK = threading.Lock()
@@ -224,6 +253,162 @@ def _count_files(root: str) -> int:
     return total
 
 
+def sniff_data_preview(raw_bytes: bytes, filename: str = "") -> Dict[str, Any]:
+    """探测导入数据的格式标签、是否为文本以及轻量头部预览（不加载外部依赖）。"""
+    lower = str(filename or "").strip().lower()
+    if raw_bytes.startswith(b"%PDF-"):
+        return {"format": "pdf", "is_text": False, "line_count": None, "preview": ""}
+    if raw_bytes.startswith(b"\x1f\x8b"):
+        return {"format": "gzip", "is_text": False, "line_count": None, "preview": ""}
+    if raw_bytes.startswith(b"PK\x03\x04"):
+        return {"format": "zip", "is_text": False, "line_count": None, "preview": ""}
+
+    # 二进制检测：前 4 KiB 含 NUL 字节视为二进制
+    head = raw_bytes[:4096]
+    if b"\x00" in head:
+        fmt = "bam" if lower.endswith(".bam") else "binary"
+        return {"format": fmt, "is_text": False, "line_count": None, "preview": ""}
+
+    # 尝试按扩展名推断格式
+    fmt = "text"
+    for ext, tag in _TEXT_SNIFF_EXT_MAP.items():
+        if lower.endswith(ext):
+            fmt = tag
+            break
+
+    decoded_head = head.decode("utf-8", errors="replace")
+    stripped_head = decoded_head.lstrip()
+    if fmt == "text":
+        if stripped_head.startswith(">"):
+            fmt = "fasta"
+        elif stripped_head.startswith("{") or stripped_head.startswith("["):
+            fmt = "json"
+        elif "##gff-version" in stripped_head[:128].lower():
+            fmt = "gff"
+        elif "##fileformat=vcf" in stripped_head[:128].lower():
+            fmt = "vcf"
+
+    line_count = raw_bytes.count(b"\n") + (1 if raw_bytes and not raw_bytes.endswith(b"\n") else 0)
+    preview_lines = [ln.rstrip("\r") for ln in decoded_head.splitlines()[:6]]
+    preview = "\n".join(preview_lines).strip()
+    if len(preview) > 400:
+        preview = preview[:399] + "…"
+
+    return {
+        "format": fmt,
+        "is_text": True,
+        "line_count": line_count,
+        "preview": preview,
+    }
+
+
+def _sanitize_import_relative_path(raw_name: Any, subdir: str = "inputs") -> str:
+    """把来自浏览器的文件名/相对路径整理成安全的多段相对路径。"""
+    text = str(raw_name or "").strip().replace("\\", "/")
+    raw_parts = [p.strip() for p in text.split("/") if p.strip() not in ("", ".")]
+    safe_parts: List[str] = []
+    for part in raw_parts:
+        if part == "..":
+            raise SandboxViolationError("Path traversal ('..') is forbidden in import path.")
+        # 把不适合做文件名的字符收敛为下划线，保证网页标题/URL文件名可安全落盘
+        cleaned = _FORBIDDEN_NAME_CHARS_RE.sub("_", part).strip(" .")
+        cleaned = re.sub(r"\s+", " ", cleaned)
+        if not cleaned or cleaned in (".", ".."):
+            continue
+        stem = cleaned.split(".")[0].upper()
+        if stem in _WINDOWS_RESERVED_NAMES:
+            cleaned = f"_{cleaned}"
+        if len(cleaned) > MAX_FILENAME_CHARS:
+            root, ext = os.path.splitext(cleaned)
+            keep = max(16, MAX_FILENAME_CHARS - len(ext[:24]))
+            cleaned = root[:keep] + ext[:24]
+        safe_parts.append(cleaned)
+
+    if not safe_parts:
+        safe_parts = ["imported_data.txt"]
+
+    clean_sub = str(subdir or "").strip().strip("/\\")
+    if clean_sub and safe_parts[0] != clean_sub:
+        safe_parts = [clean_sub, *safe_parts]
+    if len(safe_parts) > MAX_PATH_DEPTH:
+        safe_parts = safe_parts[: MAX_PATH_DEPTH - 1] + [safe_parts[-1]]
+    return "/".join(safe_parts)
+
+
+def import_file(
+    relative_path: str,
+    content: bytes,
+    *,
+    scope: str = SCOPE_SCRATCH,
+    subdir: str = "inputs",
+    source_url: str = "",
+    content_type: str = "",
+    tab_name: Any = "",
+    conversation_id: str = "",
+) -> Dict[str, Any]:
+    """将浏览器抓取/下载的原始数据原子写入对话沙盒（默认 ``scratch/<tab>/inputs/``）。"""
+    norm_scope = str(scope or SCOPE_SCRATCH).strip().lower()
+    if not isinstance(content, (bytes, bytearray)):
+        raise SandboxViolationError("Imported content must be bytes.")
+    data = bytes(content)
+    if len(data) == 0:
+        raise SandboxViolationError("Imported content must not be empty.")
+    if len(data) > MAX_FILE_BYTES:
+        raise SandboxViolationError(
+            f"Imported file size ({len(data)} bytes) exceeds limit ({MAX_FILE_BYTES} bytes)."
+        )
+
+    sanitized_rel = _sanitize_import_relative_path(relative_path, subdir=subdir)
+    sha256_hex = hashlib.sha256(data).hexdigest()
+    sniff = sniff_data_preview(data, sanitized_rel)
+
+    with _IO_LOCK:
+        t_root, target, rel_posix = resolve_sandbox_path(
+            norm_scope, sanitized_rel, tab_name=tab_name, conversation_id=conversation_id
+        )
+        creating_new = not os.path.exists(target)
+        if creating_new and _count_files(t_root) >= MAX_FILES_PER_DIR:
+            raise SandboxViolationError(
+                f"File limit ({MAX_FILES_PER_DIR}) reached in {norm_scope} sandbox."
+            )
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        _assert_no_symlink_along(t_root, target)
+        if not safe_io.ensure_within(t_root, target):
+            raise SandboxViolationError("Target escaped sandbox after directory creation.")
+        safe_io.atomic_write_bytes(target, data)
+
+    uri = file_uri_for(target)
+    display_name = os.path.basename(rel_posix)
+    logger.info(
+        "Workspace file imported (%s/%s): %s (%d bytes, fmt=%s)",
+        norm_scope,
+        os.path.basename(t_root),
+        rel_posix,
+        len(data),
+        sniff["format"],
+    )
+    out: Dict[str, Any] = {
+        "status": "success",
+        "scope": norm_scope,
+        "tab_folder": os.path.basename(t_root),
+        "relative_path": rel_posix,
+        "filename": display_name,
+        "local_path": target,
+        "file_uri": uri,
+        "size_bytes": len(data),
+        "sha256": sha256_hex,
+        "source_url": str(source_url or "")[:1000],
+        "content_type": str(content_type or "")[:120],
+        "format": sniff["format"],
+        "is_text": sniff["is_text"],
+        "line_count": sniff["line_count"],
+        "preview": sniff["preview"],
+    }
+    if norm_scope == SCOPE_OUTPUT:
+        out["markdown_link"] = f"[{display_name}]({uri})"
+    return out
+
+
 def write_file(
     relative_path: str,
     content: str,
@@ -357,6 +542,89 @@ def read_file(
         "truncated": truncated,
         "next_offset": end if truncated else None,
         "content": chunk,
+    }
+
+
+def _guess_mime_type(target_path: str, fmt: str, is_text: bool) -> str:
+    ext = os.path.splitext(target_path)[1].lower()
+    explicit = {
+        ".md": "text/markdown; charset=utf-8",
+        ".markdown": "text/markdown; charset=utf-8",
+        ".csv": "text/csv; charset=utf-8",
+        ".tsv": "text/tab-separated-values; charset=utf-8",
+        ".json": "application/json; charset=utf-8",
+        ".jsonl": "application/x-ndjson; charset=utf-8",
+        ".svg": "image/svg+xml",
+        ".fasta": "text/plain; charset=utf-8",
+        ".fa": "text/plain; charset=utf-8",
+        ".fna": "text/plain; charset=utf-8",
+        ".faa": "text/plain; charset=utf-8",
+        ".fastq": "text/plain; charset=utf-8",
+        ".gff": "text/plain; charset=utf-8",
+        ".gff3": "text/plain; charset=utf-8",
+        ".gtf": "text/plain; charset=utf-8",
+        ".vcf": "text/plain; charset=utf-8",
+        ".bed": "text/plain; charset=utf-8",
+    }
+    if ext in explicit:
+        return explicit[ext]
+    guessed, _ = mimetypes.guess_type(target_path)
+    if guessed:
+        if is_text and guessed.startswith("text/") and "charset=" not in guessed:
+            return f"{guessed}; charset=utf-8"
+        return guessed
+    if fmt == "json":
+        return "application/json; charset=utf-8"
+    return "text/plain; charset=utf-8" if is_text else "application/octet-stream"
+
+
+def read_file_bytes(
+    relative_path: str,
+    *,
+    scope: str = SCOPE_OUTPUT,
+    max_bytes: int = 24 * 1024 * 1024,
+    tab_name: Any = "",
+    conversation_id: str = "",
+) -> Dict[str, Any]:
+    """从当前对话沙盒安全读取原始字节（供扩展预览 / 下载回传，含大小与符号链接校验）。"""
+    norm_scope = str(scope or SCOPE_OUTPUT).strip().lower()
+    t_root, target, rel_posix = resolve_sandbox_path(
+        norm_scope, relative_path, tab_name=tab_name, conversation_id=conversation_id
+    )
+    if not os.path.isfile(target):
+        return {
+            "status": "not_found",
+            "scope": norm_scope,
+            "relative_path": rel_posix,
+            "message": f"File '{rel_posix}' does not exist in {norm_scope} sandbox.",
+        }
+
+    size_bytes = os.path.getsize(target)
+    limit = max(1, int(max_bytes or MAX_FILE_BYTES))
+    if size_bytes > limit:
+        raise SandboxViolationError(
+            f"File '{rel_posix}' ({size_bytes} bytes) exceeds transfer limit ({limit} bytes)."
+        )
+
+    with open(target, "rb") as f:
+        raw_bytes = f.read()
+
+    sniff = sniff_data_preview(raw_bytes, rel_posix)
+    content_type = _guess_mime_type(target, sniff["format"], sniff["is_text"])
+    return {
+        "status": "success",
+        "scope": norm_scope,
+        "tab_folder": os.path.basename(t_root),
+        "relative_path": rel_posix,
+        "filename": os.path.basename(rel_posix),
+        "local_path": target,
+        "file_uri": file_uri_for(target),
+        "size_bytes": len(raw_bytes),
+        "content_type": content_type,
+        "format": sniff["format"],
+        "is_text": sniff["is_text"],
+        "line_count": sniff["line_count"],
+        "bytes": raw_bytes,
     }
 
 

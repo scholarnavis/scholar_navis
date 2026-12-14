@@ -89,6 +89,45 @@ def atomic_write_text(
         raise
 
 
+def atomic_write_bytes(
+    path: str,
+    data: bytes,
+    mode: Optional[int] = None,
+    retries: int = DEFAULT_RETRIES,
+    retry_delay: float = DEFAULT_RETRY_DELAY,
+) -> None:
+    """以"临时文件 → fsync → 原子替换"的方式写入原始二进制数据。"""
+    directory = os.path.dirname(path) or "."
+    os.makedirs(directory, exist_ok=True)
+
+    fd, temp_path = tempfile.mkstemp(dir=directory, prefix=".tmp_", text=False)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+            _fsync_file(handle)
+
+        if mode is not None:
+            try:
+                os.chmod(temp_path, mode)
+            except OSError as e:
+                logger.debug(f"chmod 0o{mode:o} on '{temp_path}' failed: {e}")
+
+        for attempt in range(retries):
+            try:
+                os.replace(temp_path, path)
+                return
+            except PermissionError:
+                if attempt == retries - 1:
+                    raise
+                time.sleep(retry_delay)
+    except BaseException:
+        try:
+            os.remove(temp_path)
+        except OSError:
+            pass
+        raise
+
+
 def atomic_write_json(
     path: str,
     data: Any,

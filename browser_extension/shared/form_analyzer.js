@@ -11,6 +11,12 @@ export function mergeFrameSnapshots(frameResults = []) {
   const forms = [];
   const controls = [];
   const headings = [];
+  const downloads = [];
+  const seenDownloadUrls = new Set();
+  const tables = [];
+  const sequences = [];
+  const accessions = [];
+  const seenAccKeys = new Set();
 
   for (const f of valid) {
     const frameId = f.frameId ?? 0;
@@ -26,6 +32,24 @@ export function mergeFrameSnapshots(frameResults = []) {
     }
     for (const ctrl of f.controls || []) {
       controls.push({ ...ctrl, frameId, frameUrl });
+    }
+    for (const dl of f.downloads || []) {
+      if (!dl?.url || seenDownloadUrls.has(dl.url)) continue;
+      seenDownloadUrls.add(dl.url);
+      downloads.push({ ...dl, frameId, frameUrl });
+    }
+    for (const tbl of f.tables || []) {
+      tables.push({ ...tbl, frameId, frameUrl });
+    }
+    for (const seq of f.sequences || []) {
+      sequences.push({ ...seq, frameId, frameUrl });
+    }
+    for (const acc of f.accessions || []) {
+      if (!acc?.id) continue;
+      const key = `${acc.type || ''}:${acc.id}`;
+      if (seenAccKeys.has(key)) continue;
+      seenAccKeys.add(key);
+      accessions.push(acc);
     }
   }
 
@@ -43,7 +67,51 @@ export function mergeFrameSnapshots(frameResults = []) {
     menus: menus.slice(0, 120),
     forms,
     controls: controls.slice(0, 60),
+    downloads: downloads.slice(0, 50),
+    tables: tables.slice(0, 15),
+    sequences: sequences.slice(0, 12),
+    accessions: accessions.slice(0, 30),
   };
+}
+
+export function buildDownloadsDigest(snapshot, maxItems = 20) {
+  const downloads = snapshot?.downloads || [];
+  if (downloads.length === 0) return '';
+  return downloads
+    .slice(0, maxItems)
+    .map(
+      (d, idx) =>
+        `${idx + 1}. [${d.ext || 'file'}] ${d.label || d.filename} -> url="${d.url}" selector="${d.selector || ''}" frame_id=${d.frameId ?? 0}`
+    )
+    .join('\n');
+}
+
+export function buildTablesAndSequencesDigest(snapshot, maxTables = 6, maxSeqs = 4) {
+  const lines = [];
+  const tables = snapshot?.tables || [];
+  for (const [idx, tbl] of tables.slice(0, maxTables).entries()) {
+    const hdr = (tbl.headers || []).join(' | ');
+    const title = tbl.caption ? ` "${tbl.caption}"` : '';
+    lines.push(
+      `Table #${idx + 1}${title} (${tbl.rowCount}x${tbl.colCount}, selector="${tbl.selector || ''}", frame_id=${tbl.frameId ?? 0}): [${hdr}]`
+    );
+  }
+  const sequences = snapshot?.sequences || [];
+  for (const [idx, seq] of sequences.slice(0, maxSeqs).entries()) {
+    lines.push(
+      `Block #${idx + 1} [${seq.kind || 'text'}] "${seq.label || ''}" (${seq.lineCount || 0} lines, ${seq.charCount || 0} chars, selector="${seq.selector || ''}", frame_id=${seq.frameId ?? 0}): ${seq.preview || ''}`
+    );
+  }
+  return lines.join('\n');
+}
+
+export function buildAccessionsDigest(snapshot, maxItems = 20) {
+  const accs = snapshot?.accessions || [];
+  if (accs.length === 0) return '';
+  return accs
+    .slice(0, maxItems)
+    .map((a) => `${a.type}: ${a.id}`)
+    .join(' | ');
 }
 
 export function buildFormDigest(snapshot, maxForms = 10, maxOptionsPerSelect = 45) {
@@ -140,6 +208,9 @@ export function summarizeWebContextForTab({
     siteToolsDigest: buildSiteIndexDigest(siteIndex, userQuery, 24),
     menusDigest: buildMenuDigest(pageSnapshot, 70),
     formsDigest: buildFormDigest(pageSnapshot, 10, 45),
+    downloadsDigest: buildDownloadsDigest(pageSnapshot, 20),
+    tablesDigest: buildTablesAndSequencesDigest(pageSnapshot, 6, 4),
+    accessionsDigest: buildAccessionsDigest(pageSnapshot, 20),
     activeGuide: guideState?.active
       ? {
           active: true,
@@ -175,7 +246,7 @@ export function buildGuideMessages({
 你的职责是帮助科研人员在陌生或复杂的生物信息学数据库与科研门户（如 CottonGen、TAIR、NCBI、Ensembl、Phytozome 等任意网站）中：
 1. 根据【全站工具索引】和【当前页面导航菜单】，精准定位用户要找的工具入口、菜单层级路径或直达 URL；
 2. 解析当前页面及嵌入 iframe 中的【表单与 <select> 下拉选项】，用通俗易懂的科研语言解释各个基因组版本、序列类型、数据库子集、算法参数应该如何选择；
-3. 生成分步骤、可执行的视觉高亮引导计划（guide_steps），使插件能够自动展开折叠菜单、滚动定位、渲染动态聚光灯高亮框、并在跨页跳转或新标签页打开后继续下一步。
+3. 识别【页面可下载数据集、表格与序列块】，帮助用户定位需要下载的文件入口并生成分步可执行的高亮引导计划（guide_steps）。
 
 严格约束：
 - ${langRule}
@@ -225,6 +296,10 @@ export function buildGuideMessages({
     .map((f) => `- frame_id=${f.frameId} (${f.isTopFrame ? 'Top' : 'Iframe'}): ${f.url}`)
     .join('\n');
 
+  const accessionsDigest = buildAccessionsDigest(pageSnapshot);
+  const downloadsDigest = buildDownloadsDigest(pageSnapshot);
+  const tablesDigest = buildTablesAndSequencesDigest(pageSnapshot);
+
   const activeGuideText = activeGuide?.active
     ? `\n【当前进行中的引导】${activeGuide.summary || ''}（当前第 ${(activeGuide.currentIndex || 0) + 1}/${activeGuide.steps?.length || 0} 步）`
     : '';
@@ -232,6 +307,9 @@ export function buildGuideMessages({
   const contextBlock = [
     `【当前页面】${pageSnapshot?.topTitle || '(无标题)'} | ${pageSnapshot?.topUrl || ''}`,
     frameList ? `【Frame 列表】\n${frameList}` : '',
+    accessionsDigest ? `【页面识别到的编号/Accessions】\n${accessionsDigest}` : '',
+    downloadsDigest ? `【页面可下载数据集与链接】\n${downloadsDigest}` : '',
+    tablesDigest ? `【页面表格与序列文本块】\n${tablesDigest}` : '',
     `【全站工具索引（按相关性排序）】\n${buildSiteIndexDigest(siteIndex, userQuery)}`,
     `【当前页面菜单与导航元素】\n${buildMenuDigest(pageSnapshot)}`,
     `【当前页面表单与 <select> 选项】\n${buildFormDigest(pageSnapshot)}`,

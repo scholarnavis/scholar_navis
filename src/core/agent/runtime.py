@@ -679,6 +679,36 @@ _ALWAYS_TOOLS = {
             },
         },
     },
+    "run_workspace_python": {
+        "type": "function",
+        "function": {
+            "name": "run_workspace_python",
+            "description": (
+                "Execute a sandboxed Python 3 script inside this conversation's workspace to analyze, "
+                "filter, convert, or summarize imported/scratch data files (CSV, TSV, JSON, FASTA, GFF, VCF, etc.). "
+                "The working directory (cwd) is scratch/<tab>/ (files imported from the browser are under 'inputs/<filename>'). "
+                "Write any final deliverable files into os.environ['NAVIS_OUTPUT_DIR'] (outputs/<tab>/). "
+                "Returns stdout, stderr, and 'produced_outputs' with clickable 'markdown_link' entries."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "code": {
+                        "type": "string",
+                        "description": (
+                            "Python 3 script to execute. Read workspace inputs via relative paths like 'inputs/data.csv' "
+                            "(or os.environ['NAVIS_INPUT_DIR']) and save outputs into os.environ['NAVIS_OUTPUT_DIR']."
+                        ),
+                    },
+                    "timeout_seconds": {
+                        "type": "integer",
+                        "description": "Optional execution timeout in seconds (5-120, default 120).",
+                    },
+                },
+                "required": ["code"],
+            },
+        },
+    },
 }
 
 
@@ -2030,6 +2060,8 @@ class AgentRuntime:
             return self._handle_read_workspace_file(args)
         if name == "list_workspace_files":
             return self._handle_list_workspace_files(args)
+        if name == "run_workspace_python":
+            return self._handle_run_workspace_python(args)
 
         # 2. Local Skills (academic + bioinformatics + external) — zero latency.
         if self.skill_manager.is_skill_available(name):
@@ -2236,6 +2268,39 @@ class AgentRuntime:
             return json.dumps(res, ensure_ascii=False)
         except (SandboxViolationError, OSError, ValueError) as e:
             logger.warning("list_workspace_files rejected/failed: %s", e)
+            return json.dumps({"status": "error", "message": str(e)}, ensure_ascii=False)
+
+    def _handle_run_workspace_python(self, args: Dict) -> str:
+        from src.core.python_sandbox import run_workspace_python
+        from src.core.workspace_files import SandboxViolationError
+
+        args = args or {}
+        code = args.get("code", "")
+        timeout_seconds = args.get("timeout_seconds")
+        try:
+            res = run_workspace_python(
+                code=code,
+                tab_name=self.tab_name,
+                conversation_id=self.conversation_id,
+                timeout_seconds=timeout_seconds,
+            )
+            self._record_provenance(
+                "run_workspace_python",
+                "workspace",
+                {"code_chars": len(str(code)), "returncode": res.get("returncode")},
+                "success" if res.get("status") == "success" else "error",
+                res.get("stdout", "") or res.get("stderr", ""),
+            )
+            return json.dumps(res, ensure_ascii=False)
+        except (SandboxViolationError, OSError, ValueError) as e:
+            logger.warning("run_workspace_python rejected/failed: %s", e)
+            self._record_provenance(
+                "run_workspace_python",
+                "workspace",
+                {"code_chars": len(str(code))},
+                "error",
+                str(e),
+            )
             return json.dumps({"status": "error", "message": str(e)}, ensure_ascii=False)
 
     # ------------------------------------------------------------------ #

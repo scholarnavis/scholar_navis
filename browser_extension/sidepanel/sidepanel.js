@@ -43,6 +43,12 @@ const state = {
   guiAttached: false,
   useLiteratureTools: false, // Default OFF for speed
   useOtherTools: true, // Default ON for accuracy
+  importedFiles: [],
+  workspaceScratchFiles: [],
+  workspaceOutputFiles: [],
+  workspaceSyncKey: '',
+  activePreview: null,
+  activePreviewObjectUrl: null,
   lastRenderedSyncKey: '',
   lastTabState: null,
   lastPlan: null,
@@ -62,6 +68,7 @@ const els = {
   chipMenus: document.getElementById('chipMenus'),
   chipForms: document.getElementById('chipForms'),
   chipFrames: document.getElementById('chipFrames'),
+  chipData: document.getElementById('chipData'),
   chipIndex: document.getElementById('chipIndex'),
   crawlProgressBar: document.getElementById('crawlProgressBar'),
   scholarSyncBar: document.getElementById('scholarSyncBar'),
@@ -71,6 +78,19 @@ const els = {
   btnSyncWebCtx: document.getElementById('btnSyncWebCtx'),
   btnCrawlSite: document.getElementById('btnCrawlSite'),
   btnRefreshDom: document.getElementById('btnRefreshDom'),
+  btnDataToggle: document.getElementById('btnDataToggle'),
+  btnCloseData: document.getElementById('btnCloseData'),
+  btnImportPageText: document.getElementById('btnImportPageText'),
+  btnImportSelection: document.getElementById('btnImportSelection'),
+  dataFilterInput: document.getElementById('dataFilterInput'),
+  dataPreviewBox: document.getElementById('dataPreviewBox'),
+  dataPreviewTitle: document.getElementById('dataPreviewTitle'),
+  btnSavePreview: document.getElementById('btnSavePreview'),
+  btnClosePreview: document.getElementById('btnClosePreview'),
+  dataPreviewImgWrap: document.getElementById('dataPreviewImgWrap'),
+  dataPreviewBody: document.getElementById('dataPreviewBody'),
+  dataDrawer: document.getElementById('dataDrawer'),
+  dataDrawerBody: document.getElementById('dataDrawerBody'),
   btnIndexToggle: document.getElementById('btnIndexToggle'),
   btnCloseIndex: document.getElementById('btnCloseIndex'),
   indexDrawer: document.getElementById('indexDrawer'),
@@ -128,9 +148,36 @@ function isScholarBackend() {
   return (state.settings?.backend || 'scholar_navis') === 'scholar_navis';
 }
 
+function closeAllDrawers() {
+  els.indexDrawer?.classList.add('hidden');
+  els.dataDrawer?.classList.add('hidden');
+  els.btnIndexToggle?.classList.remove('active');
+  els.btnDataToggle?.classList.remove('active');
+  els.chipData?.classList.remove('active');
+}
+
+function toggleDrawer(target) {
+  const isData = target === 'data';
+  const drawer = isData ? els.dataDrawer : els.indexDrawer;
+  if (!drawer) return;
+  const willOpen = drawer.classList.contains('hidden');
+  closeAllDrawers();
+  if (!willOpen) return;
+  drawer.classList.remove('hidden');
+  if (isData) {
+    els.btnDataToggle?.classList.add('active');
+    els.chipData?.classList.add('active');
+    renderDataDrawer();
+    syncWorkspaceFiles({ quiet: true });
+  } else {
+    els.btnIndexToggle?.classList.add('active');
+    renderIndexList();
+  }
+}
+
 function showView(viewName) {
   state.currentView = viewName;
-  els.indexDrawer?.classList.add('hidden');
+  closeAllDrawers();
   els.privacyView?.classList.toggle('hidden', viewName !== 'privacy');
   els.chatView?.classList.toggle('hidden', viewName !== 'chat');
   els.settingsView?.classList.toggle('hidden', viewName !== 'settings');
@@ -193,6 +240,7 @@ async function applyLanguage(pref, { persist = true, notifyOverlay = true } = {}
   updateScholarSyncUi();
   renderScholarTabOptions();
   renderIndexList();
+  renderDataDrawer();
   renderGuideBar();
   setSendButtonState(
     state.busy,
@@ -379,6 +427,19 @@ function splitPreviewForStreaming(rawContent) {
 // =========================================================================
 function updateStatusChips() {
   const snap = state.snapshot;
+  const wsCount = isScholarBackend()
+    ? getMergedScratchFiles().length + (state.workspaceOutputFiles || []).length
+    : 0;
+  const pageDataCount = snap
+    ? (snap.downloads || []).length +
+      (snap.tables || []).length +
+      (snap.sequences || []).length +
+      (snap.accessions || []).length
+    : 0;
+  if (els.chipData) {
+    els.chipData.textContent = msg('chip_data', { n: pageDataCount + wsCount });
+  }
+
   if (!snap) {
     els.pageDomain.textContent = msg('page_unreadable');
     els.chipMenus.textContent = msg('chip_menus', { n: 0 });
@@ -423,7 +484,10 @@ function updateScholarSyncUi() {
   els.scholarOtherToggleWrap?.classList.toggle('disabled', !isScholar);
   els.scholarToolsHint?.classList.toggle('hidden', isScholar);
 
-  if (!isScholar) return;
+  if (!isScholar) {
+    renderDataDrawer();
+    return;
+  }
 
   if (!state.scholarConnected) {
     els.scholarSyncBadge.className = 'sync-badge disconnected';
@@ -515,6 +579,675 @@ function renderIndexList() {
   }
 }
 
+function formatBytesHuman(bytes) {
+  const n = Number(bytes || 0);
+  if (!Number.isFinite(n) || n < 1024) return `${Math.max(0, n)} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function defaultSeqFilename(seq) {
+  const kind = String(seq?.kind || 'text').toLowerCase();
+  const extMap = { fasta: 'fasta', gff: 'gff', vcf: 'vcf', json: 'json', sequence: 'txt', text: 'txt' };
+  const ext = extMap[kind] || 'txt';
+  return `${kind}_block_${(seq?.index ?? 0) + 1}.${ext}`;
+}
+
+function base64ToBlob(b64, contentType = 'application/octet-stream') {
+  const bin = atob(String(b64 || ''));
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i += 1) {
+    bytes[i] = bin.charCodeAt(i);
+  }
+  return new Blob([bytes], { type: contentType || 'application/octet-stream' });
+}
+
+function inferExtFromFile(file) {
+  const rel = String(file?.relative_path || file?.filename || '').toLowerCase();
+  const idx = rel.lastIndexOf('.');
+  return idx >= 0 ? rel.slice(idx) : '';
+}
+
+function isImageExtension(ext) {
+  return ['.png', '.jpg', '.jpeg', '.webp', '.gif', '.svg'].includes(ext);
+}
+
+function isPlotCapableFile(file) {
+  const fmt = String(file?.format || '').toLowerCase();
+  const ext = inferExtFromFile(file);
+  return (
+    ['csv', 'tsv', 'json', 'text'].includes(fmt) ||
+    ['.csv', '.tsv', '.txt', '.json'].includes(ext)
+  );
+}
+
+function isPreviewableFile(file) {
+  const ext = inferExtFromFile(file);
+  if (isImageExtension(ext)) return true;
+  if (file?.is_text === false) return false;
+  return ![
+    '.pdf',
+    '.gz',
+    '.zip',
+    '.bz2',
+    '.bam',
+    '.xls',
+    '.xlsx',
+    '.bin',
+  ].includes(ext);
+}
+
+function getMergedScratchFiles() {
+  const byPath = new Map();
+  for (const f of state.workspaceScratchFiles || []) {
+    if (f?.relative_path) byPath.set(f.relative_path, { ...f });
+  }
+  for (const imp of state.importedFiles || []) {
+    if (!imp?.relative_path) continue;
+    const prev = byPath.get(imp.relative_path) || {};
+    byPath.set(imp.relative_path, { ...prev, ...imp });
+  }
+  return Array.from(byPath.values());
+}
+
+function closeDataPreview() {
+  if (state.activePreviewObjectUrl) {
+    try {
+      URL.revokeObjectURL(state.activePreviewObjectUrl);
+    } catch {
+      // ignore
+    }
+    state.activePreviewObjectUrl = null;
+  }
+  state.activePreview = null;
+  if (els.dataPreviewBox) els.dataPreviewBox.classList.add('hidden');
+  if (els.dataPreviewImgWrap) {
+    els.dataPreviewImgWrap.replaceChildren();
+    els.dataPreviewImgWrap.classList.add('hidden');
+  }
+  if (els.dataPreviewBody) els.dataPreviewBody.textContent = '';
+}
+
+async function syncWorkspaceFiles({ quiet = true } = {}) {
+  if (!isScholarBackend() || !state.selectedScholarTabId) return;
+  try {
+    const res = await sendBg({
+      type: 'NAVIS_SCHOLAR_LIST_WORKSPACE_FILES',
+      settings: state.settings,
+      tabId: state.selectedScholarTabId,
+      scope: 'all',
+    });
+    if (!res?.ok) {
+      if (!quiet && res?.error) {
+        appendErrorMessage(msg('err_read_file_failed', { err: res.error }));
+      }
+      return;
+    }
+    state.workspaceScratchFiles = Array.isArray(res.files?.scratch) ? res.files.scratch : [];
+    state.workspaceOutputFiles = Array.isArray(res.files?.output) ? res.files.output : [];
+    if (Array.isArray(res.imported_files)) {
+      state.importedFiles = res.imported_files;
+    }
+    updateStatusChips();
+    if (els.dataDrawer && !els.dataDrawer.classList.contains('hidden')) {
+      renderDataDrawer();
+    }
+  } catch (err) {
+    if (!quiet) {
+      appendErrorMessage(msg('err_read_file_failed', { err: err?.message || err }));
+    }
+  }
+}
+
+async function downloadWorkspaceFile(file, scope, cachedData = null) {
+  if (!isScholarBackend() || !state.selectedScholarTabId) return;
+  let data = cachedData;
+  if (!data?.content_base64) {
+    const res = await sendBg({
+      type: 'NAVIS_SCHOLAR_READ_WORKSPACE_FILE',
+      settings: state.settings,
+      tabId: state.selectedScholarTabId,
+      scope,
+      relativePath: file.relative_path,
+    });
+    if (!res?.ok || !res.content_base64) {
+      appendErrorMessage(msg('err_read_file_failed', { err: res?.error || 'Empty file' }));
+      return;
+    }
+    data = res;
+  }
+  const blob = base64ToBlob(data.content_base64, data.content_type || 'application/octet-stream');
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = data.filename || file.filename || String(file.relative_path || 'download').split('/').pop();
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1500);
+  showBannerNotice(msg('data_saved_notice', { name: a.download }), 3000);
+}
+
+async function openWorkspaceFilePreview(file, scope) {
+  if (!isScholarBackend() || !state.selectedScholarTabId) return;
+  const res = await sendBg({
+    type: 'NAVIS_SCHOLAR_READ_WORKSPACE_FILE',
+    settings: state.settings,
+    tabId: state.selectedScholarTabId,
+    scope,
+    relativePath: file.relative_path,
+  });
+  if (!res?.ok) {
+    appendErrorMessage(msg('err_read_file_failed', { err: res?.error || 'Unknown error' }));
+    return;
+  }
+  closeDataPreview();
+  state.activePreview = { file, scope, data: res };
+  if (els.dataPreviewTitle) {
+    els.dataPreviewTitle.textContent = msg('data_preview_title', {
+      name: res.filename || file.relative_path,
+    });
+  }
+
+  const ext = inferExtFromFile(res);
+  if (isImageExtension(ext) && res.content_base64 && els.dataPreviewImgWrap) {
+    const blob = base64ToBlob(res.content_base64, res.content_type || 'image/png');
+    const objUrl = URL.createObjectURL(blob);
+    state.activePreviewObjectUrl = objUrl;
+    const img = document.createElement('img');
+    img.className = 'data-preview-img';
+    img.src = objUrl;
+    img.alt = res.filename || 'preview';
+    els.dataPreviewImgWrap.replaceChildren(img);
+    els.dataPreviewImgWrap.classList.remove('hidden');
+  }
+
+  if (els.dataPreviewBody) {
+    if (res.is_text && typeof res.content_text === 'string') {
+      els.dataPreviewBody.textContent = res.text_truncated
+        ? `${res.content_text}\n\n${msg('data_preview_truncated')}`
+        : res.content_text;
+    } else if (!isImageExtension(ext)) {
+      els.dataPreviewBody.textContent = msg('data_preview_binary', {
+        format: res.format || 'binary',
+        size: formatBytesHuman(res.size_bytes),
+      });
+    } else {
+      els.dataPreviewBody.textContent = `${res.relative_path} · ${formatBytesHuman(res.size_bytes)}`;
+    }
+  }
+  els.dataPreviewBox?.classList.remove('hidden');
+}
+
+async function dispatchWorkspaceToolQuery(promptKey, targetPath) {
+  closeAllDrawers();
+  if (!state.useOtherTools) {
+    state.useOtherTools = true;
+    if (els.chkScholarOtherTools) els.chkScholarOtherTools.checked = true;
+    await chrome.storage.local.set({ [SCHOLAR_OTHER_TOOLS_KEY]: true });
+  }
+  handleSendQuery(msg(promptKey, { path: targetPath }));
+}
+
+async function applyImportSuccess(res) {
+  if (res.createdTab?.id) {
+    state.selectedScholarTabId = res.createdTab.id;
+    await chrome.storage.local.set({ [SCHOLAR_TAB_KEY]: res.createdTab.id });
+    await refreshScholarTabs({ autoLoad: false });
+  }
+  if (Array.isArray(res.imported_files)) {
+    state.importedFiles = res.imported_files;
+  }
+  updateStatusChips();
+  renderDataDrawer();
+  await syncWorkspaceFiles({ quiet: true });
+  showBannerNotice(
+    msg('data_imported_notice', { path: res.file?.relative_path || res.file?.filename || '' }),
+    4000
+  );
+}
+
+async function runWorkspaceImport(btnEl, bgPayload) {
+  if (!isScholarBackend()) {
+    showBannerNotice(msg('data_backend_required'), 3500);
+    return;
+  }
+  const origNodes = btnEl ? Array.from(btnEl.childNodes).map((n) => n.cloneNode(true)) : null;
+  if (btnEl) {
+    btnEl.disabled = true;
+    btnEl.textContent = msg('btn_importing');
+  }
+  try {
+    const res = await sendBg({
+      ...bgPayload,
+      settings: state.settings,
+      tabId: state.selectedScholarTabId || '',
+      tabName: suggestTabName(),
+      webContext: buildCurrentWebContext(),
+    });
+    if (!res?.ok) {
+      appendErrorMessage(msg('err_import_failed', { err: res?.error || 'Unknown error' }));
+      return;
+    }
+    await applyImportSuccess(res);
+  } finally {
+    if (btnEl) {
+      btnEl.disabled = !isScholarBackend();
+      if (origNodes && origNodes.length > 0) {
+        btnEl.replaceChildren(...origNodes);
+      }
+    }
+  }
+}
+
+function renderDataDrawer() {
+  if (!els.dataDrawerBody) return;
+  const scholarOn = isScholarBackend();
+  if (els.btnImportSelection) {
+    els.btnImportSelection.disabled = !scholarOn;
+  }
+  if (els.btnImportPageText) {
+    els.btnImportPageText.disabled = !scholarOn;
+  }
+  els.dataDrawerBody.replaceChildren();
+
+  const q = (els.dataFilterInput?.value || '').trim().toLowerCase();
+  const matchesFilter = (...parts) => {
+    if (!q) return true;
+    return parts.some((p) => String(p || '').toLowerCase().includes(q));
+  };
+
+  if (!scholarOn) {
+    const notice = document.createElement('div');
+    notice.className = 'data-notice';
+    notice.textContent = msg('data_backend_required');
+    els.dataDrawerBody.appendChild(notice);
+  }
+
+  let matchedTotal = 0;
+
+  // 0. Generated Workspace Outputs (outputs/)
+  const outputFiles = (state.workspaceOutputFiles || []).filter((f) =>
+    matchesFilter(f.relative_path, f.filename, f.format)
+  );
+  if (scholarOn && outputFiles.length > 0) {
+    matchedTotal += outputFiles.length;
+    const outSec = document.createElement('div');
+    outSec.className = 'data-section';
+    outSec.appendChild(
+      createSectionTitle('bar-chart', msg('data_sec_outputs', { n: outputFiles.length }))
+    );
+
+    for (const file of [...outputFiles].reverse()) {
+      const row = document.createElement('div');
+      row.className = 'data-item data-item-output';
+
+      const info = document.createElement('div');
+      info.className = 'data-item-info';
+      const title = document.createElement('div');
+      title.className = 'data-item-title';
+      title.textContent = file.relative_path || '';
+      const meta = document.createElement('div');
+      meta.className = 'data-item-meta';
+      meta.textContent = formatBytesHuman(file.size_bytes);
+      info.appendChild(title);
+      info.appendChild(meta);
+
+      const actions = document.createElement('div');
+      actions.className = 'data-item-actions';
+      if (isPreviewableFile(file)) {
+        const prevBtn = document.createElement('button');
+        prevBtn.className = 'mini-btn';
+        prevBtn.textContent = msg('btn_preview');
+        prevBtn.addEventListener('click', () => openWorkspaceFilePreview(file, 'output'));
+        actions.appendChild(prevBtn);
+      }
+      const saveBtn = document.createElement('button');
+      saveBtn.className = 'mini-btn mini-btn-primary';
+      saveBtn.textContent = msg('btn_save_file');
+      saveBtn.addEventListener('click', () => downloadWorkspaceFile(file, 'output'));
+      actions.appendChild(saveBtn);
+
+      row.appendChild(info);
+      row.appendChild(actions);
+      outSec.appendChild(row);
+    }
+    els.dataDrawerBody.appendChild(outSec);
+  }
+
+  // 1. Imported Workspace Inputs & Scratch Files (scratch/)
+  const scratchAll = getMergedScratchFiles();
+  const scratchFiles = scratchAll.filter((f) =>
+    matchesFilter(f.relative_path, f.filename, f.format, f.source_url)
+  );
+  if (scholarOn && (!q || scratchFiles.length > 0)) {
+    matchedTotal += scratchFiles.length;
+    const wsSec = document.createElement('div');
+    wsSec.className = 'data-section';
+    wsSec.appendChild(
+      createSectionTitle('database', msg('data_sec_workspace', { n: scratchFiles.length }))
+    );
+
+    if (scratchFiles.length === 0) {
+      const emptyWs = document.createElement('div');
+      emptyWs.className = 'data-empty';
+      emptyWs.textContent = msg('data_empty_workspace');
+      wsSec.appendChild(emptyWs);
+    } else {
+      for (const file of [...scratchFiles].reverse()) {
+        const row = document.createElement('div');
+        row.className = 'data-item';
+
+        const info = document.createElement('div');
+        info.className = 'data-item-info';
+        const title = document.createElement('div');
+        title.className = 'data-item-title';
+        title.textContent = file.relative_path || file.filename || '';
+        const meta = document.createElement('div');
+        meta.className = 'data-item-meta';
+        const parts = [file.format || inferExtFromFile(file).replace('.', '') || 'file', formatBytesHuman(file.size_bytes)];
+        if (file.line_count != null) parts.push(`${file.line_count} L`);
+        meta.textContent = parts.join(' · ');
+        info.appendChild(title);
+        info.appendChild(meta);
+
+        const targetPath = file.relative_path || file.filename || '';
+        const actions = document.createElement('div');
+        actions.className = 'data-item-actions';
+
+        if (isPreviewableFile(file)) {
+          const prevBtn = document.createElement('button');
+          prevBtn.className = 'mini-btn';
+          prevBtn.textContent = msg('btn_preview');
+          prevBtn.addEventListener('click', () => openWorkspaceFilePreview(file, 'scratch'));
+          actions.appendChild(prevBtn);
+        }
+
+        const pyBtn = document.createElement('button');
+        pyBtn.className = 'mini-btn mini-btn-teal';
+        pyBtn.textContent = msg('btn_analyze_python');
+        pyBtn.addEventListener('click', () =>
+          dispatchWorkspaceToolQuery('prompt_analyze_workspace_file', targetPath)
+        );
+        actions.appendChild(pyBtn);
+
+        if (isPlotCapableFile(file)) {
+          const plotBtn = document.createElement('button');
+          plotBtn.className = 'mini-btn';
+          plotBtn.textContent = msg('btn_plot_r');
+          plotBtn.addEventListener('click', () =>
+            dispatchWorkspaceToolQuery('prompt_plot_workspace_file', targetPath)
+          );
+          actions.appendChild(plotBtn);
+        }
+
+        const saveBtn = document.createElement('button');
+        saveBtn.className = 'mini-btn';
+        saveBtn.textContent = msg('btn_save_file');
+        saveBtn.addEventListener('click', () => downloadWorkspaceFile(file, 'scratch'));
+        actions.appendChild(saveBtn);
+
+        row.appendChild(info);
+        row.appendChild(actions);
+        wsSec.appendChild(row);
+      }
+    }
+    els.dataDrawerBody.appendChild(wsSec);
+  }
+
+  const snap = state.snapshot;
+  const downloads = (snap?.downloads || []).filter((dl) =>
+    matchesFilter(dl.label, dl.filename, dl.url, dl.ext)
+  );
+  const tables = (snap?.tables || []).filter((tbl) =>
+    matchesFilter(tbl.caption, Array.isArray(tbl.headers) ? tbl.headers.join(' ') : '')
+  );
+  const sequences = (snap?.sequences || []).filter((seq) =>
+    matchesFilter(seq.label, seq.kind, seq.preview)
+  );
+  const accessions = (snap?.accessions || []).filter((acc) =>
+    matchesFilter(acc.id, acc.type)
+  );
+
+  // 2. Downloadable Datasets
+  if (downloads.length > 0) {
+    matchedTotal += downloads.length;
+    const dlSec = document.createElement('div');
+    dlSec.className = 'data-section';
+    dlSec.appendChild(createSectionTitle('download', msg('data_sec_downloads', { n: downloads.length })));
+
+    for (const dl of downloads.slice(0, 25)) {
+      const row = document.createElement('div');
+      row.className = 'data-item';
+
+      const info = document.createElement('div');
+      info.className = 'data-item-info';
+      const title = document.createElement('div');
+      title.className = 'data-item-title';
+      title.textContent = dl.label || dl.filename || dl.url;
+      const meta = document.createElement('div');
+      meta.className = 'data-item-meta';
+      meta.textContent = `${(dl.ext || 'file').toUpperCase()} · ${dl.filename || dl.url}`;
+      info.appendChild(title);
+      info.appendChild(meta);
+
+      const actions = document.createElement('div');
+      actions.className = 'data-item-actions';
+      if (dl.selector) {
+        const locBtn = document.createElement('button');
+        locBtn.className = 'mini-btn';
+        locBtn.textContent = msg('btn_locate');
+        locBtn.addEventListener('click', () => {
+          sendBg({
+            type: 'NAVIS_LOCATE_SELECTOR',
+            selector: dl.selector,
+            frameId: dl.frameId ?? 0,
+            title: dl.label || dl.filename,
+            instruction: dl.url,
+          });
+        });
+        actions.appendChild(locBtn);
+      }
+      const impBtn = document.createElement('button');
+      impBtn.className = 'mini-btn mini-btn-primary';
+      impBtn.textContent = msg('btn_import_workspace');
+      impBtn.disabled = !scholarOn;
+      impBtn.addEventListener('click', () => {
+        runWorkspaceImport(impBtn, {
+          type: 'NAVIS_IMPORT_DOWNLOAD_URL',
+          url: dl.url,
+          filename: dl.filename,
+        });
+      });
+      actions.appendChild(impBtn);
+
+      row.appendChild(info);
+      row.appendChild(actions);
+      dlSec.appendChild(row);
+    }
+    els.dataDrawerBody.appendChild(dlSec);
+  }
+
+  // 3. Page Tables & Sequence Blocks
+  if (tables.length + sequences.length > 0) {
+    matchedTotal += tables.length + sequences.length;
+    const tblSec = document.createElement('div');
+    tblSec.className = 'data-section';
+    tblSec.appendChild(
+      createSectionTitle('table', msg('data_sec_tables_seqs', { n: tables.length + sequences.length }))
+    );
+
+    for (const tbl of tables.slice(0, 12)) {
+      const row = document.createElement('div');
+      row.className = 'data-item';
+
+      const info = document.createElement('div');
+      info.className = 'data-item-info';
+      const title = document.createElement('div');
+      title.className = 'data-item-title';
+      title.textContent =
+        tbl.caption ||
+        (Array.isArray(tbl.headers) && tbl.headers.length
+          ? tbl.headers.slice(0, 4).join(' | ')
+          : `Table #${(tbl.index ?? 0) + 1}`);
+      const meta = document.createElement('div');
+      meta.className = 'data-item-meta';
+      meta.textContent = msg('data_table_meta', { rows: tbl.rowCount || 0, cols: tbl.colCount || 0 });
+      info.appendChild(title);
+      info.appendChild(meta);
+
+      const actions = document.createElement('div');
+      actions.className = 'data-item-actions';
+      if (tbl.selector) {
+        const locBtn = document.createElement('button');
+        locBtn.className = 'mini-btn';
+        locBtn.textContent = msg('btn_locate');
+        locBtn.addEventListener('click', () => {
+          sendBg({
+            type: 'NAVIS_LOCATE_SELECTOR',
+            selector: tbl.selector,
+            frameId: tbl.frameId ?? 0,
+            title: title.textContent,
+            instruction: meta.textContent,
+          });
+        });
+        actions.appendChild(locBtn);
+      }
+      const impBtn = document.createElement('button');
+      impBtn.className = 'mini-btn mini-btn-primary';
+      impBtn.textContent = msg('btn_import_workspace');
+      impBtn.disabled = !scholarOn;
+      impBtn.addEventListener('click', () => {
+        runWorkspaceImport(impBtn, {
+          type: 'NAVIS_EXTRACT_AND_IMPORT',
+          kind: 'table',
+          selector: tbl.selector,
+          index: tbl.index,
+          frameId: tbl.frameId ?? 0,
+          filename: `page_table_${(tbl.index ?? 0) + 1}.csv`,
+        });
+      });
+      actions.appendChild(impBtn);
+
+      row.appendChild(info);
+      row.appendChild(actions);
+      tblSec.appendChild(row);
+    }
+
+    for (const seq of sequences.slice(0, 10)) {
+      const row = document.createElement('div');
+      row.className = 'data-item';
+
+      const info = document.createElement('div');
+      info.className = 'data-item-info';
+      const title = document.createElement('div');
+      title.className = 'data-item-title';
+      title.textContent = seq.label || `${String(seq.kind || 'text').toUpperCase()} #${(seq.index ?? 0) + 1}`;
+      const meta = document.createElement('div');
+      meta.className = 'data-item-meta';
+      meta.textContent = msg('data_seq_meta', {
+        kind: String(seq.kind || 'text').toUpperCase(),
+        lines: seq.lineCount || 0,
+        chars: seq.charCount || 0,
+      });
+      info.appendChild(title);
+      info.appendChild(meta);
+
+      const actions = document.createElement('div');
+      actions.className = 'data-item-actions';
+      if (seq.selector) {
+        const locBtn = document.createElement('button');
+        locBtn.className = 'mini-btn';
+        locBtn.textContent = msg('btn_locate');
+        locBtn.addEventListener('click', () => {
+          sendBg({
+            type: 'NAVIS_LOCATE_SELECTOR',
+            selector: seq.selector,
+            frameId: seq.frameId ?? 0,
+            title: title.textContent,
+            instruction: meta.textContent,
+          });
+        });
+        actions.appendChild(locBtn);
+      }
+      const impBtn = document.createElement('button');
+      impBtn.className = 'mini-btn mini-btn-primary';
+      impBtn.textContent = msg('btn_import_workspace');
+      impBtn.disabled = !scholarOn;
+      impBtn.addEventListener('click', () => {
+        runWorkspaceImport(impBtn, {
+          type: 'NAVIS_EXTRACT_AND_IMPORT',
+          kind: 'sequence',
+          selector: seq.selector,
+          index: seq.index,
+          frameId: seq.frameId ?? 0,
+          filename: defaultSeqFilename(seq),
+        });
+      });
+      actions.appendChild(impBtn);
+
+      row.appendChild(info);
+      row.appendChild(actions);
+      tblSec.appendChild(row);
+    }
+
+    els.dataDrawerBody.appendChild(tblSec);
+  }
+
+  // 4. Detected Accessions
+  if (accessions.length > 0) {
+    matchedTotal += accessions.length;
+    const accSec = document.createElement('div');
+    accSec.className = 'data-section';
+    accSec.appendChild(createSectionTitle('code', msg('data_sec_accessions', { n: accessions.length })));
+
+    const wrap = document.createElement('div');
+    wrap.className = 'accession-chips';
+    for (const acc of accessions) {
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = 'accession-chip';
+      const idSpan = document.createElement('span');
+      idSpan.textContent = acc.id;
+      const typeSpan = document.createElement('span');
+      typeSpan.className = 'accession-chip-type';
+      typeSpan.textContent = acc.type;
+      chip.appendChild(idSpan);
+      chip.appendChild(typeSpan);
+      chip.addEventListener('click', () => {
+        closeAllDrawers();
+        const cur = (els.userInput.value || '').trim();
+        els.userInput.value = cur
+          ? `${cur} ${acc.id}`
+          : msg('prompt_lookup_accession', { id: acc.id, type: acc.type });
+        els.userInput.focus();
+      });
+      wrap.appendChild(chip);
+    }
+    accSec.appendChild(wrap);
+    els.dataDrawerBody.appendChild(accSec);
+  }
+
+  if (q && matchedTotal === 0) {
+    const emptyFiltered = document.createElement('div');
+    emptyFiltered.className = 'data-empty';
+    emptyFiltered.textContent = msg('data_empty_filtered');
+    els.dataDrawerBody.appendChild(emptyFiltered);
+  } else if (
+    !q &&
+    (snap?.downloads || []).length +
+      (snap?.tables || []).length +
+      (snap?.sequences || []).length +
+      (snap?.accessions || []).length ===
+      0
+  ) {
+    const emptyAll = document.createElement('div');
+    emptyAll.className = 'data-empty';
+    emptyAll.textContent = msg('data_empty_all');
+    els.dataDrawerBody.appendChild(emptyAll);
+  }
+}
+
 function renderGuideBar() {
   const gs = state.guideState;
   const step = getCurrentStep(gs);
@@ -548,6 +1281,9 @@ async function refreshSnapshot() {
   }
   updateStatusChips();
   renderIndexList();
+  if (els.dataDrawer && !els.dataDrawer.classList.contains('hidden')) {
+    renderDataDrawer();
+  }
   renderGuideBar();
 }
 
@@ -1164,10 +1900,24 @@ function renderStandaloneHistory() {
 // =========================================================================
 function renderSyncedMessages(tabState) {
   state.lastTabState = tabState || null;
+  const nextImports = Array.isArray(tabState?.web_context?.importedFiles)
+    ? tabState.web_context.importedFiles
+    : [];
+  const importsChanged = nextImports.length !== state.importedFiles.length ||
+    JSON.stringify(nextImports.map((f) => f.relative_path)) !==
+      JSON.stringify(state.importedFiles.map((f) => f.relative_path));
+  state.importedFiles = nextImports;
+  if (importsChanged) {
+    updateStatusChips();
+    if (els.dataDrawer && !els.dataDrawer.classList.contains('hidden')) {
+      renderDataDrawer();
+    }
+  }
+
   const msgs = Array.isArray(tabState?.messages) ? tabState.messages : [];
   const syncKey = `${tabState?.id || ''}:${tabState?.sync_version || 0}:${msgs.length}:${Boolean(
     tabState?.is_generating
-  )}:${tabState?.web_context?.updatedAt || ''}`;
+  )}:${tabState?.web_context?.updatedAt || ''}:${nextImports.length}`;
   if (syncKey === state.lastRenderedSyncKey) {
     return;
   }
@@ -1236,6 +1986,11 @@ async function loadScholarTab(tabId, { activateInGui = false, forceRender = fals
     state.lastRenderedSyncKey = '';
   }
   renderSyncedMessages(res.tabState);
+  const wsKey = `${res.tabState.id || ''}:${res.tabState.sync_version || 0}`;
+  if (forceRender || wsKey !== state.workspaceSyncKey) {
+    state.workspaceSyncKey = wsKey;
+    syncWorkspaceFiles({ quiet: true });
+  }
   return res.tabState;
 }
 
@@ -1550,7 +2305,13 @@ els.scholarTabSelect.addEventListener('change', async () => {
   const nextId = els.scholarTabSelect.value;
   if (!nextId) return;
   state.selectedScholarTabId = nextId;
+  state.importedFiles = [];
+  state.workspaceScratchFiles = [];
+  state.workspaceOutputFiles = [];
+  state.workspaceSyncKey = '';
+  closeDataPreview();
   state.lastRenderedSyncKey = '';
+  updateStatusChips();
   await chrome.storage.local.set({ [SCHOLAR_TAB_KEY]: nextId });
   await loadScholarTab(nextId, { activateInGui: true, forceRender: true });
 });
@@ -1628,11 +2389,32 @@ els.chkScholarOtherTools?.addEventListener('change', async () => {
   await chrome.storage.local.set({ [SCHOLAR_OTHER_TOOLS_KEY]: state.useOtherTools });
 });
 
-els.btnIndexToggle.addEventListener('click', () => {
-  els.indexDrawer.classList.toggle('hidden');
-  renderIndexList();
+els.btnDataToggle?.addEventListener('click', () => toggleDrawer('data'));
+els.chipData?.addEventListener('click', () => toggleDrawer('data'));
+els.btnCloseData?.addEventListener('click', () => closeAllDrawers());
+els.dataFilterInput?.addEventListener('input', renderDataDrawer);
+els.btnClosePreview?.addEventListener('click', closeDataPreview);
+els.btnSavePreview?.addEventListener('click', () => {
+  if (state.activePreview) {
+    const { file, scope, data } = state.activePreview;
+    downloadWorkspaceFile(file, scope, data);
+  }
 });
-els.btnCloseIndex.addEventListener('click', () => els.indexDrawer.classList.add('hidden'));
+els.btnImportPageText?.addEventListener('click', () => {
+  runWorkspaceImport(els.btnImportPageText, {
+    type: 'NAVIS_EXTRACT_AND_IMPORT',
+    kind: 'page_text',
+  });
+});
+els.btnImportSelection?.addEventListener('click', () => {
+  runWorkspaceImport(els.btnImportSelection, {
+    type: 'NAVIS_EXTRACT_AND_IMPORT',
+    kind: 'selection',
+  });
+});
+
+els.btnIndexToggle.addEventListener('click', () => toggleDrawer('index'));
+els.btnCloseIndex.addEventListener('click', () => closeAllDrawers());
 els.indexFilterInput.addEventListener('input', renderIndexList);
 
 els.btnSettingsToggle.addEventListener('click', () => openSettingsView(true));
@@ -1764,6 +2546,13 @@ els.btnClearChat.addEventListener('click', async () => {
     }
     state.lastRenderedSyncKey = '';
     state.lastTabState = null;
+    state.importedFiles = [];
+    state.workspaceScratchFiles = [];
+    state.workspaceOutputFiles = [];
+    state.workspaceSyncKey = '';
+    closeDataPreview();
+    updateStatusChips();
+    renderDataDrawer();
     await refreshScholarTabs({ autoLoad: true });
     return;
   }

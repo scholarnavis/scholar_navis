@@ -11,7 +11,7 @@ from typing import List, Dict, Optional, Any
 import uvicorn
 from fastapi import FastAPI, Request, Depends, Body
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse, JSONResponse
+from fastapi.responses import StreamingResponse, JSONResponse, Response
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from pydantic import BaseModel, Field
 
@@ -302,6 +302,15 @@ class CreateChatTabRequest(BaseModel):
 
 class WebContextPayload(BaseModel):
     web_context: Dict[str, Any] = Field(..., description="Browser page/site/form digest to persist on the tab.")
+
+
+class WorkspaceImportRequest(BaseModel):
+    filename: str = Field(..., min_length=1, max_length=240, description="Target filename or relative path under inputs/.")
+    content_base64: Optional[str] = Field(None, description="Base64-encoded binary/text payload.")
+    content_text: Optional[str] = Field(None, description="Plain UTF-8 text payload (used when content_base64 is omitted).")
+    source_url: Optional[str] = Field("", description="Source webpage or download URL.")
+    content_type: Optional[str] = Field("", description="Detected MIME type.")
+    scope: Optional[str] = Field("scratch", description="Sandbox scope ('scratch' default, or 'output').")
 
 
 class TabMessageRequest(BaseModel):
@@ -1055,9 +1064,13 @@ def _prepare_headless_tab_task(
         raise OpenAIException(f"Chat tab '{tab_id}' not found.", status_code=404)
     tab_name = tab_entry["name"]
 
+    from src.core.web_guide_sync import merge_web_context_preserving_imports
+
     if isinstance(body.web_context, dict) and body.web_context:
-        chat_session.save_tab_payload(tab_id, "web_guide_context", body.web_context)
-    web_ctx = body.web_context or chat_session.load_tab_payload(tab_id, "web_guide_context")
+        existing_ctx = chat_session.load_tab_payload(tab_id, "web_guide_context")
+        merged_ctx = merge_web_context_preserving_imports(body.web_context, existing_ctx)
+        chat_session.save_tab_payload(tab_id, "web_guide_context", merged_ctx)
+    web_ctx = chat_session.load_tab_payload(tab_id, "web_guide_context") or body.web_context
 
     _config_mgr, main_config, trans_config = _resolve_main_and_trans_configs(
         provider_id=body.provider_id, model=body.model
@@ -1310,15 +1323,196 @@ def api_save_tab_web_context(
 ):
     from src.api.gui_chat_bridge import GuiChatBridge
     from src.core import chat_session
+    from src.core.web_guide_sync import merge_web_context_preserving_imports
 
     if not chat_session.is_valid_tab_id(tab_id):
         raise OpenAIException("Invalid tab_id format.", status_code=400)
     bridge = GuiChatBridge.instance()
     if bridge.get_tab_state(tab_id) is None:
         raise OpenAIException(f"Chat tab '{tab_id}' not found.", status_code=404)
-    chat_session.save_tab_payload(tab_id, "web_guide_context", body.web_context)
+    existing_ctx = chat_session.load_tab_payload(tab_id, "web_guide_context")
+    merged_ctx = merge_web_context_preserving_imports(body.web_context, existing_ctx)
+    chat_session.save_tab_payload(tab_id, "web_guide_context", merged_ctx)
     ver = bridge.bump_tab_version(tab_id)
     return {"ok": True, "tab_id": tab_id, "sync_version": ver}
+
+
+@app.get(
+    "/api/chat/tabs/{tab_id}/workspace/files",
+    tags=["Chat Sync"],
+    summary="List sandboxed workspace files for a synchronized chat tab",
+)
+def api_list_tab_workspace_files(
+    tab_id: str,
+    scope: str = "all",
+    api_key: str = Depends(verify_api_key),
+):
+    from src.api.gui_chat_bridge import GuiChatBridge
+    from src.core import chat_session, workspace_files
+
+    if not chat_session.is_valid_tab_id(tab_id):
+        raise OpenAIException("Invalid tab_id format.", status_code=400)
+    bridge = GuiChatBridge.instance()
+    tab_state = bridge.get_tab_state(tab_id)
+    if tab_state is None:
+        raise OpenAIException(f"Chat tab '{tab_id}' not found.", status_code=404)
+    try:
+        res = workspace_files.list_files(
+            scope=scope,
+            tab_name=tab_state.get("name") or "",
+            conversation_id=tab_id,
+        )
+    except workspace_files.SandboxViolationError as exc:
+        raise OpenAIException(str(exc), status_code=400)
+    web_ctx = chat_session.load_tab_payload(tab_id, "web_guide_context") or {}
+    return {
+        "ok": True,
+        "tab_id": tab_id,
+        **res,
+        "imported_files": web_ctx.get("importedFiles") or [],
+    }
+
+
+@app.post(
+    "/api/chat/tabs/{tab_id}/workspace/import",
+    tags=["Chat Sync"],
+    summary="Import a browser-captured dataset/table/file into a chat tab workspace",
+)
+def api_import_tab_workspace_file(
+    tab_id: str,
+    body: WorkspaceImportRequest,
+    api_key: str = Depends(verify_api_key),
+):
+    import base64
+    import binascii
+    from src.api.gui_chat_bridge import GuiChatBridge
+    from src.core import chat_session, workspace_files
+    from src.core.web_guide_sync import append_imported_file_to_web_context
+
+    if not chat_session.is_valid_tab_id(tab_id):
+        raise OpenAIException("Invalid tab_id format.", status_code=400)
+    bridge = GuiChatBridge.instance()
+    tab_state = bridge.get_tab_state(tab_id)
+    if tab_state is None:
+        raise OpenAIException(f"Chat tab '{tab_id}' not found.", status_code=404)
+
+    if body.content_base64 is not None:
+        try:
+            raw_bytes = base64.b64decode(body.content_base64, validate=True)
+        except (binascii.Error, ValueError) as exc:
+            raise OpenAIException(f"Invalid base64 payload: {exc}", status_code=400)
+    elif body.content_text is not None:
+        raw_bytes = body.content_text.encode("utf-8")
+    else:
+        raise OpenAIException("Either content_base64 or content_text is required.", status_code=400)
+
+    req_scope = str(body.scope or "scratch").strip().lower()
+    if req_scope not in workspace_files.VALID_SCOPES:
+        raise OpenAIException(f"Invalid workspace scope '{body.scope}'.", status_code=400)
+
+    subdir = "inputs" if req_scope == workspace_files.SCOPE_SCRATCH else ""
+    try:
+        saved = workspace_files.import_file(
+            body.filename,
+            raw_bytes,
+            scope=req_scope,
+            subdir=subdir,
+            source_url=body.source_url or "",
+            content_type=body.content_type or "",
+            tab_name=tab_state.get("name") or "",
+            conversation_id=tab_id,
+        )
+    except workspace_files.SandboxViolationError as exc:
+        raise OpenAIException(str(exc), status_code=400)
+
+    saved["imported_at"] = int(time.time() * 1000)
+    existing_ctx = chat_session.load_tab_payload(tab_id, "web_guide_context")
+    updated_ctx = append_imported_file_to_web_context(existing_ctx, saved)
+    chat_session.save_tab_payload(tab_id, "web_guide_context", updated_ctx)
+    ver = bridge.bump_tab_version(tab_id)
+    return {
+        "ok": True,
+        "tab_id": tab_id,
+        "sync_version": ver,
+        "file": saved,
+        "imported_files": updated_ctx.get("importedFiles") or [],
+    }
+
+
+@app.get(
+    "/api/chat/tabs/{tab_id}/workspace/file",
+    tags=["Chat Sync"],
+    summary="Read or download a sandboxed workspace file for a synchronized chat tab",
+)
+def api_read_tab_workspace_file(
+    tab_id: str,
+    relative_path: str,
+    scope: str = "output",
+    mode: str = "json",
+    api_key: str = Depends(verify_api_key),
+):
+    import base64
+    from urllib.parse import quote
+    from src.api.gui_chat_bridge import GuiChatBridge
+    from src.core import chat_session, workspace_files
+
+    if not chat_session.is_valid_tab_id(tab_id):
+        raise OpenAIException("Invalid tab_id format.", status_code=400)
+    bridge = GuiChatBridge.instance()
+    tab_state = bridge.get_tab_state(tab_id)
+    if tab_state is None:
+        raise OpenAIException(f"Chat tab '{tab_id}' not found.", status_code=404)
+
+    try:
+        res = workspace_files.read_file_bytes(
+            relative_path,
+            scope=scope,
+            tab_name=tab_state.get("name") or "",
+            conversation_id=tab_id,
+        )
+    except workspace_files.SandboxViolationError as exc:
+        raise OpenAIException(str(exc), status_code=400)
+
+    if res.get("status") == "not_found":
+        raise OpenAIException(str(res.get("message") or "Workspace file not found."), status_code=404)
+
+    raw_bytes: bytes = res["bytes"]
+    filename = res["filename"] or "workspace_file"
+    if str(mode or "json").strip().lower() == "raw":
+        ascii_fallback = re.sub(r'[^A-Za-z0-9._-]', "_", filename) or "workspace_file"
+        disposition = f"attachment; filename=\"{ascii_fallback}\"; filename*=UTF-8''{quote(filename)}"
+        return Response(
+            content=raw_bytes,
+            media_type=res["content_type"],
+            headers={"Content-Disposition": disposition},
+        )
+
+    max_preview_chars = 128 * 1024
+    content_text = None
+    text_truncated = False
+    if res["is_text"]:
+        decoded = raw_bytes.decode("utf-8", errors="replace")
+        if len(decoded) > max_preview_chars:
+            content_text = decoded[:max_preview_chars]
+            text_truncated = True
+        else:
+            content_text = decoded
+
+    return {
+        "ok": True,
+        "tab_id": tab_id,
+        "scope": res["scope"],
+        "relative_path": res["relative_path"],
+        "filename": filename,
+        "size_bytes": res["size_bytes"],
+        "content_type": res["content_type"],
+        "format": res["format"],
+        "is_text": res["is_text"],
+        "line_count": res["line_count"],
+        "text_truncated": text_truncated,
+        "content_text": content_text,
+        "content_base64": base64.b64encode(raw_bytes).decode("ascii"),
+    }
 
 
 @app.post(

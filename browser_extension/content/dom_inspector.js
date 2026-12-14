@@ -5,6 +5,9 @@
   window.__NAVIS_DOM_INSPECTOR_LOADED__ = true;
 
   const IGNORED_TAGS = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'SVG', 'PATH', 'TEMPLATE']);
+  const DOWNLOAD_EXT_RE =
+    /\.(fasta|fa|fna|faa|ffn|fastq|fq|gff|gff3|gtf|vcf|bcf|bam|sam|bed|bigwig|bw|bedgraph|tsv|csv|txt|json|jsonl|xml|yaml|yml|nwk|newick|xls|xlsx|tar\.gz|tgz|tar\.bz2|gz|zip|bz2|pdf)(?:[?#]|$)/i;
+  const DOWNLOAD_HINT_RE = /\b(download|export|fasta|gff|gff3|tsv|csv|vcf|bed|genbank|raw|supplementary)\b|下载|导出/i;
 
   function cleanText(str, maxLen = 140) {
     const s = String(str || '').replace(/\s+/g, ' ').trim();
@@ -381,7 +384,6 @@
     });
 
     // Capture standalone <select> / search <input> elements outside <form> (common in React/Vue apps)
-    const orphanRoot = document.createElement('div');
     const orphanSelects = [];
     const orphanInputs = [];
     const orphanButtons = [];
@@ -433,7 +435,6 @@
         buttons: orphanButtons,
       });
     }
-    orphanRoot.remove();
 
     return forms;
   }
@@ -476,6 +477,191 @@
     return controls.slice(0, 40);
   }
 
+  function inferFilenameFromUrl(urlStr, downloadAttr = '', label = '') {
+    const dl = String(downloadAttr || '').trim();
+    if (dl) return dl;
+    try {
+      const u = new URL(urlStr, window.location.href);
+      const qFile = u.searchParams.get('filename') || u.searchParams.get('file') || '';
+      if (qFile) return cleanText(qFile, 120);
+      const seg = decodeURIComponent(u.pathname.split('/').filter(Boolean).pop() || '');
+      if (seg && seg.includes('.')) return cleanText(seg, 120);
+    } catch {
+      // ignore
+    }
+    return cleanText(label || 'dataset', 80).replace(/[^\w.\-\u4e00-\u9fff]+/g, '_') || 'dataset';
+  }
+
+  function extractDownloadLinks() {
+    const results = [];
+    const seen = new Set();
+    document.querySelectorAll('a[href]').forEach((a) => {
+      if (results.length >= 40) return;
+      if (a.closest('#navis-guide-shadow-host')) return;
+      const raw = a.getAttribute('href') || '';
+      if (!raw || raw.startsWith('#') || raw.startsWith('javascript:') || raw.startsWith('mailto:')) {
+        return;
+      }
+      let resolvedHref = '';
+      let parsedUrl = null;
+      try {
+        parsedUrl = new URL(raw, window.location.href);
+        if (!/^https?:$/i.test(parsedUrl.protocol)) return;
+        resolvedHref = parsedUrl.href;
+      } catch {
+        return;
+      }
+
+      const downloadAttr = a.getAttribute('download') || '';
+      const label = cleanText(
+        a.innerText || a.textContent || a.getAttribute('aria-label') || a.getAttribute('title') || '',
+        100
+      );
+      const extMatch =
+        DOWNLOAD_EXT_RE.exec(parsedUrl.pathname) ||
+        DOWNLOAD_EXT_RE.exec(downloadAttr) ||
+        DOWNLOAD_EXT_RE.exec(parsedUrl.search);
+
+      const hasExportQuery = /[?&](format|export|download|output|retmode|rettype)=/i.test(parsedUrl.search);
+      if (!extMatch && !a.hasAttribute('download') && !(hasExportQuery && DOWNLOAD_HINT_RE.test(`${label} ${resolvedHref}`))) {
+        return;
+      }
+      if (seen.has(resolvedHref)) return;
+      seen.add(resolvedHref);
+
+      const ext = extMatch ? extMatch[1].toLowerCase() : '';
+      const filename = inferFilenameFromUrl(resolvedHref, downloadAttr, label);
+      results.push({
+        url: resolvedHref,
+        filename,
+        label: label || filename,
+        ext: ext || 'file',
+        selector: buildUniqueSelector(a),
+      });
+    });
+    return results;
+  }
+
+  function extractTables() {
+    const tables = [];
+    const list = Array.from(document.querySelectorAll('table'));
+    list.forEach((tbl, idx) => {
+      if (tables.length >= 12) return;
+      if (tbl.closest('#navis-guide-shadow-host') || isElementHidden(tbl)) return;
+      const rows = Array.from(tbl.querySelectorAll('tr'));
+      if (rows.length < 2) return;
+
+      const parsedRows = rows.slice(0, 6).map((tr) =>
+        Array.from(tr.querySelectorAll('th, td')).map((cell) =>
+          cleanText(cell.innerText || cell.textContent, 60)
+        )
+      );
+      const maxCols = parsedRows.reduce((m, r) => Math.max(m, r.length), 0);
+      if (maxCols < 2) return;
+
+      const firstIsHeader = rows[0].querySelectorAll('th').length >= Math.ceil(maxCols / 2);
+      const headers = firstIsHeader ? parsedRows[0] : parsedRows[0].map((_, c) => `col_${c + 1}`);
+      const previewRows = firstIsHeader ? parsedRows.slice(1, 5) : parsedRows.slice(0, 4);
+      const captionEl = tbl.querySelector('caption');
+      const caption = cleanText(captionEl?.innerText || tbl.getAttribute('aria-label') || '', 90);
+
+      tables.push({
+        index: idx,
+        selector: buildUniqueSelector(tbl),
+        caption,
+        headers,
+        rowCount: rows.length,
+        colCount: maxCols,
+        previewRows,
+      });
+    });
+    return tables;
+  }
+
+  function serializeTableAsCsv(tableEl, maxRows = 5000) {
+    if (!tableEl) return null;
+    const rows = Array.from(tableEl.querySelectorAll('tr')).slice(0, maxRows);
+    const csvCell = (val) => {
+      const s = String(val ?? '').replace(/\r?\n/g, ' ').trim();
+      if (/[",\n]/.test(s)) return `"${s.replaceAll('"', '""')}"`;
+      return s;
+    };
+    const lines = [];
+    let colCount = 0;
+    for (const tr of rows) {
+      const cells = Array.from(tr.querySelectorAll('th, td')).map((c) => c.innerText || c.textContent || '');
+      if (cells.length === 0) continue;
+      colCount = Math.max(colCount, cells.length);
+      lines.push(cells.map(csvCell).join(','));
+    }
+    return { csvText: lines.join('\n'), rowCount: lines.length, colCount };
+  }
+
+  function extractSequenceBlocks() {
+    const blocks = [];
+    const seenSel = new Set();
+    const els = Array.from(document.querySelectorAll('pre, textarea'));
+    els.forEach((el, idx) => {
+      if (blocks.length >= 8) return;
+      if (el.closest('#navis-guide-shadow-host') || isElementHidden(el)) return;
+      const raw = String(el.tagName === 'TEXTAREA' ? el.value : el.innerText || el.textContent || '').trim();
+      if (raw.length < 40) return;
+
+      let kind = '';
+      if (/^>\S+/m.test(raw)) kind = 'fasta';
+      else if (/^##gff-version/im.test(raw) || /^\S+\t\S+\t\S+\t\d+\t\d+/m.test(raw)) kind = 'gff';
+      else if (/^##fileformat=VCF/im.test(raw)) kind = 'vcf';
+      else if ((raw.startsWith('{') || raw.startsWith('[')) && raw.length >= 60) kind = 'json';
+      else if (/^[ACGTUNRYKMSWBDHV\s\d*-]{60,}$/i.test(raw.slice(0, 300))) kind = 'sequence';
+      else if (el.tagName === 'PRE' && raw.split(/\r?\n/).length >= 4) kind = 'text';
+      if (!kind) return;
+
+      const selector = buildUniqueSelector(el);
+      if (!selector || seenSel.has(selector)) return;
+      seenSel.add(selector);
+
+      blocks.push({
+        index: idx,
+        selector,
+        kind,
+        label: resolveFieldLabel(el) || `${kind.toUpperCase()} #${blocks.length + 1}`,
+        charCount: raw.length,
+        lineCount: raw.split(/\r?\n/).length,
+        preview: cleanText(raw, 180),
+      });
+    });
+    return blocks;
+  }
+
+  function extractAccessions() {
+    const bodyText = String(document.body?.innerText || '').slice(0, 60000);
+    if (!bodyText) return [];
+    const patterns = [
+      { type: 'DOI', re: /\b(10\.\d{4,9}\/[-._;()/:A-Za-z0-9]+[A-Za-z0-9])\b/g },
+      { type: 'GEO', re: /\b((?:GSE|GSM|GPL|GDS)\d{3,})\b/g },
+      { type: 'SRA', re: /\b((?:SRR|SRX|SRS|SRP|ERR|DRR)\d{5,})\b/g },
+      { type: 'BioProject', re: /\b(PRJ(?:NA|EB|DB)\d{4,})\b/g },
+      { type: 'Assembly', re: /\b(GC[AF]_\d{9}(?:\.\d+)?)\b/g },
+      { type: 'Ensembl', re: /\b(ENS[A-Z]*[GPT]\d{11}(?:\.\d+)?)\b/g },
+      { type: 'PMID', re: /\bPMID[:\s]*(\d{6,9})\b/gi },
+    ];
+    const items = [];
+    const seen = new Set();
+    for (const { type, re } of patterns) {
+      re.lastIndex = 0;
+      let m;
+      while ((m = re.exec(bodyText)) !== null) {
+        const val = m[1];
+        const key = `${type}:${val}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        items.push({ id: type === 'PMID' ? `PMID:${val}` : val, type });
+        if (items.length >= 25) return items;
+      }
+    }
+    return items;
+  }
+
   function collectSnapshot() {
     const { menuItems, seedLinks } = extractMenus();
     // Collect any same-origin visible links if nav was sparse
@@ -507,6 +693,10 @@
       menus: menuItems,
       forms: extractForms(),
       controls: extractStandaloneControls(),
+      downloads: extractDownloadLinks(),
+      tables: extractTables(),
+      sequences: extractSequenceBlocks(),
+      accessions: extractAccessions(),
       seedLinks,
     };
   }
@@ -520,6 +710,157 @@
     if (msg.type === 'NAVIS_INSPECT_DOM') {
       try {
         sendResponse({ ok: true, snapshot: collectSnapshot() });
+      } catch (err) {
+        sendResponse({ ok: false, error: err?.message || String(err) });
+      }
+      return false;
+    }
+    if (msg.type === 'NAVIS_EXTRACT_TABLE') {
+      try {
+        let el = msg.selector ? document.querySelector(msg.selector) : null;
+        if (!el && Number.isInteger(msg.index)) {
+          el = document.querySelectorAll('table')[msg.index] || null;
+        }
+        if (!el) {
+          sendResponse({ ok: false, error: 'Target table not found on page.' });
+          return false;
+        }
+        const serialized = serializeTableAsCsv(el, msg.maxRows || 5000);
+        if (!serialized || !serialized.csvText) {
+          sendResponse({ ok: false, error: 'Table contains no extractable cells.' });
+          return false;
+        }
+        sendResponse({
+          ok: true,
+          filename: msg.filename || `page_table_${(msg.index ?? 0) + 1}.csv`,
+          ...serialized,
+        });
+      } catch (err) {
+        sendResponse({ ok: false, error: err?.message || String(err) });
+      }
+      return false;
+    }
+    if (msg.type === 'NAVIS_EXTRACT_SEQUENCE') {
+      try {
+        let el = msg.selector ? document.querySelector(msg.selector) : null;
+        if (!el && Number.isInteger(msg.index)) {
+          el = document.querySelectorAll('pre, textarea')[msg.index] || null;
+        }
+        if (!el) {
+          sendResponse({ ok: false, error: 'Target sequence/text block not found on page.' });
+          return false;
+        }
+        const text = String(el.tagName === 'TEXTAREA' ? el.value : el.innerText || el.textContent || '');
+        if (!text.trim()) {
+          sendResponse({ ok: false, error: 'Block is empty.' });
+          return false;
+        }
+        sendResponse({
+          ok: true,
+          filename: msg.filename || 'sequence_block.txt',
+          text,
+        });
+      } catch (err) {
+        sendResponse({ ok: false, error: err?.message || String(err) });
+      }
+      return false;
+    }
+    if (msg.type === 'NAVIS_GET_SELECTION') {
+      try {
+        const text = String(window.getSelection()?.toString() || '');
+        sendResponse({ ok: true, text });
+      } catch (err) {
+        sendResponse({ ok: false, error: err?.message || String(err) });
+      }
+      return false;
+    }
+    if (msg.type === 'NAVIS_EXTRACT_PAGE_TEXT') {
+      try {
+        const root =
+          document.querySelector('main, article, [role="main"], #content, .content, .main-content') ||
+          document.body;
+        if (!root) {
+          sendResponse({ ok: false, error: 'Page has no readable content root.' });
+          return false;
+        }
+        const skipTags = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'SVG', 'TEMPLATE', 'NAV', 'FOOTER']);
+        const chunks = [];
+        const walk = (node) => {
+          if (!node) return;
+          if (node.nodeType === 3) {
+            const t = node.nodeValue.replace(/\s+/g, ' ').trim();
+            if (t) chunks.push(t);
+            return;
+          }
+          if (node.nodeType !== 1) return;
+          if (node.id === 'navis-guide-shadow-host') return;
+          const tag = node.tagName;
+          if (skipTags.has(tag)) return;
+          if (tag === 'ASIDE' && root !== document.body) return;
+          if (isElementHidden(node)) return;
+
+          if (/^H[1-6]$/.test(tag)) {
+            const lvl = Number(tag.slice(1));
+            const txt = cleanText(node.innerText || node.textContent, 300);
+            if (txt) chunks.push(`\n${'#'.repeat(lvl)} ${txt}\n`);
+            return;
+          }
+          if (tag === 'PRE') {
+            const txt = String(node.innerText || node.textContent || '').trim();
+            if (txt) chunks.push(`\n\`\`\`\n${txt.slice(0, 20000)}\n\`\`\`\n`);
+            return;
+          }
+          if (tag === 'TABLE') {
+            const rows = Array.from(node.querySelectorAll('tr')).slice(0, 120);
+            if (rows.length > 0) {
+              const mdRows = [];
+              rows.forEach((tr, rIdx) => {
+                const cells = Array.from(tr.querySelectorAll('th, td')).map((c) =>
+                  cleanText(c.innerText || c.textContent, 120).replaceAll('|', '\\|')
+                );
+                if (cells.length === 0) return;
+                mdRows.push(`| ${cells.join(' | ')} |`);
+                if (rIdx === 0) {
+                  mdRows.push(`| ${cells.map(() => '---').join(' | ')} |`);
+                }
+              });
+              if (mdRows.length > 0) chunks.push(`\n${mdRows.join('\n')}\n`);
+            }
+            return;
+          }
+          if (tag === 'LI') {
+            const txt = cleanText(node.innerText || node.textContent, 600);
+            if (txt) chunks.push(`\n- ${txt}`);
+            return;
+          }
+          if (tag === 'P' || tag === 'BLOCKQUOTE') {
+            const txt = cleanText(node.innerText || node.textContent, 4000);
+            if (txt) chunks.push(`\n${txt}\n`);
+            return;
+          }
+          for (const child of node.childNodes) {
+            walk(child);
+          }
+        };
+        walk(root);
+
+        const bodyMd = chunks.join(' ').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+        const title = cleanText(document.title || window.location.hostname, 160);
+        const header = `# ${title}\n\nSource URL: ${window.location.href}\n\n`;
+        const maxChars = Math.max(1000, Number(msg.maxChars) || 180000);
+        const fullMd = (header + bodyMd).slice(0, maxChars);
+        if (!bodyMd) {
+          sendResponse({ ok: false, error: 'No readable page text found.' });
+          return false;
+        }
+        const hostSlug = String(window.location.hostname || 'page').replace(/[^\w.-]+/g, '_');
+        sendResponse({
+          ok: true,
+          filename: msg.filename || `${hostSlug}_page.md`,
+          markdown: fullMd,
+          charCount: fullMd.length,
+          title,
+        });
       } catch (err) {
         sendResponse({ ok: false, error: err?.message || String(err) });
       }

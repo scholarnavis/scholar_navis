@@ -9,6 +9,9 @@ import {
   createScholarTab,
   fetchScholarTabState,
   fetchScholarTabs,
+  fetchScholarWorkspaceFile,
+  fetchScholarWorkspaceFiles,
+  importScholarWorkspaceFile,
   requestChatCompletion,
   requestChatCompletionStream,
   saveScholarWebContext,
@@ -341,4 +344,102 @@ test('sendScholarTabMessageStream handles SSE chunks and 404 fallback', async ()
   );
   assert.equal(calls.length, 2);
   assert.equal(fbRes.sync_version, 6);
+});
+
+test('llm_client workspace import & listing helpers target /workspace endpoints cleanly', async () => {
+  const calls = [];
+  const settings = {
+    backend: 'scholar_navis',
+    scholarBaseUrl: 'http://127.0.0.1:48600/',
+    scholarApiKey: 'ws-key',
+  };
+  const mockFetch = async (url, init = {}) => {
+    calls.push({ url, method: init.method || 'GET', headers: init.headers || {}, body: init.body ? JSON.parse(init.body) : null });
+    if (url.includes('/workspace/import')) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          ok: true,
+          file: { relative_path: 'inputs/table.csv', filename: 'table.csv' },
+          imported_files: [{ relative_path: 'inputs/table.csv' }],
+        }),
+      };
+    }
+    if (url.includes('/workspace/files')) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ ok: true, files: { scratch: [], output: [] }, imported_files: [] }),
+      };
+    }
+    throw new Error(`Unexpected URL: ${url}`);
+  };
+
+  const impRes = await importScholarWorkspaceFile(
+    settings,
+    'tab-ws',
+    {
+      filename: 'table.csv',
+      contentText: 'a,b\n1,2\n',
+      sourceUrl: 'https://example.org/page',
+      contentType: 'text/csv',
+    },
+    mockFetch
+  );
+  assert.equal(impRes.ok, true);
+  assert.equal(impRes.file.relative_path, 'inputs/table.csv');
+  assert.equal(calls[0].method, 'POST');
+  assert.equal(calls[0].headers.Authorization, 'Bearer ws-key');
+  assert.equal(calls[0].body.filename, 'table.csv');
+  assert.equal(calls[0].body.scope, 'scratch');
+
+  const listAll = await fetchScholarWorkspaceFiles(settings, 'tab-ws', mockFetch);
+  assert.equal(listAll.ok, true);
+  assert.equal(calls[1].url, 'http://127.0.0.1:48600/api/chat/tabs/tab-ws/workspace/files');
+
+  const listScratch = await fetchScholarWorkspaceFiles(settings, 'tab-ws', { scope: 'scratch' }, mockFetch);
+  assert.equal(listScratch.ok, true);
+  assert.equal(calls[2].url, 'http://127.0.0.1:48600/api/chat/tabs/tab-ws/workspace/files?scope=scratch');
+});
+
+test('llm_client fetchScholarWorkspaceFile encodes scope/path and handles errors', async () => {
+  const seen = [];
+  const settings = {
+    backend: 'scholar_navis',
+    scholarBaseUrl: 'http://127.0.0.1:48600/',
+    scholarApiKey: 'ws-key',
+  };
+  const res = await fetchScholarWorkspaceFile(
+    settings,
+    'tab-ws',
+    { scope: 'output', relativePath: 'plots/fig 1.svg' },
+    async (url, init = {}) => {
+      seen.push({ url, headers: init.headers || {} });
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ ok: true, filename: 'fig 1.svg', content_text: '<svg/>' }),
+      };
+    }
+  );
+  assert.equal(res.ok, true);
+  assert.equal(res.filename, 'fig 1.svg');
+  assert.equal(seen[0].headers.Authorization, 'Bearer ws-key');
+  assert.match(seen[0].url, /\/api\/chat\/tabs\/tab-ws\/workspace\/file\?scope=output&relative_path=plots%2Ffig\+1\.svg/);
+
+  await assert.rejects(
+    () =>
+      fetchScholarWorkspaceFile(
+        settings,
+        'tab-ws',
+        { scope: 'output', relativePath: 'missing.csv' },
+        async () => ({
+          ok: false,
+          status: 404,
+          text: async () => JSON.stringify({ error: { message: 'not found' } }),
+        })
+      ),
+    /404.*not found/
+  );
 });

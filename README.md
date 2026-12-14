@@ -1,85 +1,180 @@
 # Scholar Navis
 
-**A Privacy-First Scientific Discovery Engine Powered by Localized Retrieval-Augmented Generation (RAG) and Academic Agent Tools**
+**A Local-First Agentic Scientific Discovery Workbench for Computational Biology and Molecular Plant Sciences**
 
-Scholar Navis is a native desktop research engine engineered specifically for computational biology and molecular plant sciences. Designed to circumvent the critical cognitive bottleneck induced by the exponential growth of multi-omics data, this system integrates Retrieval-Augmented Generation (RAG) with specialized academic agent tools (including the Model Context Protocol [MCP] and customizable SKILLs).
+Scholar Navis is a native PySide6 desktop research application—paired with an OpenAI-compatible local HTTP API and a Chrome/Edge MV3 companion browser extension—engineered for computational biology, bioinformatics, and molecular plant sciences.
 
-Scholar Navis fundamentally resolves the pervasive "hallucination" and "knowledge conflict" phenomena inherent in Large Language Models (LLMs). By orchestrating a paradigm shift from an "opaque end-to-end generator" to a "transparent and traceable scientific reasoning scaffold," the framework ensures that all synthetic outputs are strictly anchored to verified local literature pools and authoritative biological databases.
+Rather than relying on ungrounded parametric memory, Scholar Navis combines an agentic execution loop (`plan → execute → observe`), authoritative biological and literature tool calls, verbatim evidence verification, sandboxed Python 3 & R analysis pipelines, and live browser-to-workspace data capture. Every analytical claim, citation, script output, and publication-grade figure stays transparent, reproducible, and traceable.
 
------
+---
 
-## 🏗️ System Architecture
+## Core Capabilities
 
-![](./docs/architecture.png)
+### 1. Verifiable Literature Retrieval, Full-Text Bridge & Evidence Gate
+- **Multi-source academic search & citation graphs**: Queries academic literature databases, traverses citation networks, and probes Open Access PDF sources (`src/core/academic/literature.py`, `src/core/oa.py`).
+- **Local PDF linking & same-turn full-text handoff**: Associates DOIs with local PDFs using fingerprint and content verification (`src/core/fulltext_store.py`). When a paywalled full text is needed mid-turn, the agent pauses cleanly via `src/core/fulltext_bridge.py` and prompts the user with a non-intrusive picker so the same turn resumes with the full paper text.
+- **Verbatim evidence gate & citation cards**: Snippets are verified against source text (`src/core/evidence.py`, `src/core/evidence_gate.py`), numbered references (`ref://` tokens) render with interactive hover cards (`src/core/references.py`), and optional JSONL provenance logs record the full evidence chain (`src/core/provenance.py`).
 
-The Scholar Navis framework operates through three rigorously engineered layers, orchestrated by a native Qt Event Bus to construct a high-fidelity data processing pipeline:
+### 2. Authoritative Biological & Chemical Database Tools
+- **NCBI E-utilities** (`src/core/academic/ncbi.py`): Sequence FASTA retrieval, taxonomy lookup, and omics dataset search.
+- **13 integrated bio/chemical databases** (`src/core/academic/bio_databases.py`): **UniProt**, **AlphaFold**, **RCSB PDB**, **PubChem**, **ChEBI**, **ChEMBL**, **KEGG**, **QuickGO**, **STRING**, **g:Profiler**, **MyGene**, **JASPAR**, **Ensembl**, and **GBIF**.
+- **Web & extensible skills**: General web fetching/search (`src/core/academic/web_tools.py`), custom Python Skills with automatic OpenAI schema generation (`src/core/skill_manager.py`), and MCP client support (`src/core/mcp_manager.py`).
 
-### Layer 1: Secure Data Ingestion and Vectorization
+### 3. Deep Research Mode & Human-in-the-Loop Interactive Cards
+- **Task decomposition & synthesis**: Deep Research mode breaks complex comparative or review queries into parallel subtasks executed by isolated `AgentRuntime` instances and synthesizes grounded reports (`src/core/agent/decomposer.py`, `src/core/agent/synthesizer.py`).
+- **Interactive workflow cards**: Structured `AskUserCard`, `DeepPlanCard`, and `PlotPlanCard` widgets pause execution for clarification or parameter approval, and freeze their resolved state into conversation history and portable archives.
 
-Establishing a highly secure, dual-path pipeline to guarantee absolute data privacy for unpublished or sensitive research. The persistent data path independently processes local PDF manuscripts utilizing hardware-accelerated ONNX vectorization into a localized ChromaDB instance, effectively isolating core intellectual property. Concurrently, a transient path facilitates the seamless integration of journal RSS feeds and temporary text inputs.
+### 4. Sandboxed Conversation Workspace, Python 3 Runner & Publication-Grade R Plotting
+- **Two-zone conversation sandbox** (`src/core/workspace_files.py`):
+  - `scholar_workspace/outputs/<tab>/` — persistent user deliverables (reports, cleaned tables, figures) included in archive exports and never touched by garbage collection.
+  - `scholar_workspace/scratch/<tab>/` — intermediate drafts, notes, and browser-imported raw datasets (`inputs/`), automatically cleaned by TTL via `src/core/workspace_gc.py`.
+  - Strict path-traversal and symlink-escape blocking on every read/write/import, backed by atomic writes (`src/core/safe_io.py`).
+- **Sandboxed Python 3 execution** (`src/core/python_sandbox.py`): Runs user/agent data cleaning, statistical summaries, and sequence preprocessing in an isolated subprocess (`ulimit` CPU/memory/file caps, private `TMPDIR`, UTC timezone, single-thread BLAS, headless Matplotlib), automatically indexing newly produced deliverables in `NAVIS_OUTPUT_DIR` with clickable `file://` links.
+- **Publication-grade R visualization** (`src/core/plot_engine.py`, `src/core/plot_styles.py`, `src/core/r_sandbox.py`): Generates declarative `ggplot2` charts in a `--vanilla` sandboxed R subprocess with curated journal styles, streaming SVG/PNG/PDF output, and an optional on-demand private conda-forge R runtime installer (`src/core/r_runtime.py`, `src/core/r_env.py`).
 
-### Layer 2: Logical Orchestration and Inference
+### 5. Multi-Provider LLM & Multimodal Support
+- **OpenAI-compatible & native Google Gemini SDK**: Supports OpenAI-compatible streaming/non-streaming APIs (`src/core/llm_impl.py`) as well as the native `google-genai` SDK (`src/core/gemini_impl.py`) with `thought_signature` round-tripping, Nano Banana / Imagen image generation, and Gemini Omni / Veo video generation.
+- **Dynamic capability & budget management**: Unifies context windows, max output tokens, vision support, media generation routing, and unsupported-parameter pruning via `src/core/model_capabilities.py` and `src/core/token_estimator.py` (with background LiteLLM metadata refresh and provider `/models` or Ollama `/api/show` probing).
 
-To mitigate linguistic and pre-training corpus biases, user inputs undergo automated language detection and are pre-translated into English. Standardized queries are processed via ChromaDB vector search and refined by local Reranker scoring. Crucially, before being dispatched to the LLM, the context is dynamically augmented through in-context prompting, strictly defined JSON schema injection, and the execution of academic agent tools (MCP and SKILLs), enforcing objective factual constraints.
+### 6. Companion Browser Extension (Chrome / Edge MV3) & Local Sync API
+- **Two-way live sync**: The desktop app automatically starts an embedded local HTTP bridge (default `http://127.0.0.1:48600`, configurable in Settings) via `src/api/gui_chat_bridge.py`, and also supports headless `--api-server` mode sharing the exact same `ChatGenerationTask` pipeline.
+- **Research website guidance & data capture** ([`browser_extension/README.md`](browser_extension/README.md)):
+  - Dynamically indexes site tools/menus, explains `<form>` and `<select>` parameters across pages and iframes, and guides users with a Shadow DOM spotlight overlay and one-click form filling.
+  - Sniffs downloadable dataset links, HTML tables, sequence blocks, and accession IDs (DOI, GEO, SRA, BioProject, Assembly, Ensembl, PMID); imports links (reusing authenticated browser cookies), CSV tables, sequences, selections, or full-page Markdown directly into `scratch/<tab>/inputs/`.
+  - Dispatches one-click **Analyze (Python)** or **Plot (R)** workflows and syncs `outputs/<tab>/` deliverables back to the side panel for inline text/image preview and local download.
 
-### Layer 3: Dynamic Output Rendering and Interaction
+### 7. Sessions, Portable `.schat` Archives, RSS & WebDAV Backup
+- **SQLite session snapshots**: Auto-saves multi-tab conversations and throttled in-flight streaming drafts (`src/core/chat_store.py`, `src/core/chat_session.py`), with built-in chat search, bookmarks, typography controls, and integrated PDF / Markdown / Mermaid / Code / Image viewers.
+- **Portable `.schat` archives**: Exports conversations with referenced workspace assets and remaps file paths transparently on import (`src/core/chat_archive.py`, `src/core/workspace_refs.py`).
+- **RSS & WebDAV backup**: Tracks journal RSS feeds (`src/tools/rss_tool.py`) and supports passphrase-protected config bundle export/import as well as WebDAV remote backup (`src/core/config_bundle.py`, `src/core/webdav_backup.py`).
 
-Utilizing real-time regular expression (regex) parsing, this layer constructs a highly interactive academic interface. Specialized biological identifiers (e.g., NCBI TaxID, PubChem CID) are dynamically transformed into actionable hyperlinks. A dedicated "Cited Sources" module ensures rigorous citation tracking, while multidimensional heuristic follow-up prompts are generated to augment lateral scientific exploration.
+---
 
------
+## System Architecture
 
-## 🚀 Core Capabilities & Performance Benchmarks
+```mermaid
+flowchart TB
+    subgraph Clients["Clients & Entry Points"]
+        GUI["PySide6 Desktop GUI\n(src/ui, src/tools)"]
+        EXT["Chrome / Edge MV3 Extension\n(browser_extension/)"]
+        API["Local HTTP API / OpenAI Endpoint\n(src/api/api_server.py)"]
+    end
 
-Scholar Navis rigorously addresses the latency-accuracy trade-off and the inherent parametric biases of highly conversational foundation models.
+    subgraph Orchestration["Shared Generation & Agent Runtime"]
+        BRIDGE["GuiChatBridge\n(Two-Way Tab & Web Context Sync)"]
+        TASK["ChatGenerationTask\n(src/task/chat_tasks.py)"]
+        AGENT["AgentRuntime / Deep Mode\n(src/core/agent/)"]
+        LLM["LLM & Multimodal Layer\n(OpenAI-Compatible + Native Gemini SDK)"]
+        GATE["Evidence Store, Gate & Reference Registry\n(evidence.py / evidence_gate.py / references.py)"]
+    end
 
-### 1\. Deep Hallucination Mitigation in Literature Retrieval
+    subgraph ToolPool["Tool Pool & Sandboxed Execution"]
+        LIT["Literature Search, Citation Graph\n& Full-Text PDF Bridge"]
+        BIO["NCBI + 13 Bio/Chem Databases\n& Web Tools"]
+        PY["Sandboxed Python 3 Runner\n(python_sandbox.py)"]
+        RPLOT["Sandboxed R Plotting Engine\n(plot_engine.py / r_sandbox.py)"]
+        SKILL["Custom Skills & MCP Tools"]
+    end
 
-General-purpose LLMs frequently exhibit severe citation hallucinations, acting as autoregressive sequence predictors that prioritize fluent but flawed parametric memory. Scholar Navis utilizes strict source confinement to sever these unreliable inference paths.
+    subgraph Storage["Local Persistence & Sandboxed Workspace"]
+        DB["SQLite Session Store & .schat Archives"]
+        WS["scholar_workspace/\noutputs/<tab>/ & scratch/<tab>/inputs/"]
+        CFG["Split Config & Secrets Store\n(+ WebDAV Backup)"]
+    end
 
+    GUI --> TASK
+    EXT <-->|"HTTP / SSE (127.0.0.1:48600)"| API
+    API <--> BRIDGE
+    BRIDGE <--> GUI
+    API --> TASK
+    TASK --> AGENT
+    AGENT <--> LLM
+    AGENT --> ToolPool
+    AGENT --> GATE
+    PY <--> WS
+    RPLOT --> WS
+    EXT <-->|"Import inputs/ & Preview outputs/"| WS
+    GUI <--> DB
+    GUI <--> CFG
+```
+
+---
+
+## Privacy & Security Model
+
+- **Local-first storage & secret separation**: Conversation histories, workspace files, RSS caches, and settings remain strictly on your machine under the writable app root (`platform_env.app_root()`). Sensitive credentials (API keys, MCP tokens, WebDAV passwords) are separated from plaintext JSON configs by `src/core/secrets_store.py` with `0600` permissions and atomic writes (`src/core/safe_io.py`).
+- **Sandboxed execution boundaries**: Workspace file tools (`src/core/workspace_files.py`), Python execution (`src/core/python_sandbox.py`), and R plotting (`src/core/r_sandbox.py`) reject absolute paths, `..` traversal, and symlink escapes, and enforce CPU, memory, file-size, and wall-clock limits.
+- **User-controlled backends**: All LLM calls go directly to the providers you configure (including self-hosted local endpoints such as Ollama or vLLM); the companion browser extension requires explicit first-run privacy confirmation and only transmits data to your chosen backend.
+
+---
+
+## Evaluation Benchmarks
+
+Quantitative evaluations comparing standalone foundation models against Scholar Navis with academic tool grounding demonstrate substantial improvements in citation accuracy, biological entity extraction precision, and end-to-end research efficiency:
+
+### 1. Literature Retrieval Accuracy
 ![](./docs/Figure_Literature_Retrieval_Evaluation.png)
 
-**Performance:** Quantitative evaluations indicate that standalone foundation models yield literature retrieval accuracies below 10%. Integration with the Scholar Navis localized RAG and MCP architecture effectively eliminates fabricated references, significantly elevating the retrieval accuracy of top-tier model combinations (e.g., powered by Claude-sonnet-4.6, Qwen3.5-plus) to over 90% ($P \le 0.001$).
+Standalone foundation models exhibit severe citation hallucination (<10% verified retrieval accuracy). Grounding inference through Scholar Navis's academic tool execution and strict source verification elevates retrieval accuracy for frontier models to over 90% ($P \le 0.001$).
 
-### 2\. High-Precision Biological Entity Extraction
-
-By directing queries through MCP to authoritative databases, the framework forces the LLM's inference logic to strictly anchor onto high-fidelity biological metadata (e.g., exact amino acid sequences, interacting protein networks) prior to output generation.
-
+### 2. Biological Entity Extraction Precision
 ![](./docs/Figure_Precision_in_Biological_Entity_Extraction_Evaluation.png)
 
-**Performance:** The extraction precision for complex biological entities is significantly enhanced from a baseline of 30%–60% to a robust 60%–90%. The system notably resolves the "knowledge conflict" for highly instruction-compliant models by suppressing their ungrounded parametric memory.
+Directing queries to authoritative biological databases anchors sequences, functional annotations, and interaction networks to primary records, improving extraction precision from a 30%–60% baseline to 60%–90%.
 
-### 3\. Resolving the Latency-Accuracy Trade-off
-
-Scholar Navis empowers researchers to seamlessly synthesize critical evidence across disparate sources, drastically compressing the information acquisition cycle while guaranteeing absolute scientific rigor.
-
+### 3. End-to-End Research Efficiency
 ![](./docs/Figure_End-to-End_Efficiency_Evaluation.png)
 
-**Performance:** In end-to-end simulations of complex information-gathering tasks, traditional manual workflows required approximately 870 seconds. While standalone models are fast, their data is scientifically unreliable. Scholar Navis achieves a pragmatic equilibrium, securing highly accurate biological data in a fraction of the manual curation time without introducing statistically significant latency for optimized models.
+Across multi-source biological curation tasks (averaging ~870 seconds manually), Scholar Navis compresses turnaround time dramatically while preserving factual rigor.
 
------
+---
 
-## 🔒 Data Privacy and Hardware-Bound Security
+## Repository Layout
 
-Given the extreme sensitivity of pre-published biological data, Scholar Navis is engineered with stringent security protocols:
+| Path | Purpose |
+| :--- | :--- |
+| `main.py` | Application entry point (Desktop GUI, `--api-server`, and frozen `--run-python-sandbox` dispatcher) |
+| `src/core/` | Core headless logic: LLM/Gemini clients, capability/token estimation, evidence/references, workspace & Python/R sandboxes, SQLite sessions, `.schat` archives, config & WebDAV backup |
+| `src/core/academic/` | LLM-callable academic tools: NCBI, multi-source literature & OA full text, 13 biological/chemical databases, web tools, R plotting |
+| `src/core/agent/` | Agent execution loop (`AgentRuntime`), tool pool assembly, intent planner, Deep Mode decomposer & synthesizer |
+| `src/task/` | Background `QThread` / subprocess task workers (`ChatGenerationTask`, backup/config/RSS/R-env tasks) |
+| `src/tools/` | Sidebar UI panels (Chat tabs & mixins, RSS, Settings sections, Logs, About) |
+| `src/ui/` | Main window shell, theme/typography system, interactive HITL cards, PDF/Markdown/Mermaid/Image/Code viewers |
+| `src/api/` | Local FastAPI OpenAI-compatible server & `GuiChatBridge` for live desktop ↔ browser sync |
+| `browser_extension/` | Chrome/Edge Manifest V3 Side Panel extension (site index, form guide, data/workspace capture & analysis) |
+| `build_app.py` / `build_support/` | Cross-platform desktop packaging, release notes, license notices, and browser extension store packer |
+| `tests/` | Modular `unittest` regression suite (headless-compatible) |
 
-  * **Absolute Local Processing:** All sensitive operations, including PDF parsing, embedding vector construction, and Reranker semantic filtering, are executed strictly offline on local hardware.
-  * **Air-Gapping Capability:** External network requests are initiated strictly under explicit user authorization. For highly confidential institutional research, users can deploy fully localized, non-networked open-weight LLMs alongside self-hosted MCP/SKILL modules, achieving a genuinely air-gapped environment.
-  * **Hardware-Bound Configuration Security:** All user configuration files (including API credentials) are encrypted utilizing OS-native security primitives and cryptographically bound to the unique hardware fingerprint of the host machine.
+---
 
------
-
-## 🖥️ Platform Support and Running from Source
+## Platform Support & Running from Source
 
 | Platform | Packaged build | Run from source |
 | :--- | :--- | :--- |
-| Windows 10/11 (x64) | ✅ frozen binary (`scholar_navis_win_*.zip`) | ✅ |
-| Linux (x86_64) | ✅ **source bundle** (`scholar_navis_linux_*.zip`: unzip → `./run.sh`) | ✅ |
-| macOS | — | ✅ (untested in CI) |
+| Windows 10/11 (x64) | Frozen binary (`scholar_navis_win_*.zip`) | Supported |
+| Linux (x86_64) | **Source bundle** (`scholar_navis_linux_*.zip`: unzip → `./run.sh`) | Supported |
+| macOS | — | Supported (untested in CI) |
 
-### Linux prerequisites
+### Prerequisites
+- **Python**: `3.12` (`>=3.12, <3.13`)
+- **uv**: `>= 0.13.0` (`uv self update`)
 
-The PySide6 wheels are dynamically linked against the system Qt/X11 stack. Install
-these with your distribution's package manager (Debian/Ubuntu names shown):
+### Running from Source
+
+```bash
+uv sync
+uv run main.py
+```
+
+Headless machines can run the local OpenAI-compatible & tab-sync HTTP server without any GUI stack:
+
+```bash
+uv run main.py --api-server
+```
+
+### Linux System Libraries
+
+The PySide6 wheels dynamically link against the system Qt/X11 stack. On Debian/Ubuntu:
 
 ```bash
 sudo apt install -y libgl1 libegl1 libglib2.0-0 libdbus-1-3 \
@@ -90,232 +185,109 @@ sudo apt install -y libgl1 libegl1 libglib2.0-0 libdbus-1-3 \
   libxtst6 libasound2 libcups2 libdrm2 libgbm1 libfontconfig1
 ```
 
-The PDF and Mermaid viewers are backed by QtWebEngine and additionally need
-`libnss3`, `libxcomposite`, `libxdamage`, `libxrandr` and `libxshmfence`.
-
-If a library is missing, the application prints an actionable install command
-before exiting instead of failing with a raw `ImportError`. Headless machines can
-run the API server without any GUI stack:
-
-```bash
-uv run main.py --api-server
-```
+The PDF and Mermaid viewers use QtWebEngine and require `libnss3`, `libxcomposite`, `libxdamage`, `libxrandr`, and `libxshmfence`. If a library is missing, Scholar Navis prints an actionable install command before exiting.
 
 ### NixOS
 
-PySide6 / QtWebEngine wheels are linked against libraries at standard paths
-(`/lib`, `/usr/lib`), which NixOS does not provide — a plain `uv run main.py`
-fails with `ImportError: libglib-2.0.so.0: cannot open shared object file`.
-Scholar Navis detects this and **relaunches itself inside the FHS environment
-provided by `steam-run`**, adding the few libraries `steam-run` does not ship
-(`nss`/`nspr`, `libXcomposite`, `libXtst`, `libxkbfile` and the `xcb-util*`
-family):
+Because PySide6 / QtWebEngine wheels expect standard FHS library paths, Scholar Navis automatically detects NixOS and relaunches itself inside `steam-run`, supplementing any missing XCB/NSS libraries (cached in `~/.cache/scholar_navis/nixos_libs.txt`):
 
 ```bash
 nix profile install nixpkgs#steam-run
 uv run main.py
 ```
 
-The discovered library directories are cached in
-`~/.cache/scholar_navis/nixos_libs.txt`.
+Alternatively, configure `programs.nix-ld.libraries` in `/etc/nixos/configuration.nix` with `glib`, `libx11`, `libxcb`, `libxkbcommon`, `libxcomposite`, `libxdamage`, `libxrandr`, `libxshmfence`, `libxtst`, `libxkbfile`, `nss`, `nspr`, `alsa-lib`, `cups`, `libdrm`, and `mesa`.
 
-For a permanent system-wide alternative (no `steam-run`), add the libraries to
-`programs.nix-ld.libraries` in `/etc/nixos/configuration.nix` — `glib`, `libx11`,
-`libxcb`, `libxkbcommon`, `libxcomposite`, `libxdamage`, `libxrandr`,
-`libxshmfence`, `libxtst`, `libxkbfile`, `nss`, `nspr`, `alsa-lib`, `cups`,
-`libdrm`, `mesa` — and run `sudo nixos-rebuild switch`.
-
-### Running from source
-
-```bash
-uv sync                # Python 3.12 and uv >= 0.13 are required
-uv run main.py
-```
-
-The Linux release asset (`scholar_navis_linux_*.zip`) is this same source tree
-plus a launcher, so nothing has to be installed system-wide beyond the
-prerequisites on this page:
+### Running the Linux Release Bundle
 
 ```bash
 unzip scholar_navis_linux_*.zip && cd scholar_navis
-./run.sh               # = uv sync --locked --no-dev && uv run --locked --no-dev main.py
+./run.sh               # runs: uv sync --locked --no-dev && uv run --locked --no-dev main.py
 ```
 
-The first run creates `.venv/` **inside the unzipped folder** (several GB), so
-unzip it somewhere with room to spare. `run.sh` refuses to guess: if `uv` is
-missing it exits with code 3 and prints the install command.
+### R Runtime (Visualization)
 
-`uv >= 0.13` is required (`uv self update`). The lockfile uses revision 5 and
-`pyproject.toml` scopes a dependency exclusion to `chromadb` — that exclusion is
-what keeps a single ONNX Runtime distribution per platform (without it the CPU
-build shadows `onnxruntime-directml` / `onnxruntime-gpu` and GPU acceleration
-silently disappears). Older `uv` cannot read either construct and refuses to run.
-
-### R runtime (visualization)
-
-Charts are rendered by R (`ggplot2`). Linux distributions ship R packages
-separately — install the runtime plus the core plotting packages:
+Charts are rendered by R (`ggplot2`) in an isolated subprocess. You can either use your system R installation:
 
 ```bash
 sudo apt install -y r-base              # or: dnf install R / pacman -S r
 Rscript -e 'install.packages(c("ggplot2","dplyr","tidyr","scales","RColorBrewer"))'
 ```
 
-Settings → *R Environment* reports the detected interpreter, the version, and any
-missing plotting packages with the exact `install.packages(...)` command.
+or install a self-contained private conda-forge R runtime and plotting packages directly from **Settings → R Environment**.
 
-### Hardware acceleration
+### Browser Extension (Chrome / Edge)
 
-ONNX Runtime selects the fastest **actually working** execution provider. The
-device list under Settings → *AI Models Configuration → Compute Device* only
-offers accelerators that were verified on this machine at startup:
-
-| Option | Requirement | Notes |
-| :--- | :--- | :--- |
-| Auto Detect | — | CUDA → DirectML → ROCm → CoreML, CPU as final fallback |
-| CPU | — | Always available; slowest but never fails |
-| CUDA | `onnxruntime-gpu` (Linux x86_64) + CUDA 12 + cuDNN 9 | The NVIDIA path on Linux |
-| DirectML | `onnxruntime-directml` (Windows x64) | Works on AMD/Intel/NVIDIA with no extra runtime libraries |
-| ROCm | ROCm-enabled onnxruntime (Linux) | AMD GPUs; needs a third-party build |
-| CoreML | built into the macOS `onnxruntime` wheel | Apple Silicon and Intel Macs |
-
-Each platform installs exactly **one** ONNX Runtime distribution, chosen by
-platform markers in `pyproject.toml`. Installing two of them is not merely
-redundant: they ship the same `onnxruntime/capi/*` files, overwrite each other
-during installation, and the accelerator silently disappears from
-`get_available_providers()`.
-
-| Platform | Distribution | Accelerator |
-| :--- | :--- | :--- |
-| Windows x64 | `onnxruntime-directml` | DirectML |
-| Windows on ARM | `onnxruntime` | CPU only — no DirectML wheel exists |
-| Linux x86_64 | `onnxruntime-gpu` | CUDA |
-| Linux aarch64 | `onnxruntime` | CPU only — no official GPU wheel |
-| macOS Apple Silicon | `onnxruntime` 1.24.4 | CoreML |
-| macOS Intel | `onnxruntime` 1.23.2 | CoreML (1.24 dropped Intel wheels) |
-
-GPUs that exist but cannot be used are still listed — greyed out and not
-selectable — with the reason (e.g. *"unavailable - CUDA runtime missing"*) and a
-tooltip explaining how to enable them, so the situation is visible instead of
-silently degrading.
-
-`CUDA` needs the matching runtime libraries (CUDA 12 + cuDNN 9); when they are
-absent the application falls back to CPU, logs the reason, and *Test Compute
-Device* reports exactly what is missing (results are identical, only throughput
-changes).
-
-### Packaging
+See [`browser_extension/README.md`](browser_extension/README.md) for local installation and connection instructions. To build a store-ready ZIP archive (excluding tests and docs):
 
 ```bash
-uv run build_app.py      # one entry point; the platform selects the form
+uv run python build_support/pack_extension.py
 ```
 
-| Platform | Form | Reason |
+---
+
+## Testing
+
+Run the Python regression suite headlessly:
+
+```bash
+QT_QPA_PLATFORM=offscreen uv run python -m unittest discover -s tests -v
+```
+
+Run the browser extension test suite (requires Node.js):
+
+```bash
+node --test browser_extension/tests/*.test.mjs
+```
+
+---
+
+## Packaging & Releases
+
+```bash
+uv run build_app.py      # selects frozen bundle (Windows/macOS) or source bundle (Linux)
+```
+
+| Platform | Form | Rationale |
 | :--- | :--- | :--- |
-| Windows | PyInstaller `--onedir` frozen bundle | the interpreter and the dependencies travel with it |
-| Linux | **source bundle** — sources + `uv.lock` + `run.sh` | the artifact holds no binary, so there is no glibc floor and no build container, the archive is MB- instead of GB-sized, and users link against their own distribution's Qt/X11 stack instead of a copy frozen into the bundle |
+| Windows / macOS | PyInstaller `--onedir` frozen bundle | Ships interpreter and dependencies together |
+| Linux | **Source bundle** (sources + `uv.lock` + `run.sh`) | Decouples from host glibc, keeps archive small, and links against the user's distribution Qt/X11 stack |
 
-The Linux source bundle holds `main.py`, `src/`, `Assets/`, `plugins/`, `docs/`,
-`pyproject.toml`, `uv.lock`, `requirements.txt`, `README.md`, the launcher
-`run.sh` (rendered from `build_support/source_launcher.sh`), and the license files
-(`LICENSE`, `LICENSES/`, `THIRD_PARTY_NOTICES.md`). Dependencies are deliberately
-*not* included: `run.sh` resolves them from the locked manifest on the user's
-machine. The whitelist of what goes in lives in `build_app.py::SOURCE_BUNDLE_PATHS`.
+Release archives are named `scholar_navis_<platform>_<channel>_v<version>.zip`, where `<channel>` (`stable` or `dev`) is determined solely by whether `src/core/version.py::__version__` contains `-dev`. Release notes are composed by `build_support/release_notes.py`, and CI artifacts are published via `build_support/r2_release.py` and `.github/workflows/build-release.yml`.
 
-Artifacts are named `scholar_navis_<platform>_<channel>_v<version>.zip`, where
-`<channel>` is `stable` or `dev` — decided solely by whether the version string
-contains `-dev` (`src/core/version.py::release_channel`). The release workflow
-builds Windows and Linux in parallel, uploads both to R2, and creates a GitHub
-Release whose body carries the version, channel, download links and changelog.
+---
 
-The in-app update check fetches both channels (`/versions`) but only compares the
-one the running build belongs to; `-dev` builds therefore never notify stable
-users. Release notes are fetched through the site (`/changelog`), which proxies
-the GitHub Release.
+## Integrated Authoritative Databases and References
 
-The Worker and the marketing page are deployed separately from this repository
-(Cloudflare + R2) and are intentionally not vendored here. What this repository
-owns is the **contract** between them:
+When utilizing Scholar Navis for academic research, please cite the foundational biological and chemical databases that power its factual grounding:
 
-* object naming — `scholar_navis_{platform}_{channel}_v{version}.zip` at the R2
-  bucket root (`build_app.py` writes it, the Worker lists it by prefix);
-* the endpoint paths in `src/core/version.py` (`/versions`, `/latest`, `/dl`,
-  `/changelog`) and the `os` / `channel` query values the app sends;
-* the release flow that keeps both in sync (`.github/workflows/build-release.yml`).
+- **NCBI:** Sayers, E.W., Beck, J., Bolton, E.E., et al. (2025). Database resources of the National Center for Biotechnology Information in 2025. *Nucleic Acids Res* 53:D20–D29.
+- **UniProt:** The UniProt Consortium (2024). UniProt: the Universal Protein Knowledgebase in 2025. *Nucleic Acids Research* 53:D609–D617.
+- **PubChem:** Kim, S., Chen, J., Cheng, T., et al. (2024). PubChem 2025 update. *Nucleic Acids Research* 53:D1516–D1525.
+- **RCSB PDB:**
+  - Berman, H.M., Westbrook, J., Feng, Z., et al. (2000). The Protein Data Bank. *Nucleic Acids Research* 28:235–242.
+  - Burley, S.K., Bhatt, R., Bhikadiya, C., et al. (2024). Updated resources for exploring experimentally-determined PDB structures and Computed Structure Models at the RCSB Protein Data Bank. *Nucleic Acids Research* 53:D564–D574.
+- **STRING:** von Mering, C., Jensen, L.J., Snel, B., et al. (2005). STRING: known and predicted protein-protein associations, integrated and transferred across organisms. *Nucleic Acids Res* 33:D433–D437.
+- **Ensembl Plants:** Yates, A.D., Allen, J., Amode, R.M., et al. (2021). Ensembl Genomes 2022: an expanding genome resource for non-vertebrates. *Nucleic Acids Research* 50:D996–D1003.
+- **AlphaFold:** Jumper, J., Evans, R., Pritzel, A., et al. (2021). Highly accurate protein structure prediction with AlphaFold. *Nature* 596:583–589.
+- **KEGG:** Kanehisa, M., and Goto, S. (2000). KEGG: Kyoto Encyclopedia of Genes and Genomes. *Nucleic Acids Res* 28:27–30.
+- **ChEBI:** Degtyarenko, K., de Matos, P., Ennis, M., et al. (2007). ChEBI: a database and ontology for chemical entities of biological interest. *Nucleic Acids Research* 36:D344–D350.
+- **JASPAR:** Ovek Baydar, D., Rauluseviciute, I., Aronsen, D.R., et al. (2025). JASPAR 2026: expansion of transcription factor binding profiles and integration of deep learning models. *Nucleic Acids Research* 54:D184–D193.
 
-Release bodies are composed by `build_support/release_notes.py`. The changelog
-covers the non-merge commits since the previous release **of the same channel**:
-a stable build is compared against the previous stable tag, a dev build against
-the nearest reachable tag. When `LLM_API_KEY`, `LLM_BASE_URL`
-(OpenAI-compatible, e.g. `https://.../v1`) and `LLM_MODEL` are configured (the
-workflow reads them from repository secrets / variables), a model reads both the
-subject and the body of every commit and summarises them into an English and a
-Chinese section — merging duplicates, condensing long entries, and dropping
-changes users cannot observe; the raw commit list is always kept in the body for
-verification. If any of the three is missing, or the call fails / returns an
-unusable shape, the body silently falls back to the plain commit list — an
-optional polish step must never block a release.
+---
 
-The release workflow reads the following from repository **secrets** (and falls
-back to **variables** for the two non-sensitive ones):
-
-| Name | Required | Purpose |
-| :--- | :--- | :--- |
-| `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET_NAME` | yes | upload the artifacts (`build_support/r2_release.py`) |
-| `LLM_API_KEY` | no | bilingual release notes; absent → commit list only |
-| `LLM_BASE_URL`, `LLM_MODEL` | no | OpenAI-compatible endpoint + model for the above |
-
-Creating the GitHub Release itself needs `contents: write`, which the workflow
-requests on the `publish-release` job only.
-
------
-
-## 📚 Integrated Authoritative Databases and References
-
-Scholar Navis deeply integrates with a consortium of international biological and chemical databases via its dynamic academic agent architecture (MCP/SKILLs) to perform real-time fact-checking.
-
-**When utilizing Scholar Navis for academic research, please ensure appropriate citation of the following foundational database resources that power the system's factual grounding:**
-
-  * **NCBI:** Sayers, E.W., Beck, J., Bolton, E.E., et al. (2025). Database resources of the National Center for Biotechnology Information in 2025. *Nucleic Acids Res* 53:D20–d29.
-  * **UniProt:** Consortium, T.U. (2024). UniProt: the Universal Protein Knowledgebase in 2025. *Nucleic Acids Research* 53:D609–D617.
-  * **PubChem:** Kim, S., Chen, J., Cheng, T., et al. (2024). PubChem 2025 update. *Nucleic Acids Research* 53:D1516–D1525.
-  * **RCSB PDB:** \* Berman, H.M., Westbrook, J., Feng, Z., et al. (2000). The Protein Data Bank. *Nucleic Acids Research* 28:235–242.
-      * Burley, S.K., Bhatt, R., Bhikadiya, C., et al. (2024). Updated resources for exploring experimentally-determined PDB structures and Computed Structure Models at the RCSB Protein Data Bank. *Nucleic Acids Research* 53:D564–D574.
-  * **STRINGdb:** von Mering, C., Jensen, L.J., Snel, B., et al. (2005). STRING: known and predicted protein-protein associations, integrated and transferred across organisms. *Nucleic Acids Res* 33:D433–437.
-  * **Ensembl Plants:** Yates, A.D., Allen, J., Amode, R.M., et al. (2021). Ensembl Genomes 2022: an expanding genome resource for non-vertebrates. *Nucleic Acids Research* 50:D996–D1003.
-  * **AlphaFold:** Jumper, J., Evans, R., Pritzel, A., et al. (2021). Highly accurate protein structure prediction with AlphaFold. *Nature* 596:583–589.
-  * **KEGG:** Kanehisa, M., and Goto, S. (2000). KEGG: kyoto encyclopedia of genes and genomes. *Nucleic Acids Res* 28:27–30.
-  * **ChEBI:** Degtyarenko, K., de Matos, P., Ennis, M., et al. (2007). ChEBI: a database and ontology for chemical entities of biological interest. *Nucleic Acids Research* 36:D344–D350.
-  * **JASPAR:** Ovek Baydar, D., Rauluseviciute, I., Aronsen, D.R., et al. (2025). JASPAR 2026: expansion of transcription factor binding profiles and integration of deep learning models. *Nucleic Acids Research* 54:D184–D193.
-
------
-
-## 📄 License
+## License
 
 Copyright (C) 2026 Scholar Navis Studio.
 
-Scholar Navis is free software released under the **GNU Affero General Public License v3.0**;
-see [`LICENSE`](LICENSE) for the full text. You may use, study, modify and redistribute it.
-Derivative works must be distributed under the same license, and if you offer the program to
-users over a network, you must offer them the Corresponding Source.
+Scholar Navis is free software released under the **GNU Affero General Public License v3.0**; see [`LICENSE`](LICENSE) for the full text. You may use, study, modify, and redistribute it. Derivative works must be distributed under the same license, and if you offer the program to users over a network, you must offer them the Corresponding Source.
 
-This project is distributed as a desktop application. The maintainers do not operate a hosted
-network service on top of it, so the additional network-source obligation of AGPL-3.0 §13 is
-not triggered by an official deployment. The bundled `--api-server` mode is a local
-convenience feature; it reports the source location at `GET /api/source`.
+This project is distributed as a desktop application. The maintainers do not operate a hosted network service on top of it, so the additional network-source obligation of AGPL-3.0 §13 is not triggered by an official deployment. The bundled `--api-server` mode is a local convenience feature; it reports the source location at `GET /api/source`.
 
-### Third-party components
+### Third-Party Components
 
-The application bundles third-party open-source software, including copyleft components:
-**PyMuPDF** (AGPL-3.0, or an Artifex commercial license), **PySide6 / Qt** (LGPL-3.0-only),
-**chardet** (LGPL-2.1) and **certifi / orjson / tqdm** (MPL-2.0).
+The application bundles third-party open-source software, including copyleft components: **PyMuPDF** (AGPL-3.0, or an Artifex commercial license), **PySide6 / Qt** (LGPL-3.0-only), **chardet** (LGPL-2.1), and **certifi / orjson / tqdm** (MPL-2.0).
 
-* The in-application **About → Licenses** dialog lists the components with functional impact
-  together with their license identifiers.
-* Released binaries ship `THIRD_PARTY_NOTICES.md` plus the license texts collected from each
-  package under `_internal/THIRD_PARTY_LICENSES/`, and the official LGPL-3.0 / GPL-3.0 texts
-  under `_internal/LICENSES/`.
-* Components required at run time but **not** bundled are documented there as well — most
-  notably the **R runtime** (`Rscript`) and the R packages used for visualization (ggplot2,
-  dplyr, tidyr, scales, viridis, patchwork, ragg, RColorBrewer, pheatmap, ggpubr, ggrepel,
-  cowplot). They are detected on the user's machine and invoked as separate processes.
+- The in-application **About → Licenses** dialog lists components with functional impact together with their license identifiers.
+- Released packages ship `THIRD_PARTY_NOTICES.md` plus collected license texts (`_internal/THIRD_PARTY_LICENSES/` and `_internal/LICENSES/` in frozen builds).
+- External runtime components such as **R** (`Rscript`) and its visualization packages (`ggplot2`, `dplyr`, `tidyr`, `scales`, `viridis`, `patchwork`, `ragg`, `RColorBrewer`, `pheatmap`, `ggpubr`, `ggrepel`, `cowplot`) are detected on the user's machine (or installed into a private user runtime) and invoked as separate processes.

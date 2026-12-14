@@ -346,6 +346,78 @@ export async function saveScholarWebContext(settings, tabId, webContext, fetchIm
   return res.json();
 }
 
+export async function fetchScholarWorkspaceFiles(settings, tabId, optionsOrFetch = {}, maybeFetch = fetch) {
+  let scope = 'all';
+  let fetchImpl = maybeFetch;
+  if (typeof optionsOrFetch === 'function') {
+    fetchImpl = optionsOrFetch;
+  } else if (optionsOrFetch && typeof optionsOrFetch === 'object' && optionsOrFetch.scope) {
+    scope = String(optionsOrFetch.scope);
+  }
+  const cfg = { ...DEFAULT_LLM_SETTINGS, ...settings };
+  const base = trimSlash(cfg.scholarBaseUrl);
+  const query = scope && scope !== 'all' ? `?scope=${encodeURIComponent(scope)}` : '';
+  const res = await fetchImpl(
+    `${base}/api/chat/tabs/${encodeURIComponent(tabId)}/workspace/files${query}`,
+    {
+      headers: buildScholarHeaders(cfg, false),
+    }
+  );
+  if (!res.ok) {
+    throw new Error(`读取工作区文件失败 (${res.status}): ${await readErrorBody(res)}`);
+  }
+  return res.json();
+}
+
+export async function fetchScholarWorkspaceFile(
+  settings,
+  tabId,
+  { scope = 'output', relativePath } = {},
+  fetchImpl = fetch
+) {
+  const cfg = { ...DEFAULT_LLM_SETTINGS, ...settings };
+  const base = trimSlash(cfg.scholarBaseUrl);
+  const params = new URLSearchParams({
+    scope: String(scope || 'output'),
+    relative_path: String(relativePath || ''),
+  });
+  const res = await fetchImpl(
+    `${base}/api/chat/tabs/${encodeURIComponent(tabId)}/workspace/file?${params.toString()}`,
+    {
+      headers: buildScholarHeaders(cfg, false),
+    }
+  );
+  if (!res.ok) {
+    throw new Error(`读取工作区文件失败 (${res.status}): ${await readErrorBody(res)}`);
+  }
+  return res.json();
+}
+
+export async function importScholarWorkspaceFile(settings, tabId, payload = {}, fetchImpl = fetch) {
+  const cfg = { ...DEFAULT_LLM_SETTINGS, ...settings };
+  const base = trimSlash(cfg.scholarBaseUrl);
+  const body = {
+    filename: payload.filename,
+    content_base64: payload.contentBase64 ?? payload.content_base64 ?? null,
+    content_text: payload.contentText ?? payload.content_text ?? null,
+    source_url: payload.sourceUrl ?? payload.source_url ?? '',
+    content_type: payload.contentType ?? payload.content_type ?? '',
+    scope: payload.scope || 'scratch',
+  };
+  const res = await fetchImpl(
+    `${base}/api/chat/tabs/${encodeURIComponent(tabId)}/workspace/import`,
+    {
+      method: 'POST',
+      headers: buildScholarHeaders(cfg, true),
+      body: JSON.stringify(body),
+    }
+  );
+  if (!res.ok) {
+    throw new Error(`导入文件到工作区失败 (${res.status}): ${await readErrorBody(res)}`);
+  }
+  return res.json();
+}
+
 function buildScholarTabMessageBody(cfg, payload) {
   const hasSplitFlags =
     payload.useLiteratureTools !== undefined || payload.useOtherTools !== undefined;

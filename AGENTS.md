@@ -71,7 +71,8 @@ browser_extension/   Chrome/Edge MV3 科研网页操作引导扩展（Side Panel
 | `rss_paths.py` | RSS 订阅清单与文章缓存落盘路径 | `RSS_CACHE_FILE`、`RSS_FEEDS_FILE` |
 | `email_check.py` | 邮箱校验，满足 NCBI 邮箱要求 | `verify_email_robust` |
 | `safe_io.py` | 文件读写基础设施的唯一实现：原子写（临时文件 + fsync + 替换）、损坏文件隔离、不可信来源的安全落盘 | `atomic_write_json`、`quarantine_corrupt`、`ensure_within`、`safe_child_name` |
-| `workspace_files.py` | 对话级沙盒文件读写唯一入口：结果文件 `outputs/<标签名>/` 与中间草稿 `scratch/<标签名>/` 隔离，严格禁止绝对路径、`..` 与符号链接逃逸，输出可直接点击的 `file://` 链接 | `write_file`、`read_file`、`list_files`、`resolve_sandbox_path` |
+| `workspace_files.py` | 对话级沙盒文件读写唯一入口：结果文件 `outputs/<标签名>/` 与中间草稿 `scratch/<标签名>/` 隔离，严格禁止绝对路径、`..` 与符号链接逃逸，输出可直接点击的 `file://` 链接 | `write_file`、`read_file`、`list_files`、`resolve_sandbox_path`、`import_file` |
+| `python_sandbox.py` | 对话级沙盒 Python 3 子进程执行器：资源上限与 `ulimit`、私有 `TMPDIR`、在 `scratch/<标签名>/` 运行并扫描 `NAVIS_OUTPUT_DIR` 新产出返回 `markdown_link`（兼容冻结包 `--run-python-sandbox`） | `run_workspace_python` |
 | `workspace_gc.py` | `scholar_workspace` 过期内容的保留策略与清理：证据链 TTL、未引用资产（按 `asset_links` 判定）、迁移备份、旧快照、AI 中间目录 `scratch/` TTL、Chromium 缓存（不动 `outputs/`）。启动后台执行并节流，删除失败只降级为日志 | `collect`、`run_in_background`、`policy` |
 
 ### 3.2 配置、密钥与开关

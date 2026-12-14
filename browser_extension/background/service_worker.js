@@ -20,6 +20,9 @@ import {
   createScholarTab,
   fetchScholarTabState,
   fetchScholarTabs,
+  fetchScholarWorkspaceFile,
+  fetchScholarWorkspaceFiles,
+  importScholarWorkspaceFile,
   requestChatCompletion,
   requestChatCompletionStream,
   saveScholarWebContext,
@@ -31,6 +34,7 @@ import {
 const SITE_INDEX_TTL_MS = 24 * 60 * 60 * 1000;
 const GUIDE_STATE_KEY = 'navis_active_guide_state';
 const SETTINGS_KEY = 'navis_llm_settings';
+const MAX_WORKSPACE_IMPORT_BYTES = 24 * 1024 * 1024;
 
 chrome.sidePanel
   .setPanelBehavior({ openPanelOnActionClick: true })
@@ -39,6 +43,73 @@ chrome.sidePanel
 async function getActiveTab() {
   const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
   return tab || null;
+}
+
+function uint8ArrayToBase64(bytes) {
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const sub = bytes.subarray(i, i + chunkSize);
+    binary += String.fromCharCode(...sub);
+  }
+  return btoa(binary);
+}
+
+function parseContentDispositionFilename(headerVal) {
+  const raw = String(headerVal || '');
+  const starMatch = /filename\*=([^;]+)/i.exec(raw);
+  if (starMatch) {
+    const val = starMatch[1].trim().replace(/^UTF-8''/i, '').replace(/^['"]|['"]$/g, '');
+    try {
+      return decodeURIComponent(val);
+    } catch {
+      return val;
+    }
+  }
+  const plainMatch = /filename=([^;]+)/i.exec(raw);
+  if (plainMatch) {
+    return plainMatch[1].trim().replace(/^['"]|['"]$/g, '');
+  }
+  return '';
+}
+
+function inferDownloadFilename(urlStr, contentDisposition, fallbackName, contentType = '') {
+  const cdName = parseContentDispositionFilename(contentDisposition);
+  let name = String(cdName || fallbackName || '').trim();
+  if (!name) {
+    try {
+      const u = new URL(urlStr);
+      name =
+        u.searchParams.get('filename') ||
+        u.searchParams.get('file') ||
+        decodeURIComponent(u.pathname.split('/').filter(Boolean).pop() || '') ||
+        'dataset';
+    } catch {
+      name = 'dataset';
+    }
+  }
+  if (!/\.[a-z0-9]{1,8}$/i.test(name)) {
+    const ct = String(contentType || '').toLowerCase();
+    if (ct.includes('csv')) name += '.csv';
+    else if (ct.includes('tab-separated') || ct.includes('tsv')) name += '.tsv';
+    else if (ct.includes('json')) name += '.json';
+    else if (ct.includes('text/plain')) name += '.txt';
+  }
+  return name.slice(0, 180);
+}
+
+async function ensureSyncedScholarTab(settings, tabId, suggestedName = 'Web Guide', webContext = null) {
+  if (tabId) {
+    return { tabId, createdTab: null };
+  }
+  const created = await createScholarTab(settings, {
+    name: suggestedName || 'Web Guide',
+    webContext: webContext || null,
+  });
+  if (!created?.id) {
+    throw new Error('无法创建 Scholar Navis 同步标签页');
+  }
+  return { tabId: created.id, createdTab: created };
 }
 
 async function getSavedSettings(overrideSettings = null) {
@@ -526,6 +597,248 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       case 'NAVIS_SCHOLAR_SYNC_WEB_CONTEXT': {
         const settings = await getSavedSettings(msg.settings);
         const res = await saveScholarWebContext(settings, msg.tabId, msg.webContext || {});
+        sendResponse({ ok: true, ...res });
+        return;
+      }
+
+      case 'NAVIS_LOCATE_SELECTOR': {
+        const tab = await getActiveTab();
+        if (!tab?.id || !/^https?:/i.test(tab.url || '')) {
+          sendResponse({ ok: false, error: '当前标签页不支持元素定位' });
+          return;
+        }
+        await ensureContentScripts(tab.id);
+        const targetFrameId = Number.isInteger(msg.frameId) ? msg.frameId : 0;
+        const stepPayload = {
+          title: msg.title || 'Locate Resource',
+          instruction: msg.instruction || '',
+          selector: msg.selector,
+          frame_id: targetFrameId,
+          action_type: 'inspect',
+        };
+        let hl;
+        try {
+          hl = await chrome.tabs.sendMessage(
+            tab.id,
+            { type: 'NAVIS_HIGHLIGHT_STEP', step: stepPayload, stepIndex: 0, totalSteps: 1 },
+            { frameId: targetFrameId }
+          );
+        } catch {
+          hl = await chrome.tabs
+            .sendMessage(
+              tab.id,
+              { type: 'NAVIS_HIGHLIGHT_STEP', step: stepPayload, stepIndex: 0, totalSteps: 1 },
+              { frameId: 0 }
+            )
+            .catch(() => ({ ok: false }));
+        }
+        sendResponse({ ok: Boolean(hl?.ok ?? true), highlight: hl });
+        return;
+      }
+
+      case 'NAVIS_IMPORT_DOWNLOAD_URL': {
+        if (!msg.url || !/^https?:/i.test(msg.url)) {
+          sendResponse({ ok: false, error: '无效的下载链接（仅支持 http/https）' });
+          return;
+        }
+        const dlRes = await fetch(msg.url, { credentials: 'include' });
+        if (!dlRes.ok) {
+          if (dlRes.status === 401 || dlRes.status === 403) {
+            sendResponse({
+              ok: false,
+              error: `下载失败 (HTTP ${dlRes.status})：该资源需要登录权限，请先在当前标签页登录后重试`,
+            });
+            return;
+          }
+          sendResponse({ ok: false, error: `下载失败 (HTTP ${dlRes.status})` });
+          return;
+        }
+        const contentLen = Number(dlRes.headers.get('content-length') || 0);
+        if (contentLen > MAX_WORKSPACE_IMPORT_BYTES) {
+          sendResponse({
+            ok: false,
+            error: `文件过大（超过单次导入上限 ${Math.round(MAX_WORKSPACE_IMPORT_BYTES / 1024 / 1024)} MB）`,
+          });
+          return;
+        }
+        const buf = await dlRes.arrayBuffer();
+        if (buf.byteLength === 0) {
+          sendResponse({ ok: false, error: '下载内容为空' });
+          return;
+        }
+        if (buf.byteLength > MAX_WORKSPACE_IMPORT_BYTES) {
+          sendResponse({
+            ok: false,
+            error: `文件过大（超过单次导入上限 ${Math.round(MAX_WORKSPACE_IMPORT_BYTES / 1024 / 1024)} MB）`,
+          });
+          return;
+        }
+        const contentType = String(dlRes.headers.get('content-type') || '')
+          .split(';')[0]
+          .trim();
+        const filename = inferDownloadFilename(
+          msg.url,
+          dlRes.headers.get('content-disposition'),
+          msg.filename,
+          contentType
+        );
+        const contentBase64 = uint8ArrayToBase64(new Uint8Array(buf));
+        const settings = await getSavedSettings(msg.settings);
+        const { tabId: targetTabId, createdTab } = await ensureSyncedScholarTab(
+          settings,
+          msg.tabId,
+          msg.tabName,
+          msg.webContext
+        );
+        const imported = await importScholarWorkspaceFile(settings, targetTabId, {
+          filename,
+          contentBase64,
+          sourceUrl: msg.url,
+          contentType,
+          scope: msg.scope || 'scratch',
+        });
+        sendResponse({ ok: true, tabId: targetTabId, createdTab, ...imported });
+        return;
+      }
+
+      case 'NAVIS_EXTRACT_AND_IMPORT': {
+        const tab = await getActiveTab();
+        if (!tab?.id || !/^https?:/i.test(tab.url || '')) {
+          sendResponse({ ok: false, error: '请切换到常规网页标签页（http/https）' });
+          return;
+        }
+        await ensureContentScripts(tab.id);
+        const frameId = Number.isInteger(msg.frameId) ? msg.frameId : 0;
+        let filename = msg.filename || '';
+        let contentText = '';
+        let contentType = 'text/plain';
+
+        if (msg.kind === 'table') {
+          const ext = await chrome.tabs.sendMessage(
+            tab.id,
+            {
+              type: 'NAVIS_EXTRACT_TABLE',
+              selector: msg.selector,
+              index: msg.index,
+              filename: msg.filename,
+              maxRows: msg.maxRows || 5000,
+            },
+            { frameId }
+          );
+          if (!ext?.ok || !ext.csvText) {
+            sendResponse({ ok: false, error: ext?.error || '未能从页面提取表格数据' });
+            return;
+          }
+          filename = ext.filename || filename || 'page_table.csv';
+          contentText = ext.csvText;
+          contentType = 'text/csv';
+        } else if (msg.kind === 'sequence') {
+          const ext = await chrome.tabs.sendMessage(
+            tab.id,
+            {
+              type: 'NAVIS_EXTRACT_SEQUENCE',
+              selector: msg.selector,
+              index: msg.index,
+              filename: msg.filename,
+            },
+            { frameId }
+          );
+          if (!ext?.ok || !ext.text) {
+            sendResponse({ ok: false, error: ext?.error || '未能从页面提取序列或数据块' });
+            return;
+          }
+          filename = ext.filename || filename || 'sequence_block.txt';
+          contentText = ext.text;
+          contentType = 'text/plain';
+        } else if (msg.kind === 'selection') {
+          const frames = await getAllFramesSafe(tab.id);
+          const candidateFrames = [frameId, ...frames.map((f) => f.frameId).filter((id) => id !== frameId)];
+          for (const fid of candidateFrames) {
+            try {
+              const selRes = await chrome.tabs.sendMessage(
+                tab.id,
+                { type: 'NAVIS_GET_SELECTION' },
+                { frameId: fid }
+              );
+              if (selRes?.ok && selRes.text && selRes.text.trim()) {
+                contentText = selRes.text;
+                break;
+              }
+            } catch {
+              // ignore unreachable frame
+            }
+          }
+          if (!contentText.trim()) {
+            sendResponse({ ok: false, error: '当前页面没有选中的文本，请先在网页上划选数据后再试' });
+            return;
+          }
+          const stamp = new Date().toISOString().slice(11, 19).replace(/:/g, '');
+          filename = msg.filename || `selection_${stamp}.txt`;
+          contentType = 'text/plain';
+        } else if (msg.kind === 'page_text') {
+          const ext = await chrome.tabs.sendMessage(
+            tab.id,
+            {
+              type: 'NAVIS_EXTRACT_PAGE_TEXT',
+              filename: msg.filename,
+              maxChars: msg.maxChars || 180000,
+            },
+            { frameId: 0 }
+          );
+          if (!ext?.ok || !ext.markdown) {
+            sendResponse({ ok: false, error: ext?.error || '未能提取页面正文内容' });
+            return;
+          }
+          filename = ext.filename || msg.filename || 'captured_page.md';
+          contentText = ext.markdown;
+          contentType = 'text/markdown';
+        } else {
+          sendResponse({ ok: false, error: `未知提取类型: ${msg.kind}` });
+          return;
+        }
+
+        const byteLen = new TextEncoder().encode(contentText).byteLength;
+        if (byteLen > MAX_WORKSPACE_IMPORT_BYTES) {
+          sendResponse({
+            ok: false,
+            error: `提取内容过大（超过上限 ${Math.round(MAX_WORKSPACE_IMPORT_BYTES / 1024 / 1024)} MB）`,
+          });
+          return;
+        }
+
+        const settings = await getSavedSettings(msg.settings);
+        const { tabId: targetTabId, createdTab } = await ensureSyncedScholarTab(
+          settings,
+          msg.tabId,
+          msg.tabName,
+          msg.webContext
+        );
+        const imported = await importScholarWorkspaceFile(settings, targetTabId, {
+          filename,
+          contentText,
+          sourceUrl: msg.sourceUrl || tab.url || '',
+          contentType,
+          scope: msg.scope || 'scratch',
+        });
+        sendResponse({ ok: true, tabId: targetTabId, createdTab, ...imported });
+        return;
+      }
+
+      case 'NAVIS_SCHOLAR_LIST_WORKSPACE_FILES': {
+        const settings = await getSavedSettings(msg.settings);
+        const res = await fetchScholarWorkspaceFiles(settings, msg.tabId, {
+          scope: msg.scope || 'all',
+        });
+        sendResponse({ ok: true, ...res });
+        return;
+      }
+
+      case 'NAVIS_SCHOLAR_READ_WORKSPACE_FILE': {
+        const settings = await getSavedSettings(msg.settings);
+        const res = await fetchScholarWorkspaceFile(settings, msg.tabId, {
+          scope: msg.scope || 'output',
+          relativePath: msg.relativePath,
+        });
         sendResponse({ ok: true, ...res });
         return;
       }

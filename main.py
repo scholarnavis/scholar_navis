@@ -4,6 +4,15 @@ import sys
 import time
 import traceback
 
+# Worker mode for frozen builds: run a sandboxed Python script without loading Qt.
+if len(sys.argv) >= 3 and sys.argv[1] == "--run-python-sandbox":
+    import runpy
+
+    _script_path = sys.argv[2]
+    sys.argv = sys.argv[2:]
+    runpy.run_path(_script_path, run_name="__main__")
+    sys.exit(0)
+
 # 冻结产物里 LiteLLM 的远程 cost map 可能在导入期卡住 10s+（网络/SSL 握手）。
 # 强制使用随包携带的本地 backup，之后由后台任务拉官方表并合并，启动不被网络阻塞。
 os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
@@ -50,7 +59,7 @@ IS_API_MODE = len(sys.argv) > 1 and sys.argv[1] == "--api-server"
 
 # 基础 Qt 可用 ≠ 内置查看器可用：QtWebEngine（Mermaid / PDF）另需 libnss3、libasound
 # 等系统库。NixOS 上若不在此刻接管运行环境，症状会推迟到用户第一次点开图 / PDF 时
-# 才出现——那时进程已在运行，只能退化为"提示不可用"。故在此尽早判定。
+# 才出现——那时进程已在运行，只能退化为"提示不可用\"。故在此尽早判定。
 if not IS_API_MODE and maybe_relaunch_for_webengine():
     sys.exit(0)
 

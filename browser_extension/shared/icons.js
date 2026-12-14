@@ -120,6 +120,42 @@ const ICON_PATHS = {
   check: [
     ['path', { d: 'M20 6 9 17l-5-5' }],
   ],
+  database: [
+    ['ellipse', { cx: '12', cy: '5', rx: '9', ry: '3' }],
+    ['path', { d: 'M3 5V19A9 3 0 0 0 21 19V5' }],
+    ['path', { d: 'M3 12A9 3 0 0 0 21 12' }],
+  ],
+  download: [
+    ['path', { d: 'M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4' }],
+    ['polyline', { points: '7 10 12 15 17 10' }],
+    ['line', { x1: '12', y1: '15', x2: '12', y2: '3' }],
+  ],
+  table: [
+    ['path', { d: 'M12 3v18' }],
+    ['rect', { width: '18', height: '18', x: '3', y: '3', rx: '2' }],
+    ['path', { d: 'M3 9h18' }],
+    ['path', { d: 'M3 15h18' }],
+  ],
+  'file-text': [
+    ['path', { d: 'M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z' }],
+    ['path', { d: 'M14 2v4a2 2 0 0 0 2 2h4' }],
+    ['path', { d: 'M10 9H8' }],
+    ['path', { d: 'M16 13H8' }],
+    ['path', { d: 'M16 17H8' }],
+  ],
+  code: [
+    ['polyline', { points: '16 18 22 12 16 6' }],
+    ['polyline', { points: '8 6 2 12 8 18' }],
+  ],
+  'bar-chart': [
+    ['line', { x1: '18', y1: '20', x2: '18', y2: '10' }],
+    ['line', { x1: '12', y1: '20', x2: '12', y2: '4' }],
+    ['line', { x1: '6', y1: '20', x2: '6', y2: '14' }],
+  ],
+  eye: [
+    ['path', { d: 'M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z' }],
+    ['circle', { cx: '12', cy: '12', r: '3' }],
+  ],
 };
 
 export function createSvgIcon(name, { size = 14, className = '', doc = globalThis.document } = {}) {

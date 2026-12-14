@@ -2,8 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+  buildAccessionsDigest,
+  buildDownloadsDigest,
   buildFormDigest,
   buildGuideMessages,
+  buildTablesAndSequencesDigest,
   mergeFrameSnapshots,
   parseGuideResponse,
   resolveSelectLabelsInPlan,
@@ -222,4 +225,103 @@ test('resolveSelectLabelsInPlan replaces raw enum codes with human-readable <opt
   assert.equal(resolved.field_recommendations[0].recommended_label, 'Gossypium hirsutum TM-1 v2.1');
   assert.equal(resolved.guide_steps[0].value, '14');
   assert.equal(resolved.guide_steps[0].value_label, 'Gossypium hirsutum TM-1 v2.1');
+});
+
+test('mergeFrameSnapshots & digests capture downloads, tables, sequences, and accessions across frames', () => {
+  const merged = mergeFrameSnapshots([
+    {
+      frameId: 0,
+      isTopFrame: true,
+      url: 'https://www.cottongen.org/dataset/TM1',
+      title: 'TM-1 Genome',
+      downloads: [
+        {
+          url: 'https://www.cottongen.org/files/TM1.gff3.gz',
+          filename: 'TM1.gff3.gz',
+          label: 'Download GFF3 Annotation',
+          ext: 'gff3.gz',
+          selector: '#dl-gff',
+        },
+      ],
+      tables: [],
+      sequences: [
+        {
+          index: 0,
+          selector: '#seq-pre',
+          kind: 'fasta',
+          label: 'GhMYB25 CDS',
+          lineCount: 4,
+          charCount: 180,
+          preview: '>GhMYB25 ATG...',
+        },
+      ],
+      accessions: [{ id: 'PRJNA248163', type: 'BioProject' }],
+    },
+    {
+      frameId: 5,
+      isTopFrame: false,
+      url: 'https://www.cottongen.org/embed/table',
+      title: 'Stats Table',
+      downloads: [
+        {
+          url: 'https://www.cottongen.org/files/TM1.gff3.gz',
+          filename: 'TM1.gff3.gz',
+          label: 'Duplicate GFF3',
+          ext: 'gff3.gz',
+          selector: '#dup-gff',
+        },
+      ],
+      tables: [
+        {
+          index: 0,
+          selector: '#stats-tbl',
+          caption: 'Chromosome Lengths',
+          headers: ['Chr', 'Length_bp'],
+          rowCount: 27,
+          colCount: 2,
+        },
+      ],
+      accessions: [
+        { id: 'PRJNA248163', type: 'BioProject' },
+        { id: '10.1038/ng.3309', type: 'DOI' },
+      ],
+    },
+  ]);
+
+  assert.equal(merged.downloads.length, 1);
+  assert.equal(merged.tables.length, 1);
+  assert.equal(merged.tables[0].frameId, 5);
+  assert.equal(merged.sequences.length, 1);
+  assert.equal(merged.accessions.length, 2);
+
+  const dlDigest = buildDownloadsDigest(merged);
+  assert.match(dlDigest, /Download GFF3 Annotation/);
+  assert.match(dlDigest, /TM1\.gff3\.gz/);
+
+  const tblDigest = buildTablesAndSequencesDigest(merged);
+  assert.match(tblDigest, /Chromosome Lengths/);
+  assert.match(tblDigest, /GhMYB25 CDS/);
+
+  const accDigest = buildAccessionsDigest(merged);
+  assert.match(accDigest, /BioProject: PRJNA248163/);
+  assert.match(accDigest, /DOI: 10\.1038\/ng\.3309/);
+
+  const summary = summarizeWebContextForTab({
+    pageSnapshot: merged,
+    siteIndex: { origin: 'https://www.cottongen.org', tools: [] },
+    userQuery: '下载注释文件',
+  });
+  assert.match(summary.downloadsDigest, /TM1\.gff3\.gz/);
+  assert.match(summary.tablesDigest, /Chromosome Lengths/);
+  assert.match(summary.accessionsDigest, /PRJNA248163/);
+
+  const msgs = buildGuideMessages({
+    userQuery: '如何下载并分析这个数据集？',
+    pageSnapshot: merged,
+    siteIndex: { tools: [] },
+  });
+  const userContent = msgs[msgs.length - 1].content;
+  assert.match(userContent, /TM1\.gff3\.gz/);
+  assert.match(userContent, /Chromosome Lengths/);
+  assert.match(userContent, /PRJNA248163/);
 });

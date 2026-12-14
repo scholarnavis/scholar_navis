@@ -95,6 +95,82 @@ def resolve_web_guide_tool_flags(
     return True, non_lit_tags, False
 
 
+def merge_web_context_preserving_imports(
+    incoming_ctx: Optional[Dict[str, Any]],
+    existing_ctx: Optional[Dict[str, Any]],
+) -> Dict[str, Any]:
+    """Merge an incoming browser web context while keeping workspace ``importedFiles``."""
+    base = dict(existing_ctx) if isinstance(existing_ctx, dict) else {}
+    if not isinstance(incoming_ctx, dict) or not incoming_ctx:
+        return base
+    merged = dict(incoming_ctx)
+    if "importedFiles" not in merged and isinstance(base.get("importedFiles"), list):
+        merged["importedFiles"] = list(base["importedFiles"])
+    return merged
+
+
+def append_imported_file_to_web_context(
+    existing_ctx: Optional[Dict[str, Any]],
+    imported_entry: Dict[str, Any],
+    *,
+    max_items: int = 30,
+) -> Dict[str, Any]:
+    """Append/update one imported workspace file record in ``web_guide_context``."""
+    ctx = dict(existing_ctx) if isinstance(existing_ctx, dict) else {}
+    items = [
+        dict(item)
+        for item in (ctx.get("importedFiles") or [])
+        if isinstance(item, dict) and item.get("relative_path")
+    ]
+    rel = str(imported_entry.get("relative_path") or "").strip()
+    if rel:
+        items = [it for it in items if it.get("relative_path") != rel]
+    compact = {
+        "relative_path": rel,
+        "filename": str(imported_entry.get("filename") or ""),
+        "format": str(imported_entry.get("format") or "text"),
+        "size_bytes": int(imported_entry.get("size_bytes") or 0),
+        "line_count": imported_entry.get("line_count"),
+        "source_url": str(imported_entry.get("source_url") or "")[:500],
+        "preview": str(imported_entry.get("preview") or "")[:240],
+        "imported_at": int(imported_entry.get("imported_at") or 0),
+    }
+    items.append(compact)
+    ctx["importedFiles"] = items[-max_items:]
+    return ctx
+
+
+def _format_imported_files_block(imported_files: Any) -> str:
+    if not isinstance(imported_files, list) or not imported_files:
+        return ""
+    lines: List[str] = []
+    for entry in imported_files[-20:]:
+        if not isinstance(entry, dict):
+            continue
+        rel = str(entry.get("relative_path") or "").strip()
+        if not rel:
+            continue
+        fmt = str(entry.get("format") or "text")
+        size = int(entry.get("size_bytes") or 0)
+        lc = entry.get("line_count")
+        lc_txt = f", {lc} lines" if lc is not None else ""
+        src = str(entry.get("source_url") or "").strip()
+        src_txt = f" | source: {src}" if src else ""
+        line = f"- `{rel}` ({fmt}, {size} bytes{lc_txt}){src_txt}"
+        preview = str(entry.get("preview") or "").strip().replace("\n", " / ")
+        if preview:
+            line += f"\n  preview: {preview[:180]}"
+        lines.append(line)
+    if not lines:
+        return ""
+    return (
+        "Imported Browser Files in Conversation Scratch Sandbox "
+        "(read with `read_workspace_file(scope='scratch', relative_path=...)` or process with "
+        "`run_workspace_python` using relative paths like `inputs/...`):\n"
+        + "\n".join(lines)
+    )
+
+
 def format_web_context_for_prompt(web_ctx: Optional[Dict[str, Any]]) -> str:
     """Format persisted ``web_guide_context`` into a compact prompt section."""
     if not isinstance(web_ctx, dict) or not web_ctx:
@@ -106,12 +182,24 @@ def format_web_context_for_prompt(web_ctx: Optional[Dict[str, Any]]) -> str:
     site_tools = str(web_ctx.get("siteToolsDigest") or "").strip()
     menus = str(web_ctx.get("menusDigest") or "").strip()
     forms = str(web_ctx.get("formsDigest") or "").strip()
+    accessions = str(web_ctx.get("accessionsDigest") or "").strip()
+    downloads = str(web_ctx.get("downloadsDigest") or "").strip()
+    tables = str(web_ctx.get("tablesDigest") or "").strip()
+    imported_block = _format_imported_files_block(web_ctx.get("importedFiles"))
     active_guide = web_ctx.get("activeGuide")
     last_plan = web_ctx.get("lastPlanSummary")
 
     parts: List[str] = []
     if top_url or top_title or site_origin:
         parts.append(f"Site: {site_origin or top_url}\nCurrent Page: {top_title} ({top_url})")
+    if accessions:
+        parts.append(f"Detected Page Accessions & Identifiers:\n{accessions[:1200]}")
+    if imported_block:
+        parts.append(imported_block)
+    if downloads:
+        parts.append(f"Detected Page Download & Dataset Links:\n{downloads[:2600]}")
+    if tables:
+        parts.append(f"Detected Page Tables / Sequence Blocks:\n{tables[:2600]}")
     if site_tools:
         parts.append(f"Indexed Site Tools:\n{site_tools[:3500]}")
     if menus:
@@ -135,10 +223,16 @@ def format_web_context_for_prompt(web_ctx: Optional[Dict[str, Any]]) -> str:
         "--- [ATTACHED BROWSER WEB-NAVIGATION CONTEXT] ---\n"
         "This conversation is linked to the user's live/last-visited research website session "
         "(persisted across software restarts). If the user asks how to navigate the site, pick "
-        "form/<select> parameters, or continue a previous web task, ground your guidance in the "
-        "real URLs, selectors, frame_ids, and <select> option values below. When the user asks "
-        "for literature search, bio-databases, plotting, or workspace files, invoke enabled Scholar Navis "
-        "tools normally. Only if the user asks for webpage navigation, menu locations, or form/<select> parameter guidance on this linked site, you may optionally append ONE fenced ```json block with `recommended_tool`, `field_recommendations`, and `guide_steps` at the very end so the browser extension renders interactive highlight/fill cards. "
+        "form/<select> parameters, locate downloadable datasets/tables, or continue a previous web task, "
+        "ground your guidance in the real URLs, selectors, frame_ids, and <select> option values below. "
+        "When data files have been imported into the conversation scratch workspace (`inputs/...`), inspect them "
+        "via `read_workspace_file` or process/analyze/filter them via `run_workspace_python` (writing deliverables "
+        "into `NAVIS_OUTPUT_DIR`), `plot_chart`, or enabled `bio_*` tools. "
+        "If a download URL or dataset page requires login/cookies or returns 401/403 from desktop fetchers, "
+        "advise the user to click 'Import' / 'Capture Page' / 'Import Selection' in the browser extension's Data & Workspace drawer so the authenticated browser transfers it into `inputs/`. "
+        "Only if the user asks for webpage navigation, menu locations, or form/<select> parameter guidance on this linked site, "
+        "you may optionally append ONE fenced ```json block with `recommended_tool`, `field_recommendations`, and `guide_steps` "
+        "at the very end so the browser extension renders interactive highlight/fill cards. "
         "In user-visible text (`reply`, `instruction`, `reason`, `recommended_label`, `value_label`), ALWAYS refer to <select> options by their human-readable display text rather than internal enum numbers or codes.\n\n"
         + "\n\n".join(parts)
     )
@@ -197,18 +291,18 @@ def build_web_guide_instruction(
     if use_tools:
         if lit_on and other_on:
             tool_scope = (
-                "You have access to Scholar Navis literature search, bio-databases, R plotting, "
-                "and workspace tools. Use them whenever needed."
+                "You have access to Scholar Navis literature search, bio-databases, Python workspace runner "
+                "(`run_workspace_python`), R plotting (`plot_chart`), and workspace file tools. Use them whenever needed."
             )
         elif other_on and not lit_on:
             tool_scope = (
-                "You have access to Scholar Navis bioinformatics databases, web fetcher/search, R plotting, "
-                "and workspace tools. Academic literature search tools are intentionally DISABLED by the user "
-                "for faster response — do NOT attempt literature search or fabricate paper citations."
+                "You have access to Scholar Navis bioinformatics databases, web fetcher/search, Python workspace runner "
+                "(`run_workspace_python`), R plotting (`plot_chart`), and workspace file tools. Academic literature search "
+                "tools are intentionally DISABLED by the user for faster response — do NOT attempt literature search or fabricate paper citations."
             )
         else:
             tool_scope = (
-                "You have access to Scholar Navis academic literature search & citation tools. "
+                "You have access to Scholar Navis academic literature search & citation tools (plus workspace/Python tools). "
                 "Other database tools are currently disabled."
             )
         return (

@@ -388,7 +388,10 @@ class GuiChatBridge:
         with_stream: bool = False,
     ) -> Tuple[str, threading.Event, Optional[queue.Queue]]:
         if isinstance(page_context, dict) and page_context:
-            chat_session.save_tab_payload(tab_id, "web_guide_context", page_context)
+            from src.core.web_guide_sync import merge_web_context_preserving_imports
+            existing_ctx = chat_session.load_tab_payload(tab_id, "web_guide_context")
+            merged_ctx = merge_web_context_preserving_imports(page_context, existing_ctx)
+            chat_session.save_tab_payload(tab_id, "web_guide_context", merged_ctx)
 
         turn_id = f"bridge-{uuid.uuid4().hex[:12]}"
         evt = self.register_turn_waiter(turn_id, with_stream=with_stream)
