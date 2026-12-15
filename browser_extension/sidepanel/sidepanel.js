@@ -7,6 +7,7 @@ import {
 import { getCurrentStep } from '../shared/guide_state_machine.js';
 import {
   LANG_KEY,
+  formatFriendlyError,
   nextLanguagePref,
   normalizeLanguagePref,
   resolveLanguage,
@@ -146,6 +147,37 @@ function msg(key, vars = null) {
 
 function isScholarBackend() {
   return (state.settings?.backend || 'scholar_navis') === 'scholar_navis';
+}
+
+function getBackendBaseUrl(cfg = state.settings) {
+  const c = cfg || state.settings || DEFAULT_LLM_SETTINGS;
+  if (c.backend === 'openai') return c.openaiBaseUrl || DEFAULT_LLM_SETTINGS.openaiBaseUrl;
+  if (c.backend === 'gemini') return c.geminiBaseUrl || DEFAULT_LLM_SETTINGS.geminiBaseUrl;
+  return c.scholarBaseUrl || DEFAULT_LLM_SETTINGS.scholarBaseUrl;
+}
+
+function resolveFriendlyError(rawErr, overrideSettings = null) {
+  const cfg = overrideSettings || state.settings || DEFAULT_LLM_SETTINGS;
+  return formatFriendlyError(rawErr, {
+    lang: state.resolvedLang,
+    backend: cfg.backend || 'scholar_navis',
+    baseUrl: getBackendBaseUrl(cfg),
+  });
+}
+
+function showFriendlyActionError(prefixKey, rawErr, overrideSettings = null) {
+  const cfg = overrideSettings || state.settings || DEFAULT_LLM_SETTINGS;
+  const info = resolveFriendlyError(rawErr, cfg);
+  if (info.isConnectionError && (cfg.backend || 'scholar_navis') === 'scholar_navis') {
+    state.scholarConnected = false;
+    state.guiAttached = false;
+    updateScholarSyncUi();
+  }
+  const text = prefixKey ? msg(prefixKey, { err: info.text }) : info.text;
+  appendErrorMessage(text, {
+    showSettings: info.isConnectionError || info.isAuthError,
+    showRetry: info.isConnectionError && (cfg.backend || 'scholar_navis') === 'scholar_navis',
+  });
 }
 
 function closeAllDrawers() {
@@ -499,6 +531,9 @@ function updateScholarSyncUi() {
     els.scholarSyncBadge.className = 'sync-badge connected-headless';
     els.scholarSyncBadge.textContent = msg('sync_connected_headless');
   }
+  if (els.dataDrawer && !els.dataDrawer.classList.contains('hidden')) {
+    renderDataDrawer();
+  }
 }
 
 function renderScholarTabOptions() {
@@ -679,7 +714,7 @@ async function syncWorkspaceFiles({ quiet = true } = {}) {
     });
     if (!res?.ok) {
       if (!quiet && res?.error) {
-        appendErrorMessage(msg('err_read_file_failed', { err: res.error }));
+        showFriendlyActionError('err_read_file_failed', res.error);
       }
       return;
     }
@@ -694,7 +729,7 @@ async function syncWorkspaceFiles({ quiet = true } = {}) {
     }
   } catch (err) {
     if (!quiet) {
-      appendErrorMessage(msg('err_read_file_failed', { err: err?.message || err }));
+      showFriendlyActionError('err_read_file_failed', err);
     }
   }
 }
@@ -711,7 +746,7 @@ async function downloadWorkspaceFile(file, scope, cachedData = null) {
       relativePath: file.relative_path,
     });
     if (!res?.ok || !res.content_base64) {
-      appendErrorMessage(msg('err_read_file_failed', { err: res?.error || 'Empty file' }));
+      showFriendlyActionError('err_read_file_failed', res?.error || 'Empty response');
       return;
     }
     data = res;
@@ -738,7 +773,7 @@ async function openWorkspaceFilePreview(file, scope) {
     relativePath: file.relative_path,
   });
   if (!res?.ok) {
-    appendErrorMessage(msg('err_read_file_failed', { err: res?.error || 'Unknown error' }));
+    showFriendlyActionError('err_read_file_failed', res?.error || 'Unknown error');
     return;
   }
   closeDataPreview();
@@ -826,7 +861,7 @@ async function runWorkspaceImport(btnEl, bgPayload) {
       webContext: buildCurrentWebContext(),
     });
     if (!res?.ok) {
-      appendErrorMessage(msg('err_import_failed', { err: res?.error || 'Unknown error' }));
+      showFriendlyActionError('err_import_failed', res?.error || 'Unknown error');
       return;
     }
     await applyImportSuccess(res);
@@ -861,6 +896,11 @@ function renderDataDrawer() {
     const notice = document.createElement('div');
     notice.className = 'data-notice';
     notice.textContent = msg('data_backend_required');
+    els.dataDrawerBody.appendChild(notice);
+  } else if (!state.scholarConnected) {
+    const notice = document.createElement('div');
+    notice.className = 'data-notice';
+    notice.textContent = msg('data_scholar_disconnected', { url: getBackendBaseUrl() });
     els.dataDrawerBody.appendChild(notice);
   }
 
@@ -1425,11 +1465,46 @@ function appendUserMessage(text) {
   els.chatContainer.scrollTop = els.chatContainer.scrollHeight;
 }
 
-function appendErrorMessage(text) {
+function appendErrorMessage(text, { showSettings = false, showRetry = false } = {}) {
   els.welcomeCard?.classList.add('hidden');
   const div = document.createElement('div');
   div.className = 'msg msg-assistant msg-error';
-  div.textContent = text;
+
+  const body = document.createElement('div');
+  body.className = 'msg-error-text';
+  body.textContent = text;
+  div.appendChild(body);
+
+  if (showSettings || showRetry) {
+    const actions = document.createElement('div');
+    actions.className = 'msg-error-actions';
+    if (showRetry) {
+      const retryBtn = document.createElement('button');
+      retryBtn.type = 'button';
+      retryBtn.className = 'mini-btn';
+      retryBtn.textContent = msg('btn_retry_connect');
+      retryBtn.addEventListener('click', async () => {
+        retryBtn.disabled = true;
+        await refreshScholarTabs({ autoLoad: true, activateInGui: false });
+        retryBtn.disabled = false;
+        showBannerNotice(
+          state.scholarConnected ? msg('notice_reconnected') : msg('notice_still_disconnected'),
+          3500
+        );
+      });
+      actions.appendChild(retryBtn);
+    }
+    if (showSettings) {
+      const setBtn = document.createElement('button');
+      setBtn.type = 'button';
+      setBtn.className = 'mini-btn';
+      setBtn.textContent = msg('btn_open_settings');
+      setBtn.addEventListener('click', () => openSettingsView(true));
+      actions.appendChild(setBtn);
+    }
+    div.appendChild(actions);
+  }
+
   els.chatContainer.appendChild(div);
   els.chatContainer.scrollTop = els.chatContainer.scrollHeight;
 }
@@ -2212,7 +2287,7 @@ async function handleSendQuery(overrideQuery = null) {
     }
   } catch (err) {
     streamCard.remove();
-    appendErrorMessage(msg('err_request_failed', { err: err?.message || err }));
+    showFriendlyActionError('err_request_failed', err);
   } finally {
     state.busy = false;
     setSendButtonState(false, msg('btn_send'));
@@ -2297,7 +2372,8 @@ els.btnCrawlSite.addEventListener('click', async () => {
       3500
     );
   } else {
-    els.crawlProgressBar.textContent = msg('crawl_failed', { err: res.error });
+    const errInfo = resolveFriendlyError(res.error);
+    els.crawlProgressBar.textContent = msg('crawl_failed', { err: errInfo.text });
   }
 });
 
@@ -2327,7 +2403,7 @@ els.btnNewScholarTab.addEventListener('click', async () => {
     webContext,
   });
   if (!res.ok || !res.tab?.id) {
-    appendErrorMessage(msg('err_new_tab_failed', { err: res.error || 'Unknown error' }));
+    showFriendlyActionError('err_new_tab_failed', res.error || 'Unknown error');
     return;
   }
   state.selectedScholarTabId = res.tab.id;
@@ -2353,9 +2429,7 @@ els.btnSyncWebCtx.addEventListener('click', async () => {
       webContext,
     });
     if (!created.ok || !created.tab?.id) {
-      appendErrorMessage(
-        msg('err_sync_create_failed', { err: created.error || msg('err_create_sync_tab') })
-      );
+      showFriendlyActionError('err_sync_create_failed', created.error || 'Unknown error');
       return;
     }
     state.selectedScholarTabId = created.tab.id;
@@ -2375,7 +2449,7 @@ els.btnSyncWebCtx.addEventListener('click', async () => {
     showBannerNotice(msg('notice_ctx_synced'));
     await refreshScholarTabs({ autoLoad: false });
   } else {
-    appendErrorMessage(msg('err_sync_failed', { err: res.error }));
+    showFriendlyActionError('err_sync_failed', res.error);
   }
 });
 
@@ -2434,7 +2508,7 @@ els.btnTestConn.addEventListener('click', async () => {
   const res = await sendBg({ type: 'NAVIS_LLM_TEST', settings: cfg });
   if (!res.ok) {
     els.settingsStatus.className = 'settings-status error';
-    els.settingsStatus.textContent = res.error;
+    els.settingsStatus.textContent = resolveFriendlyError(res.error, cfg).text;
     return;
   }
 
@@ -2541,7 +2615,7 @@ els.btnClearChat.addEventListener('click', async () => {
       tabId: state.selectedScholarTabId,
     });
     if (!res.ok) {
-      appendErrorMessage(msg('err_clear_failed', { err: res.error }));
+      showFriendlyActionError('err_clear_failed', res.error);
       return;
     }
     state.lastRenderedSyncKey = '';

@@ -90,6 +90,10 @@ EXTENDED_R_PACKAGES = [
     "cowplot",         # themeing + multi-panel
     "ggforce",         # advanced shapes / facets
     "igraph",          # network layout (optional)
+    "ggsci",           # journal color palettes (Nature/Science/Lancet/NEJM)
+    "stringr",         # string wrapping & cleaning for long labels
+    "readr",           # fast CSV/TSV reading
+    "UpSetR",          # multi-set gene overlap UpSet plots
 ]
 
 ALLOWED_R_PACKAGES = CORE_R_PACKAGES + EXTENDED_R_PACKAGES

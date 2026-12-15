@@ -914,6 +914,17 @@ body {
   color: var(--error-text);
 }
 
+.msg-error-text {
+  line-height: 1.5;
+}
+
+.msg-error-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
 /* Thinking Animation & Streaming UI */
 .stream-thinking-bar {
   display: flex;

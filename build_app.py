@@ -382,6 +382,9 @@ def build_frozen_bundle(app_name_safe: str, sys_os: str, build_dir: str) -> None
         "src.ui.components.dialogs",
         "src.tools",
         "google.genai",
+        # LiteLLM 的 Rust 原生扩展（_native）会在运行时从 Rust 侧动态导入
+        # litellm.rust_bridge.host.model_cost 等 host 子模块，静态字节码分析无法发现。
+        "litellm.rust_bridge",
     ]
 
     hidden_imports = [
@@ -389,7 +392,33 @@ def build_frozen_bundle(app_name_safe: str, sys_os: str, build_dir: str) -> None
         "ssl",
         "_ssl",
         "tiktoken_ext.openai_public",
-        "tiktoken_ext"
+        "tiktoken_ext",
+        # 冻结包内置 Python 沙盒（--run-python-sandbox）兜底常用标准库、科学计算与生信库：
+        # 本机无 Python 时也能开箱即用跑表格/统计/网络/序列分析。
+        "runpy",
+        "statistics",
+        "csv",
+        "gzip",
+        "bz2",
+        "lzma",
+        "decimal",
+        "fractions",
+        "difflib",
+        "sqlite3",
+        "xml.etree.ElementTree",
+        "numpy",
+        "pandas",
+        "scipy",
+        "scipy.stats",
+        "scipy.cluster",
+        "scipy.spatial",
+        "openpyxl",
+        "networkx",
+        "tabulate",
+        "Bio.Seq",
+        "Bio.SeqIO",
+        "Bio.SeqUtils",
+        "Bio.Align",
     ]
 
     if is_windows:
@@ -507,6 +536,91 @@ def build_frozen_bundle(app_name_safe: str, sys_os: str, build_dir: str) -> None
         sys.exit(1)
 
 
+def verify_frozen_bundle(target_folder: str, app_name_safe: str,
+                         sys_os: str, build_dir: str) -> None:
+    """在打包压缩与上传 R2 之前，直接拉起冻结可执行文件做冒烟体检。
+
+    借助 ``main.py --run-python-sandbox`` 在真实的 PyInstaller 冻结环境里
+    导入关键链路（含 LiteLLM Rust 桥接、model_cost、Gemini SDK、核心 Agent 等），
+    把静态分析漏掉的隐式导入 / 元数据缺失拦在发布之前，避免坏包流入 R2 或 Release。
+    """
+    exe_name = f"{app_name_safe}.exe" if sys_os == "Windows" else app_name_safe
+    exe_path = os.path.join(target_folder, exe_name)
+    if not os.path.isfile(exe_path):
+        print(f"[!] Frozen executable not found at {exe_path}; skipping smoke test.")
+        return
+
+    smoke_dir = os.path.abspath(build_dir)
+    os.makedirs(smoke_dir, exist_ok=True)
+    smoke_script = os.path.join(smoke_dir, "frozen_smoke_test.py")
+    smoke_report = os.path.join(smoke_dir, "frozen_smoke_report.txt")
+    if os.path.exists(smoke_report):
+        os.remove(smoke_report)
+
+    script_body = f"""\
+import os
+import sys
+import traceback
+
+report_path = {smoke_report!r}
+try:
+    os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
+
+    import ssl
+    import docx
+    import google.genai
+    import litellm
+    import litellm.rust_bridge._native
+    import litellm.rust_bridge.host.model_cost
+
+    if not getattr(litellm, "model_cost", None):
+        raise RuntimeError("litellm.model_cost is empty in frozen bundle")
+    info = litellm.get_model_info("gpt-4o")
+    if not info:
+        raise RuntimeError("litellm.get_model_info('gpt-4o') returned empty")
+
+    import src.core.llm_impl
+    import src.core.gemini_impl
+    import src.core.token_estimator
+    import src.core.model_capabilities
+    import src.core.agent.runtime
+    import src.task.chat_tasks
+
+    with open(report_path, "w", encoding="utf-8") as f:
+        f.write(f"OK: model_cost={{len(litellm.model_cost)}}\\n")
+except Exception:
+    tb = traceback.format_exc()
+    with open(report_path, "w", encoding="utf-8") as f:
+        f.write("FAIL:\\n" + tb)
+    print(tb, file=sys.stderr)
+    sys.exit(1)
+"""
+    with open(smoke_script, "w", encoding="utf-8") as f:
+        f.write(script_body)
+
+    print("[*] Running frozen bundle smoke test...")
+    res = subprocess.run(
+        [exe_path, "--run-python-sandbox", smoke_script],
+        capture_output=True, text=True, timeout=120, check=False,
+    )
+    report_text = ""
+    if os.path.isfile(smoke_report):
+        with open(smoke_report, "r", encoding="utf-8") as f:
+            report_text = f.read().strip()
+
+    if res.returncode != 0 or not report_text.startswith("OK:"):
+        print("\n[-] Frozen bundle smoke test FAILED! Aborting before packaging/publishing.")
+        if report_text:
+            print(report_text)
+        if res.stdout:
+            print("stdout:", res.stdout)
+        if res.stderr:
+            print("stderr:", res.stderr)
+        sys.exit(1)
+
+    print(f"[+] Frozen bundle smoke test passed ({report_text}).")
+
+
 # --------------------------------------------------------------------------- #
 # 打包与发布（两种形态共用）
 # --------------------------------------------------------------------------- #
@@ -550,6 +664,7 @@ def build_app():
         build_source_bundle(target_folder, build_dir)
     else:
         build_frozen_bundle(app_name_safe, sys_os, build_dir)
+        verify_frozen_bundle(target_folder, app_name_safe, sys_os, build_dir)
 
     if not os.path.isdir(target_folder):
         print(f"\n[-] Expected build output directory is missing: {target_folder}")

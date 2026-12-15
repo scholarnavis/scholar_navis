@@ -355,6 +355,8 @@ class ConfigManager:
             "api_server_auto_start": True,
             # R runtime path used by the visualization engine (empty = auto-detect)
             "r_path": "",
+            # Python 3 interpreter path for the workspace analysis sandbox (empty = auto-detect / bundled fallback)
+            "python_path": "",
             # Internal tools disabled by default in the academic agent
             # (edit this list to re-enable any of them).
             "deselected_academic_skills": [
@@ -723,6 +725,16 @@ class ConfigManager:
     def set_r_path(self, path: str):
         """Persist the user-specified R runtime path."""
         self.user_settings["r_path"] = (path or "").strip()
+        self.save_settings()
+
+    def get_python_path(self) -> str:
+        """Return the user-configured Python 3 interpreter path (empty when unset)."""
+        raw = self.user_settings.get("python_path", "")
+        return str(raw).strip() if raw else ""
+
+    def set_python_path(self, path: str):
+        """Persist the user-specified Python 3 interpreter path."""
+        self.user_settings["python_path"] = (path or "").strip()
         self.save_settings()
 
 

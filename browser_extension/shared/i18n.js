@@ -109,6 +109,7 @@ export const TRANSLATIONS = {
     data_empty_all: '当前页面未检测到表格、下载链接或科研编号；也可划选页面文本后点击上方「导入选中文本」。',
     data_empty_workspace: '当前标签页工作区尚未导入文件。',
     data_backend_required: '「导入到工作区」和 Python 数据分析需要连接 Scholar Navis；当前仅可使用「定位」。',
+    data_scholar_disconnected: '当前未连接到 Scholar Navis（{url}）。请先启动软件桌面端或本地 API 服务后再导入/分析，目前可先使用「定位」。',
     data_filter_placeholder: '筛选下载链接、表格、编号或工作区文件...',
     btn_import_page_text: '采集正文',
     btn_import_page_text_title: '将当前网页正文与表格提取为 Markdown 并保存进工作区',
@@ -244,13 +245,24 @@ export const TRANSLATIONS = {
     privacy_footer_note: '点击同意后才会开始读取当前标签页结构或连接本地 Scholar Navis 服务。',
 
     // Errors
-    err_request_failed: '请求失败: {err}',
+    err_request_failed: '请求失败：{err}',
     err_apply_failed: '未能自动填入该字段',
-    err_clear_failed: '清空失败: {err}',
+    err_clear_failed: '清空失败：{err}',
     err_empty_response: 'AI 响应为空',
     err_not_http_dom: '未能读取当前网页 DOM，请确认当前标签页为常规 http/https 网页并重试。',
     err_create_sync_tab: '无法连接 Scholar Navis 创建同步标签页',
     err_scholar_gen_failed: 'Scholar Navis 生成失败',
+    err_scholar_disconnected: '未连接到 Scholar Navis（{url}）。请先启动 Scholar Navis 桌面端或本地 API 服务，并在「设置」中核对服务地址与端口。',
+    err_remote_disconnected: '无法连接到 AI 服务端点（{url}）。请检查网络连接或代理，并在「设置」中确认服务地址是否正确。',
+    err_scholar_auth: 'Scholar Navis 鉴权失败（HTTP 401/403）。请在扩展「设置」中填写与软件全局设置一致的 API Key。',
+    err_remote_auth: 'API Key 无效或无访问权限（HTTP 401/403）。请在「设置」中检查 API Key 配置。',
+    err_timeout: '请求超时，服务响应时间过长。请检查后端状态后重试。',
+    err_tab_restricted: '当前标签页为浏览器内置页或受限页面，无法读取网页内容。请切换到常规科研网页（http/https）或刷新页面后重试。',
+    err_unknown_generic: '发生未知异常，请稍后重试。',
+    btn_open_settings: '打开设置',
+    btn_retry_connect: '重新连接',
+    notice_reconnected: '已成功连接到 Scholar Navis',
+    notice_still_disconnected: '仍未检测到 Scholar Navis，请先启动软件桌面端或在「设置」中检查端口。',
   },
   en: {
     app_title: 'Scholar Navis Web Guide',
@@ -324,6 +336,7 @@ export const TRANSLATIONS = {
     data_empty_all: 'No downloadable datasets, tables, or accessions detected on this page. You can also select page text and click "Import Selection".',
     data_empty_workspace: 'No files imported into this tab workspace yet.',
     data_backend_required: 'Importing to workspace and Python analysis require Scholar Navis backend; only "Locate" is available in standalone mode.',
+    data_scholar_disconnected: 'Scholar Navis is not connected ({url}). Launch the desktop app or local API server to import or analyze files; "Locate" still works offline.',
     data_filter_placeholder: 'Filter downloads, tables, accessions, or workspace files...',
     btn_import_page_text: 'Capture Page',
     btn_import_page_text_title: 'Extract main article & tables as Markdown into workspace inputs/',
@@ -466,6 +479,17 @@ export const TRANSLATIONS = {
     err_not_http_dom: 'Cannot read DOM of this tab. Switch to a standard http/https page and retry.',
     err_create_sync_tab: 'Cannot connect to Scholar Navis to create a synced tab',
     err_scholar_gen_failed: 'Scholar Navis generation failed',
+    err_scholar_disconnected: 'Cannot connect to Scholar Navis ({url}). Launch the Scholar Navis desktop app (or local API server) and verify the URL/port in Settings.',
+    err_remote_disconnected: 'Cannot reach the AI endpoint ({url}). Check your network/proxy or verify the Base URL in Settings.',
+    err_scholar_auth: 'Scholar Navis authentication failed (HTTP 401/403). Enter the matching API Key in extension Settings.',
+    err_remote_auth: 'Invalid API Key or unauthorized access (HTTP 401/403). Please verify your API Key in Settings.',
+    err_timeout: 'Request timed out while waiting for the server. Please check the backend and try again.',
+    err_tab_restricted: 'This tab is a browser internal or restricted page. Switch to a regular http/https webpage or refresh the page and retry.',
+    err_unknown_generic: 'An unexpected error occurred. Please try again.',
+    btn_open_settings: 'Open Settings',
+    btn_retry_connect: 'Reconnect',
+    notice_reconnected: 'Connected to Scholar Navis.',
+    notice_still_disconnected: 'Scholar Navis is still unreachable. Launch the desktop app or verify the port in Settings.',
   },
 };
 
@@ -479,4 +503,75 @@ export function t(lang, key, vars = null) {
     }
   }
   return template;
+}
+
+const CONNECTION_ERR_RE =
+  /failed to fetch|networkerror|load failed|fetch failed|econnrefused|err_connection_refused|err_network|err_internet_disconnected|err_name_not_resolved|err_address_unreachable|stream disconnected|could not establish connection|extension context invalidated/i;
+const AUTH_ERR_RE =
+  /\b(401|403)\b|invalid or missing api key|authentication_error|unauthorized|invalid_api_key/i;
+const TIMEOUT_ERR_RE = /aborterror|timed?\s*out|\b504\b/i;
+const RESTRICTED_TAB_RE =
+  /receiving end does not exist|cannot access (?:a )?chrome:\/\/|cannot access contents of url|extensions gallery cannot be scripted|missing host permission/i;
+
+export function formatFriendlyError(
+  rawError,
+  { lang = 'auto', backend = 'scholar_navis', baseUrl = '' } = {}
+) {
+  const raw = String(
+    rawError instanceof Error ? rawError.message : rawError ?? ''
+  ).trim();
+  const isScholar = String(backend || 'scholar_navis') === 'scholar_navis';
+  const cleanUrl =
+    String(baseUrl || '').trim().replace(/\/+$/, '') ||
+    (isScholar ? 'http://127.0.0.1:48600' : 'API');
+
+  if (!raw || /^(unknown error|empty response)$/i.test(raw)) {
+    return {
+      text: isScholar
+        ? t(lang, 'err_scholar_disconnected', { url: cleanUrl })
+        : t(lang, 'err_unknown_generic'),
+      isConnectionError: isScholar,
+      isAuthError: false,
+    };
+  }
+
+  if (CONNECTION_ERR_RE.test(raw)) {
+    return {
+      text: t(lang, isScholar ? 'err_scholar_disconnected' : 'err_remote_disconnected', {
+        url: cleanUrl,
+      }),
+      isConnectionError: true,
+      isAuthError: false,
+    };
+  }
+
+  if (AUTH_ERR_RE.test(raw)) {
+    return {
+      text: t(lang, isScholar ? 'err_scholar_auth' : 'err_remote_auth'),
+      isConnectionError: false,
+      isAuthError: true,
+    };
+  }
+
+  if (TIMEOUT_ERR_RE.test(raw)) {
+    return {
+      text: t(lang, 'err_timeout'),
+      isConnectionError: false,
+      isAuthError: false,
+    };
+  }
+
+  if (RESTRICTED_TAB_RE.test(raw)) {
+    return {
+      text: t(lang, 'err_tab_restricted'),
+      isConnectionError: false,
+      isAuthError: false,
+    };
+  }
+
+  return {
+    text: raw,
+    isConnectionError: false,
+    isAuthError: false,
+  };
 }

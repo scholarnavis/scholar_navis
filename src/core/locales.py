@@ -111,6 +111,39 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "Download a self-contained R runtime": "下载独立的 R 运行时",
         "No usable R runtime was found": "没有可用的 R 运行时",
 
+        # ================= 工具环境页：Python 环境 =================
+        "Python Environment (Data Analysis)": "Python 环境（数据分析沙盒）",
+        "Detecting Python environment...": "正在检测 Python 环境…",
+        "Python path, e.g. C:\\Users\\you\\miniconda3\\python.exe (leave empty to auto-detect)":
+            "Python 路径，例如 C:\\Users\\you\\miniconda3\\python.exe（留空则自动探测或回退至内置环境）",
+        "Python path, e.g. /usr/bin/python3 or ~/miniconda3/bin/python (leave empty to auto-detect)":
+            "Python 路径，例如 /usr/bin/python3 或 ~/miniconda3/bin/python（留空则自动探测）",
+        "Select Python 3 executable": "选择 Python 3 可执行文件",
+        "Custom Python": "自定义 Python 解释器",
+        "System Python (auto-detected)": "本机系统 Python（自动探测）",
+        "Application Python (.venv)": "应用当前 Python 环境（.venv）",
+        "Bundled Fallback (stdlib + Biopython)": "冻结包内置回退环境（标准库 + Biopython）",
+        "Executable:": "解释器：",
+        "Detected packages:": "已检测到的数据分析包：",
+        "Standard library only": "仅标准库",
+        "Configured Python path is unavailable; fell back automatically.":
+            "已配置的 Python 路径不可用，已自动回退到可用解释器。",
+        "No system Python 3 was detected. Select a local Python / conda environment above to use numpy, pandas, or scipy.":
+            "未检测到本机 Python 3，当前使用内置回退环境。如需使用 numpy、pandas、scipy 等库，可在上方选择本机 Python 或 conda 解释器。",
+
+        # ================= 统一包列表组件（R / Python 共用） =================
+        "Installed packages:": "已安装包：",
+        "Installed R packages:": "已安装 R 包：",
+        "Installed Python packages:": "已安装 Python 包：",
+        "No packages detected": "未检测到已安装包",
+        "No R packages detected": "未检测到已安装 R 包",
+        "Filter by package name or version...": "按包名或版本号筛选…",
+        "Package": "包名",
+        "View all ({n})": "查看全部 ({n})",
+        "Hide list": "收起列表",
+        "{n} installed": "共 {n} 个",
+        "{n} packages": "共 {n} 个包",
+
         # ================= 设置页：获取全文 =================
         "Full-Text Retrieval": "获取全文",
         "A paper you hand over once is remembered by DOI and reused "

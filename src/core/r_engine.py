@@ -449,7 +449,64 @@ class REngine:
         """作废包检查缓存（装包/卸载后必须调用）。"""
         with self._cache_lock:
             self._package_cache.clear()
+            if hasattr(self, "_installed_packages_cache"):
+                self._installed_packages_cache.clear()
         logger.info("R package cache invalidated.")
+
+    def list_installed_packages(self, executable: str = "") -> list:
+        """列出当前 R 环境（含私有库与系统库）已安装的全部包与版本号。
+
+        返回按包名排序的 ``[(package, version), ...]``；结果按 ``(exe, library_signature)``
+        缓存，调用 :meth:`invalidate_packages` 后失效。
+        """
+        from src.core import r_env
+
+        exe = (executable or "").strip() or self.detect().get("executable", "")
+        if not exe:
+            return []
+
+        if not hasattr(self, "_installed_packages_cache"):
+            self._installed_packages_cache = {}
+
+        cache_key = (exe, r_env.library_signature())
+        with self._cache_lock:
+            cached = self._installed_packages_cache.get(cache_key)
+        if cached is not None:
+            return list(cached)
+
+        snippet = (
+            "ip <- installed.packages()[, c('Package', 'Version'), drop = FALSE];"
+            "if (nrow(ip) > 0) {"
+            "  ip <- ip[!duplicated(ip[, 1]), , drop = FALSE];"
+            "  cat(paste0(ip[, 1], '\\t', ip[, 2]), sep = '\\n')"
+            "}"
+        )
+        items: list = []
+        try:
+            proc = subprocess.run(
+                [exe, "--vanilla", "-e", snippet],
+                capture_output=True, text=True, timeout=60,
+                env=r_env.child_env(),
+                creationflags=no_window_flags(),
+            )
+            seen = set()
+            for line in (proc.stdout or "").splitlines():
+                if "\t" not in line:
+                    continue
+                name, _, ver = line.partition("\t")
+                name = name.strip()
+                ver = ver.strip()
+                if not name or name in seen:
+                    continue
+                seen.add(name)
+                items.append((name, ver))
+        except (OSError, subprocess.SubprocessError) as e:
+            logger.warning(f"Listing installed R packages failed: {e}")
+
+        items.sort(key=lambda pair: pair[0].lower())
+        with self._cache_lock:
+            self._installed_packages_cache[cache_key] = list(items)
+        return items
 
     def check_packages(self, packages, executable: str = "") -> dict:
         """批量检查 R 包是否已安装，返回 ``{包名: 是否可用}``。
@@ -574,6 +631,39 @@ class REngine:
             "After installation, specify the R path in Settings > R Environment, "
             "or add it to PATH."
         )
+
+
+#: 提示词优先展示的高频 R 绘图与生信分析包（仅输出本机实际已安装的子集，控制上下文体积）。
+HIGHLIGHT_R_PACKAGES = (
+    "ggplot2", "dplyr", "tidyr", "scales", "RColorBrewer",
+    "pheatmap", "ggrepel", "ggpubr", "viridis", "patchwork", "cowplot",
+    "ggsci", "stringr", "readr", "UpSetR", "igraph",
+    "DESeq2", "edgeR", "limma", "clusterProfiler", "Seurat",
+    "WGCNA", "ComplexHeatmap", "Biostrings", "GenomicRanges",
+    "ggtree", "circlize", "survival", "survminer", "vegan", "data.table",
+)
+
+
+def describe_r_runtime_for_prompt(max_packages: int = 16) -> str:
+    """生成给系统提示词使用的极简 R 运行时与已安装核心包摘要（无 R 时返回空串）。"""
+    eng = get_r_engine()
+    info = eng.detect()
+    if not info.get("available"):
+        return ""
+    ver = info.get("version") or ""
+    all_pkgs = eng.list_installed_packages()
+    ver_by_lower = {name.lower(): (name, pver) for name, pver in all_pkgs}
+    hits = []
+    for key in HIGHLIGHT_R_PACKAGES:
+        hit = ver_by_lower.get(key.lower())
+        if hit:
+            nm, pver = hit
+            hits.append(f"{nm} {pver}".strip())
+        if len(hits) >= max_packages:
+            break
+    total_note = f" ({len(all_pkgs)} total installed)" if all_pkgs else ""
+    pkg_text = ", ".join(hits) if hits else "base packages"
+    return f"R {ver}{total_note}; key pre-installed packages: {pkg_text}.".strip()
 
 
 # Module-level convenience singleton (mirrors DeviceManager usage).

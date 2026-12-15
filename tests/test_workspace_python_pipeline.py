@@ -405,6 +405,252 @@ class TestWorkspacePythonPipeline(unittest.TestCase):
                 bridge._chat_tool = prev_tool
                 bridge._dispatcher = prev_disp
 
+    def test_python_runtime_detection_custom_system_and_frozen_fallback(self):
+        import sys
+        from pathlib import Path
+
+        python_sandbox.clear_runtime_cache()
+        try:
+            # 1. Windows Store stub detection
+            self.assertTrue(
+                python_sandbox._is_windows_store_stub(
+                    r"C:\Users\alice\AppData\Local\Microsoft\WindowsApps\python3.exe"
+                )
+            )
+            self.assertFalse(
+                python_sandbox._is_windows_store_stub(r"C:\Users\alice\miniconda3\python.exe")
+            )
+
+            # 2. Custom valid Python interpreter wins over default
+            with mock.patch.object(
+                python_sandbox,
+                "_probe_python_executable",
+                return_value={
+                    "executable": "/opt/conda/bin/python",
+                    "version": "3.11.9",
+                    "packages": ["numpy", "pandas", "scipy", "Bio"],
+                },
+            ):
+                custom_rt = python_sandbox.resolve_python_runtime(
+                    custom_path="/opt/conda/bin/python", force_refresh=True
+                )
+            self.assertEqual(custom_rt["mode"], "custom")
+            self.assertEqual(custom_rt["version"], "3.11.9")
+            self.assertIn("pandas", custom_rt["packages"])
+            self.assertEqual(custom_rt["custom_path_error"], "")
+
+            argv_custom = python_sandbox.python_argv("/tmp/task.py", runtime=custom_rt)
+            self.assertIn("/opt/conda/bin/python", argv_custom)
+            self.assertNotIn("--run-python-sandbox", argv_custom)
+
+            # 3. Invalid custom path records error and falls back cleanly
+            with mock.patch.object(python_sandbox, "_probe_python_executable", return_value=None):
+                fb_rt = python_sandbox.resolve_python_runtime(
+                    custom_path="/nonexistent/python", force_refresh=True
+                )
+            self.assertEqual(fb_rt["mode"], "venv")
+            self.assertTrue(fb_rt["custom_path_error"])
+
+            # 4. Frozen build with working host Python -> selects 'system' mode and strips PyInstaller env
+            with (
+                mock.patch.object(sys, "frozen", True, create=True),
+                mock.patch.object(
+                    python_sandbox,
+                    "_discover_system_python_candidates",
+                    return_value=["/usr/bin/python3"],
+                ),
+                mock.patch.object(
+                    python_sandbox,
+                    "_probe_python_executable",
+                    return_value={
+                        "executable": "/usr/bin/python3",
+                        "version": "3.12.5",
+                        "packages": ["numpy", "pandas"],
+                    },
+                ),
+            ):
+                sys_rt = python_sandbox.resolve_python_runtime(custom_path="", force_refresh=True)
+            self.assertEqual(sys_rt["mode"], "system")
+            self.assertEqual(sys_rt["executable"], "/usr/bin/python3")
+
+            with mock.patch.dict(
+                os.environ,
+                {"PYTHONHOME": "/frozen/home", "LD_LIBRARY_PATH": "/frozen/lib", "LD_LIBRARY_PATH_ORIG": "/sys/lib"},
+                clear=False,
+            ):
+                cleaned = python_sandbox._clean_external_env()
+                self.assertNotIn("PYTHONHOME", cleaned)
+                self.assertEqual(cleaned.get("LD_LIBRARY_PATH"), "/sys/lib")
+
+            # 5. Frozen build with NO host Python -> falls back to bundled '--run-python-sandbox'
+            with (
+                mock.patch.object(sys, "frozen", True, create=True),
+                mock.patch.object(python_sandbox, "_discover_system_python_candidates", return_value=[]),
+            ):
+                bundled_rt = python_sandbox.resolve_python_runtime(custom_path="", force_refresh=True)
+            self.assertEqual(bundled_rt["mode"], "bundled")
+            argv_bundled = python_sandbox.python_argv("/tmp/task.py", runtime=bundled_rt)
+            self.assertIn("--run-python-sandbox", argv_bundled)
+
+            # 6. Prompt summary and ModuleNotFoundError actionable hint
+            prompt_note = python_sandbox.describe_runtime_for_prompt(custom_path="")
+            self.assertIn("Active Python sandbox:", prompt_note)
+            self.assertIn("plot_chart", prompt_note)
+
+            hint = python_sandbox.describe_failure(
+                1,
+                "Traceback:\nModuleNotFoundError: No module named 'pandas'\n",
+                runtime={"packages": ["Bio", "lxml"]},
+            )
+            self.assertIn("pandas", hint)
+            self.assertIn("Bio, lxml", hint)
+
+            # 7. build_app.py includes stdlib/Bio hidden imports for bundled fallback
+            build_src = Path("build_app.py").read_text(encoding="utf-8")
+            for mod in ('"runpy"', '"statistics"', '"Bio.SeqIO"'):
+                self.assertIn(mod, build_src)
+        finally:
+            python_sandbox.clear_runtime_cache()
+
+    def test_toolenv_python_environment_ui_section_builds(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtWidgets import QApplication, QScrollArea
+        from src.tools.toolenv_tool import ToolEnvTool
+        from src.ui.components.package_list_widget import PackageListWidget
+
+        app = QApplication.instance() or QApplication([])
+        self.assertIsNotNone(app)
+        panel = ToolEnvTool()
+        with mock.patch.object(panel, "init_toolenv_section", lambda: None):
+            widget = panel.get_ui_widget()
+        self.assertIsNotNone(widget)
+        self.assertIsInstance(getattr(panel, "_scroll", None), QScrollArea)
+        self.assertTrue(panel._scroll.widgetResizable())
+        self.assertEqual(panel._scroll.verticalScrollBarPolicy(), Qt.ScrollBarAsNeeded)
+        self.assertLessEqual(widget.minimumSizeHint().height(), 200)
+        self.assertTrue(hasattr(panel, "group_python"))
+        self.assertTrue(hasattr(panel, "lbl_python_status"))
+        self.assertTrue(hasattr(panel, "edit_python_path"))
+        self.assertIsInstance(getattr(panel, "pkg_list_r", None), PackageListWidget)
+        self.assertIsInstance(getattr(panel, "pkg_list_python", None), PackageListWidget)
+        self.assertGreater(panel.pkg_list_python.package_count(), 0)
+        self.assertIn("Python", panel.lbl_python_status.text())
+        widget.deleteLater()
+        app.processEvents()
+
+    def test_unified_package_list_widget_and_r_installed_packages_parser(self):
+        from PySide6.QtWidgets import QApplication
+        from src.core.r_engine import REngine
+        from src.ui.components.package_list_widget import PackageListWidget
+
+        app = QApplication.instance() or QApplication([])
+        self.assertIsNotNone(app)
+
+        # 1. Unified widget handles large package lists cleanly (collapsed by default, searchable by name & version)
+        w = PackageListWidget(title="Installed packages:")
+        many_pkgs = [(f"pkg_{i:03d}", f"1.{i}.0") for i in range(150)]
+        many_pkgs.append(("ggplot2", "3.5.1"))
+        many_pkgs.append(("biopython", "1.87"))
+        w.set_packages(many_pkgs, highlight=("ggplot2", "biopython"))
+
+        self.assertEqual(w.package_count(), 152)
+        self.assertFalse(w.is_expanded())
+        self.assertIn("ggplot2", w.lbl_summary.text())
+        self.assertIn("3.5.1", w.lbl_summary.text())
+
+        w.set_expanded(True)
+        self.assertTrue(w.is_expanded())
+        self.assertEqual(w.table.rowCount(), 152)
+        # Highlighted packages float to top
+        top_two = {w.table.item(0, 0).text(), w.table.item(1, 0).text()}
+        self.assertEqual(top_two, {"ggplot2", "biopython"})
+
+        # Filter by package name
+        w.edit_filter.setText("ggplot")
+        self.assertEqual(w.table.rowCount(), 1)
+        self.assertEqual(w.table.item(0, 1).text(), "3.5.1")
+
+        # Filter by version
+        w.edit_filter.setText("1.42.0")
+        self.assertEqual(w.table.rowCount(), 1)
+        self.assertEqual(w.table.item(0, 0).text(), "pkg_042")
+
+        w.apply_theme()
+        w.deleteLater()
+        app.processEvents()
+
+        # 2. REngine.list_installed_packages parses tab-separated output, dedupes, caches, and invalidates
+        eng = REngine()
+        fake_proc = mock.MagicMock(stdout="ggplot2\t3.5.1\ndplyr\t1.1.4\nggplot2\t3.4.0\n", stderr="", returncode=0)
+        with (
+            mock.patch.object(eng, "detect", return_value={"available": True, "executable": "/usr/bin/Rscript"}),
+            mock.patch("src.core.r_engine.subprocess.run", return_value=fake_proc) as m_run,
+        ):
+            first = eng.list_installed_packages()
+            second = eng.list_installed_packages()
+            self.assertEqual(first, [("dplyr", "1.1.4"), ("ggplot2", "3.5.1")])
+            self.assertEqual(second, first)
+            self.assertEqual(m_run.call_count, 1)
+            eng.invalidate_packages()
+            eng.list_installed_packages()
+            self.assertEqual(m_run.call_count, 2)
+
+        # 3. Tool prompts prioritize already-installed tools & packages (two-tier workflow)
+        from pathlib import Path
+        from src.core import plot_engine
+        from src.core.r_engine import describe_r_runtime_for_prompt
+
+        for pkg in ("ggsci", "stringr", "readr", "UpSetR"):
+            self.assertIn(pkg, plot_engine.ALLOWED_R_PACKAGES)
+
+        with (
+            mock.patch("src.core.r_engine.get_r_engine") as m_get,
+        ):
+            m_eng = mock.MagicMock()
+            m_eng.detect.return_value = {"available": True, "version": "4.4.1"}
+            m_eng.list_installed_packages.return_value = [
+                ("ggplot2", "3.5.1"),
+                ("DESeq2", "1.44.0"),
+                ("some_tiny_dep", "0.1.0"),
+            ]
+            m_get.return_value = m_eng
+            r_summary = describe_r_runtime_for_prompt()
+        self.assertIn("ggplot2 3.5.1", r_summary)
+        self.assertIn("DESeq2 1.44.0", r_summary)
+        self.assertNotIn("some_tiny_dep", r_summary)
+
+        py_note = python_sandbox.describe_runtime_for_prompt(custom_path="")
+        self.assertIn("ALWAYS prefer already-installed packages", py_note)
+        chat_tasks_src = Path("src/task/chat_tasks.py").read_text(encoding="utf-8")
+        self.assertIn("INSTALLED-FIRST TOOL & PACKAGE PREFERENCE (TWO-TIER WORKFLOW):", chat_tasks_src)
+        self.assertIn("check_installed_packages", chat_tasks_src)
+
+        # 4. check_installed_packages always-on tool queries cached Python/R packages cleanly
+        self.assertIn("check_installed_packages", ALWAYS_TOOL_KEYS)
+
+        class _DummyLLM:
+            model_name = "gpt-4o"
+            base_url = "https://api.openai.com/v1"
+            config_data = {"context_window": 128000}
+
+        class _DummySkillMgr:
+            def is_skill_available(self, _name):
+                return False
+
+        rt = AgentRuntime(
+            main_llm=_DummyLLM(),
+            skill_manager=_DummySkillMgr(),
+            mcp_manager=None,
+            tab_name="PkgCheck",
+            conversation_id="pkg-1",
+        )
+        res_json = rt._handle_check_installed_packages({"query": "biopython, numpy", "ecosystem": "python"})
+        res_data = json.loads(res_json)
+        self.assertEqual(res_data["status"], "success")
+        matched_names = {m["name"].lower() for m in res_data["python"]["matches"]}
+        self.assertIn("biopython", matched_names)
+        self.assertIn("numpy", matched_names)
+
 
 if __name__ == "__main__":
     unittest.main()

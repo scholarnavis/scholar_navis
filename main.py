@@ -9,6 +9,9 @@ if len(sys.argv) >= 3 and sys.argv[1] == "--run-python-sandbox":
     import runpy
 
     _script_path = sys.argv[2]
+    _cwd = os.getcwd()
+    if _cwd and _cwd not in sys.path:
+        sys.path.insert(0, _cwd)
     sys.argv = sys.argv[2:]
     runpy.run_path(_script_path, run_name="__main__")
     sys.exit(0)

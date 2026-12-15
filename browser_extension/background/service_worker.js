@@ -641,7 +641,16 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
           sendResponse({ ok: false, error: '无效的下载链接（仅支持 http/https）' });
           return;
         }
-        const dlRes = await fetch(msg.url, { credentials: 'include' });
+        let dlRes;
+        try {
+          dlRes = await fetch(msg.url, { credentials: 'include' });
+        } catch {
+          sendResponse({
+            ok: false,
+            error: '目标网页资源下载失败：无法访问该下载链接，请检查网络连接或在网页中手动下载后重试',
+          });
+          return;
+        }
         if (!dlRes.ok) {
           if (dlRes.status === 401 || dlRes.status === 403) {
             sendResponse({

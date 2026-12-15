@@ -15,6 +15,7 @@ from src.core.platform_env import is_windows
 from src.core.theme_manager import ThemeManager, strong_weight_css
 from src.ui.components.HoverRevealLineEdit import HoverRevealLineEdit
 from src.ui.components.combo import BaseComboBox
+from src.ui.components.package_list_widget import PackageListWidget
 
 logger = logging.getLogger("Settings.EnvSection")
 
@@ -35,6 +36,7 @@ class EnvSectionMixin:
         self.lbl_r_status = QLabel(tr("Detecting R environment..."))
         self.lbl_r_status.setTextInteractionFlags(Qt.TextSelectableByMouse)
         self.lbl_r_status.setTextFormat(Qt.RichText)
+        self.lbl_r_status.setWordWrap(True)
         layout.addWidget(self.lbl_r_status)
 
         # Path selection row
@@ -54,11 +56,19 @@ class EnvSectionMixin:
         path_layout.addWidget(self.btn_r_browse)
         layout.addLayout(path_layout)
 
+        # 统一的可折叠/可筛选 R 包列表（显示全部已安装包及版本号）
+        self.pkg_list_r = PackageListWidget(
+            self.group_r,
+            title=tr("Installed R packages:"),
+            empty_text=tr("No R packages detected"),
+        )
+        layout.addWidget(self.pkg_list_r)
+
         # 环境维护动作：把缺的包装进私有库，或在没有可用 R 时拉一个独立运行时。
         # 两者都以模态弹窗显示 R 的逐行输出，完成后再刷新本区块的状态。
         action_layout = QHBoxLayout()
         self.btn_r_recheck = QPushButton(tr("Refresh"))
-        self.btn_r_recheck.clicked.connect(self._refresh_r_status)
+        self.btn_r_recheck.clicked.connect(lambda: self._refresh_r_status(force_refresh=True))
         action_layout.addWidget(self.btn_r_recheck)
 
         self.btn_r_install = QPushButton(tr("Install missing packages"))
@@ -74,14 +84,17 @@ class EnvSectionMixin:
         self.layout.addWidget(self.group_r)
         self._refresh_r_status()
 
-    def _refresh_r_status(self):
+    def _refresh_r_status(self, *, force_refresh: bool = False):
         """Re-detect R and refresh the status display."""
         if not hasattr(self, 'lbl_r_status'):
             return
+        from src.core.plot_engine import ALLOWED_R_PACKAGES
         from src.core.r_engine import get_r_engine, R_DOWNLOAD_URL
 
         tm = ThemeManager()
         engine = get_r_engine()
+        if force_refresh:
+            engine.invalidate_packages()
         # Prefer the user-typed path; otherwise fall back to the configured path.
         custom = ""
         if hasattr(self, 'edit_r_path'):
@@ -93,6 +106,7 @@ class EnvSectionMixin:
         engine.set_custom_path(custom or None)
 
         info = engine.detect()
+        installed_r_pkgs = []
         if info.get("available"):
             status_color = tm.color("success")
             status_text = tr("R detected")
@@ -101,6 +115,10 @@ class EnvSectionMixin:
                 f"<b>{tr('Version:')}</b> R {info.get('version', tr('Unknown'))}"
             )
             detail += self._r_packages_html(engine)
+            try:
+                installed_r_pkgs = engine.list_installed_packages()
+            except Exception as exc:
+                logger.debug("Listing installed R packages skipped: %s", exc)
         else:
             status_color = tm.color("warning")
             status_text = tr("R not detected")
@@ -117,6 +135,8 @@ class EnvSectionMixin:
             f"{detail}</div>"
         )
         self.lbl_r_status.setText(html)
+        if hasattr(self, "pkg_list_r"):
+            self.pkg_list_r.set_packages(installed_r_pkgs, highlight=ALLOWED_R_PACKAGES)
         # Fill the placeholder with the detected path (only if not user-set).
         if info.get("available") and not self.edit_r_path.text().strip():
             self.edit_r_path.setPlaceholderText(info.get("executable", ""))
@@ -248,6 +268,122 @@ class EnvSectionMixin:
             self.widget, tr("Select Rscript executable"), "", filters)
         if path:
             self.edit_r_path.setText(path)
+
+    # ---------- Python environment (workspace analysis sandbox) ----------
+    def init_python_environment_section(self):
+        """Detect and configure the Python 3 interpreter used by ``run_workspace_python``."""
+        self.group_python = QGroupBox(tr("Python Environment (Data Analysis)"))
+        self.group_python.setObjectName("group_python")
+        layout = QVBoxLayout(self.group_python)
+
+        self.lbl_python_status = QLabel(tr("Detecting Python environment..."))
+        self.lbl_python_status.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.lbl_python_status.setTextFormat(Qt.RichText)
+        self.lbl_python_status.setWordWrap(True)
+        layout.addWidget(self.lbl_python_status)
+
+        path_layout = QHBoxLayout()
+        self.edit_python_path = QLineEdit()
+        if is_windows():
+            self.edit_python_path.setPlaceholderText(
+                tr("Python path, e.g. C:\\Users\\you\\miniconda3\\python.exe (leave empty to auto-detect)"))
+        else:
+            self.edit_python_path.setPlaceholderText(
+                tr("Python path, e.g. /usr/bin/python3 or ~/miniconda3/bin/python (leave empty to auto-detect)"))
+        saved_py = self.config.get_python_path()
+        if saved_py:
+            self.edit_python_path.setText(saved_py)
+        self.edit_python_path.editingFinished.connect(self._on_python_path_committed)
+        path_layout.addWidget(self.edit_python_path, stretch=1)
+
+        self.btn_python_browse = QPushButton(tr("Browse..."))
+        self.btn_python_browse.clicked.connect(self._on_browse_python_path)
+        path_layout.addWidget(self.btn_python_browse)
+
+        self.btn_python_recheck = QPushButton(tr("Refresh"))
+        self.btn_python_recheck.clicked.connect(lambda: self._refresh_python_status(force_refresh=True))
+        path_layout.addWidget(self.btn_python_recheck)
+        layout.addLayout(path_layout)
+
+        # 与 R 环境共用同一个可折叠/可筛选包列表组件，展示全部已安装 Python 包与版本号
+        self.pkg_list_python = PackageListWidget(
+            self.group_python,
+            title=tr("Installed Python packages:"),
+            empty_text=tr("Standard library only"),
+        )
+        layout.addWidget(self.pkg_list_python)
+
+        self.layout.addWidget(self.group_python)
+        self._refresh_python_status(force_refresh=False)
+
+    def _refresh_python_status(self, *, force_refresh: bool = False):
+        if not hasattr(self, "lbl_python_status"):
+            return
+        from html import escape as _escape
+        from src.core.python_sandbox import HIGHLIGHT_PYTHON_DIST_NAMES, resolve_python_runtime
+
+        tm = ThemeManager()
+        custom = self.edit_python_path.text().strip() if hasattr(self, "edit_python_path") else ""
+        info = resolve_python_runtime(custom_path=custom, force_refresh=force_refresh)
+        mode = info.get("mode", "venv")
+        mode_labels = {
+            "custom": tr("Custom Python"),
+            "system": tr("System Python (auto-detected)"),
+            "venv": tr("Application Python (.venv)"),
+            "bundled": tr("Bundled Fallback (stdlib + Biopython)"),
+        }
+        status_color = tm.color("warning") if info.get("custom_path_error") else (
+            tm.color("info") if mode == "bundled" else tm.color("success")
+        )
+        status_text = mode_labels.get(mode, mode)
+        parts = [
+            f"<b>{tr('Status:')}</b> <span style='color:{status_color};'>{_escape(status_text)}</span>",
+            f"<b>{tr('Executable:')}</b> <code>{_escape(info.get('executable', ''))}</code>",
+            f"<b>{tr('Version:')}</b> Python {_escape(info.get('version', tr('Unknown')))}",
+        ]
+        if info.get("custom_path_error"):
+            parts.append(
+                f"<span style='color:{tm.color('warning')};'>"
+                f"{_escape(tr('Configured Python path is unavailable; fell back automatically.'))}</span>"
+            )
+        elif mode == "bundled":
+            parts.append(
+                f"<span style='color:{tm.color('text_muted')};'>"
+                f"{_escape(tr('No system Python 3 was detected. Select a local Python / conda environment above to use numpy, pandas, or scipy.'))}"
+                f"</span>"
+            )
+
+        html = "<div style='font-size:13px; line-height:1.6;'>" + "<br>".join(parts) + "</div>"
+        self.lbl_python_status.setText(html)
+        if hasattr(self, "pkg_list_python"):
+            self.pkg_list_python.set_packages(
+                info.get("installed_packages") or [],
+                highlight=HIGHLIGHT_PYTHON_DIST_NAMES,
+            )
+        if not custom and info.get("executable") and hasattr(self, "edit_python_path"):
+            self.edit_python_path.setPlaceholderText(info.get("executable", ""))
+
+    def _on_python_path_committed(self):
+        from src.core.python_sandbox import clear_runtime_cache
+
+        val = self.edit_python_path.text().strip() if hasattr(self, "edit_python_path") else ""
+        self.config.set_python_path(val)
+        clear_runtime_cache()
+        self._refresh_python_status(force_refresh=True)
+
+    def _on_browse_python_path(self):
+        from src.ui.components.file_dialogs import open_file_name
+
+        if is_windows():
+            filters = "Python executable (python.exe;*.exe);;All Files (*)"
+        else:
+            filters = "Python executable (python3 python*);;All Files (*)"
+
+        path, _ = open_file_name(
+            self.widget, tr("Select Python 3 executable"), "", filters)
+        if path:
+            self.edit_python_path.setText(path)
+            self._on_python_path_committed()
 
     # ---------- Network ----------
     def init_network_section(self):

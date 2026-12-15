@@ -1039,6 +1039,43 @@ class ChatGenerationTask(BackgroundTask):
                     "If native function calling is unavailable, output exactly this JSON block and nothing else:\n"
                     "```json {\"name\": \"plot_chart\", \"arguments\": {\"chart_type\": \"bubble\", \"data\": \"[...]\", \"x\": \"...\", \"y\": \"...\"}} ```\n"
                 )
+            installed_local_lines = []
+            try:
+                from src.core.bioenv import resolver as _bio_resolver
+                with _bio_resolver._LOCK:
+                    cached_bio = sorted(
+                        {
+                            f"{loc.name}" + (f" ({loc.version})" if loc.version else "")
+                            for loc in _bio_resolver._CACHE.values()
+                            if getattr(loc, "name", "")
+                        }
+                    )
+                if cached_bio:
+                    installed_local_lines.append(
+                        f"- Already-installed local bioinformatics CLI tools: {', '.join(cached_bio)}."
+                    )
+            except Exception:
+                pass
+            try:
+                from src.core.r_engine import describe_r_runtime_for_prompt
+                r_summary = describe_r_runtime_for_prompt()
+                if r_summary:
+                    installed_local_lines.append(f"- Already-installed R runtime: {r_summary}")
+            except Exception:
+                pass
+            installed_pref_block = (
+                "INSTALLED-FIRST TOOL & PACKAGE PREFERENCE (TWO-TIER WORKFLOW):\n"
+                "1) Prioritize executing directly with ALREADY-INSTALLED local tools, Python packages "
+                "(`run_workspace_python`), and R plotting packages (`plot_chart`). Use `check_installed_packages` "
+                "on demand if you need to verify a niche R or Python package.\n"
+                "2) If none of the locally installed packages fit (e.g., specialized Bioconductor/R workflows "
+                "outside `plot_chart` such as DESeq2/Seurat/clusterProfiler, or uninstalled Python libraries), "
+                "do NOT pretend to run them and do NOT paste long scripts repeatedly in chat — write a complete, "
+                "reproducible, ready-to-run `.py` or `.R` script into `outputs/` via "
+                "`write_workspace_file(scope='output', ...)`, include its clickable `markdown_link`, and provide "
+                "exact install and run commands.\n"
+                + ("\n".join(installed_local_lines) + "\n\n" if installed_local_lines else "\n")
+            )
             dynamic_tool_prompt = (
                 f"TOOL UTILIZATION RULE:\n"
                 f"You have the following tools available for this query: {', '.join(tool_names)}.\n"
@@ -1046,6 +1083,7 @@ class ChatGenerationTask(BackgroundTask):
                 f"tool(s) you need. If the user asks for multi-dimensional data (e.g., metadata AND protein "
                 f"interactions), you MUST use multiple tools to fulfill ALL parts of the request. DO NOT skip "
                 f"required tools. DO NOT answer partially.\n\n"
+                f"{installed_pref_block}"
                 f"{focus_reminder}{plot_guard}"
             )
         else:
@@ -1068,6 +1106,12 @@ class ChatGenerationTask(BackgroundTask):
             else "1. NOTE ON LITERATURE TOOLS: Academic literature search tools are not enabled for this turn. Answer using the enabled tools, attached context, or state clearly if a live literature lookup is needed.\n"
         )
 
+        try:
+            from src.core.python_sandbox import describe_runtime_for_prompt
+            py_runtime_note = " " + describe_runtime_for_prompt()
+        except Exception:
+            py_runtime_note = ""
+
         system_prompt = (
             f"You are a Senior Research Scientist specializing in {domain}. "
             "Your goal is to provide high-density, evidence-based academic responses.\n\n"
@@ -1084,7 +1128,7 @@ class ChatGenerationTask(BackgroundTask):
             "4. FALLBACK TOOL CALLING (CRITICAL FOR REASONING MODELS): If your native function calling API is disabled (e.g., DeepSeek-R1), you MUST invoke tools manually by outputting exactly this JSON block in your response text: ```json {\"name\": \"tool_name\", \"arguments\": {\"arg\": \"value\"}} ```\n"
             "5. CROSS-DOMAIN FLEXIBILITY (CRITICAL): If the user's request matches the capability of ANY available tool (e.g., checking train tickets, weather, web search), you MUST use that tool to assist them, EVEN IF the request is not related to academic research.\n"
             "6. DIAGRAMS: use mermaid code blocks ONLY for non-data diagrams (flowcharts, architecture, relationships). Data-driven charts/plots (bubble, bar, scatter, volcano, heatmap, enrichment) must ALWAYS be rendered via the dedicated charting tool (plot_chart), never as plain text or a mermaid diagram.\n"
-            "7. WORKSPACE FILES & PYTHON SANDBOX (write_workspace_file / read_workspace_file / list_workspace_files / run_workspace_python): To keep context compact and deliver rich structured outputs, use relative paths in this conversation's sandboxed workspace. Use scope='scratch' for intermediate drafts or imported browser data ('inputs/...') and scope='output' for final deliverables (reports, curated tables, datasets, scripts). You can invoke `run_workspace_python` (cwd=scratch/<tab>/, write final outputs into os.environ['NAVIS_OUTPUT_DIR']) to clean, parse, statistically analyze, or transform tabular/sequence files, and include returned 'markdown_link' verbatim for output files.\n\n"
+            f"7. WORKSPACE FILES & PYTHON SANDBOX (write_workspace_file / read_workspace_file / list_workspace_files / run_workspace_python): To keep context compact and deliver rich structured outputs, use relative paths in this conversation's sandboxed workspace. Use scope='scratch' for intermediate drafts or imported browser data ('inputs/...') and scope='output' for final deliverables (reports, curated tables, datasets, scripts). You can invoke `run_workspace_python` (cwd=scratch/<tab>/, write final outputs into os.environ['NAVIS_OUTPUT_DIR']) to clean, parse, statistically analyze, or transform tabular/sequence files, and include returned 'markdown_link' verbatim for output files.{py_runtime_note}\n\n"
             "CLARIFYING QUESTIONS (ask_user TOOL)\n"
             "You can pause and ask the user ONE clarifying question with clickable options via the ask_user tool. "
             "Write the question and 2-6 concrete options in the user's language. NEVER ask when the request is "

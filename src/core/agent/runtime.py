@@ -709,6 +709,31 @@ _ALWAYS_TOOLS = {
             },
         },
     },
+    "check_installed_packages": {
+        "type": "function",
+        "function": {
+            "name": "check_installed_packages",
+            "description": (
+                "Check whether specific Python or R packages are installed locally (and their versions) "
+                "by keyword. Use on demand before assuming a niche package is available."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {
+                        "type": "string",
+                        "description": "Package name or comma-separated keywords (e.g. 'DESeq2, clusterProfiler' or 'scanpy').",
+                    },
+                    "ecosystem": {
+                        "type": "string",
+                        "enum": ["all", "python", "r"],
+                        "description": "Target runtime to search (default 'all').",
+                    },
+                },
+                "required": ["query"],
+            },
+        },
+    },
 }
 
 
@@ -2062,6 +2087,8 @@ class AgentRuntime:
             return self._handle_list_workspace_files(args)
         if name == "run_workspace_python":
             return self._handle_run_workspace_python(args)
+        if name == "check_installed_packages":
+            return self._handle_check_installed_packages(args)
 
         # 2. Local Skills (academic + bioinformatics + external) — zero latency.
         if self.skill_manager.is_skill_available(name):
@@ -2302,6 +2329,63 @@ class AgentRuntime:
                 str(e),
             )
             return json.dumps({"status": "error", "message": str(e)}, ensure_ascii=False)
+
+    def _handle_check_installed_packages(self, args: Dict) -> str:
+        args = args or {}
+        raw_query = str(args.get("query") or "").strip()
+        ecosystem = str(args.get("ecosystem") or "all").strip().lower()
+        if ecosystem not in ("all", "python", "r"):
+            ecosystem = "all"
+        terms = [t.strip().lower() for t in re.split(r"[,;\s]+", raw_query) if t.strip()]
+        if not terms:
+            return json.dumps({"status": "error", "message": "query must not be empty"}, ensure_ascii=False)
+
+        out: Dict[str, Any] = {"status": "success", "query": raw_query, "ecosystem": ecosystem}
+        if ecosystem in ("all", "python"):
+            try:
+                from src.core.python_sandbox import resolve_python_runtime
+
+                rt = resolve_python_runtime()
+                all_py = rt.get("installed_packages") or []
+                hits = [
+                    {"name": nm, "version": ver}
+                    for nm, ver in all_py
+                    if any(term in nm.lower() for term in terms)
+                ][:40]
+                out["python"] = {
+                    "mode": rt.get("mode", ""),
+                    "version": rt.get("version", ""),
+                    "total_installed": len(all_py),
+                    "matches": hits,
+                }
+            except Exception as e:
+                out["python"] = {"error": str(e), "matches": []}
+
+        if ecosystem in ("all", "r"):
+            try:
+                from src.core.r_engine import get_r_engine
+
+                eng = get_r_engine()
+                r_info = eng.detect()
+                if r_info.get("available"):
+                    all_r = eng.list_installed_packages()
+                    hits = [
+                        {"name": nm, "version": ver}
+                        for nm, ver in all_r
+                        if any(term in nm.lower() for term in terms)
+                    ][:40]
+                    out["r"] = {
+                        "available": True,
+                        "version": r_info.get("version", ""),
+                        "total_installed": len(all_r),
+                        "matches": hits,
+                    }
+                else:
+                    out["r"] = {"available": False, "matches": []}
+            except Exception as e:
+                out["r"] = {"available": False, "error": str(e), "matches": []}
+
+        return json.dumps(out, ensure_ascii=False)
 
     # ------------------------------------------------------------------ #
     #  Provenance tracking

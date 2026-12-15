@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import {
   SUPPORTED_LANG_PREFS,
   TRANSLATIONS,
+  formatFriendlyError,
   nextLanguagePref,
   normalizeLanguagePref,
   resolveLanguage,
@@ -33,4 +34,55 @@ test('language preference resolution, cycling, and variable interpolation work p
 
   assert.equal(t('zh', 'guide_step_badge', { cur: 2, total: 5 }), '步骤 2 / 5');
   assert.equal(t('en', 'guide_step_badge', { cur: 2, total: 5 }), 'Step 2 / 5');
+});
+
+test('formatFriendlyError turns raw fetch/network/auth/timeout/tab errors into actionable guidance', () => {
+  // 1. Scholar Navis disconnected (Failed to fetch / Stream disconnected)
+  const zhConn = formatFriendlyError('Failed to fetch', {
+    lang: 'zh',
+    backend: 'scholar_navis',
+    baseUrl: 'http://127.0.0.1:48600/',
+  });
+  assert.equal(zhConn.isConnectionError, true);
+  assert.equal(zhConn.isAuthError, false);
+  assert.match(zhConn.text, /未连接到 Scholar Navis/);
+  assert.match(zhConn.text, /127\.0\.0\.1:48600/);
+  assert.doesNotMatch(zhConn.text, /Failed to fetch/i);
+
+  const enConn = formatFriendlyError(new TypeError('Stream disconnected'), {
+    lang: 'en',
+    backend: 'scholar_navis',
+    baseUrl: 'http://127.0.0.1:48600',
+  });
+  assert.equal(enConn.isConnectionError, true);
+  assert.match(enConn.text, /Cannot connect to Scholar Navis/);
+
+  // 2. Remote OpenAI / Gemini unreachable
+  const remoteConn = formatFriendlyError('ERR_CONNECTION_REFUSED', {
+    lang: 'zh',
+    backend: 'openai',
+    baseUrl: 'https://api.example.com/v1',
+  });
+  assert.equal(remoteConn.isConnectionError, true);
+  assert.match(remoteConn.text, /无法连接到 AI 服务端点/);
+
+  // 3. Auth 401/403
+  const authErr = formatFriendlyError('Scholar Navis 连接失败 (401): Invalid or missing API Key', {
+    lang: 'zh',
+    backend: 'scholar_navis',
+  });
+  assert.equal(authErr.isAuthError, true);
+  assert.match(authErr.text, /鉴权失败/);
+
+  // 4. Timeout & restricted browser tab
+  const timeoutErr = formatFriendlyError('Request timed out after 30s', { lang: 'en' });
+  assert.match(timeoutErr.text, /timed out/i);
+
+  const tabErr = formatFriendlyError('Cannot access a chrome:// URL', { lang: 'zh' });
+  assert.match(tabErr.text, /浏览器内置页或受限页面/);
+
+  // 5. Already-friendly error passes through untouched
+  const customErr = formatFriendlyError('当前页面没有选中的文本', { lang: 'zh' });
+  assert.equal(customErr.isConnectionError, false);
+  assert.equal(customErr.text, '当前页面没有选中的文本');
 });
