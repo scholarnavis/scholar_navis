@@ -335,8 +335,15 @@ def describe_generation_params_for_prompt(
             f"  * Google Search Grounding (checkbox, combines with chat; auto-bypassed if a model forbids combining with function declarations): currently {_fmt('google_search_grounding', 'Disabled')}",
             f"  * Image Output Defaults -> Aspect Ratio (Auto / 1:1 / 16:9 / 9:16 / 4:3 / 3:4 / 3:2 / 2:3 / 21:9): currently {_fmt('image_aspect_ratio')}; Size (Auto / 1K / 2K / 4K): currently {_fmt('image_size')}",
             f"  * Video Output Defaults -> Aspect Ratio (Auto / 16:9 / 9:16): currently {_fmt('video_aspect_ratio')}; Resolution (Auto / 720p / 1080p / 4k): currently {_fmt('video_resolution')}; Duration (Auto / 4 / 5 / 6 / 8s): currently {_fmt('video_duration')}",
-            "- Per-request media overrides: When calling generate_image / generate_video tools in chat, you may also pass optional aspect_ratio, image_size, resolution, or seconds if requested by the user.",
         ])
+        try:
+            from src.core.feature_flags import MEDIA_GENERATION_TOOLS_ENABLED
+            if MEDIA_GENERATION_TOOLS_ENABLED:
+                lines.append(
+                    "- Per-request media overrides: When calling generate_image / generate_video tools in chat, you may also pass optional aspect_ratio, image_size, resolution, or seconds if requested by the user."
+                )
+        except Exception:
+            pass
     else:
         lines.append(
             "- Gemini-specific controls (Thinking Level/Budget, Top K, Media Resolution, Google Search Grounding, Image/Video Ratio & Resolution) appear in 'Global Settings -> LLM Generation API' automatically when switching Service Provider to Google Gemini."

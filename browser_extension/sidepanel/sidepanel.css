@@ -1930,3 +1930,56 @@ body {
   line-height: 1.45;
   color: var(--muted);
 }
+
+.fulltext-banner {
+  background: var(--accent-bg);
+  border-bottom: 1px solid var(--accent-border);
+  padding: 9px 11px;
+  flex-shrink: 0;
+}
+
+.fulltext-banner-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.fulltext-badge {
+  display: inline-flex;
+  align-items: center;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--primary);
+  color: #ffffff;
+}
+
+.fulltext-paper-title {
+  margin-top: 6px;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--text);
+  line-height: 1.35;
+}
+
+.fulltext-paper-meta {
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--text-secondary);
+  word-break: break-all;
+}
+
+.fulltext-banner-hint {
+  margin-top: 5px;
+  font-size: 11px;
+  color: var(--muted);
+  line-height: 1.4;
+}
+
+.fulltext-banner-actions {
+  display: flex;
+  gap: 6px;
+  margin-top: 7px;
+}

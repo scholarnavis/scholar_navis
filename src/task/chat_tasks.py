@@ -1065,11 +1065,11 @@ class ChatGenerationTask(BackgroundTask):
                 pass
             installed_pref_block = (
                 "INSTALLED-FIRST TOOL & PACKAGE PREFERENCE (TWO-TIER WORKFLOW):\n"
-                "1) Prioritize executing directly with ALREADY-INSTALLED local tools, Python packages "
-                "(`run_workspace_python`), and R plotting packages (`plot_chart`). Use `check_installed_packages` "
-                "on demand if you need to verify a niche R or Python package.\n"
+                "1) Prioritize executing directly with ALREADY-INSTALLED local tools and Python packages "
+                "(`run_workspace_python`, including matplotlib/seaborn data visualization). Use `check_installed_packages` "
+                "on demand if you need to verify a niche Python or R package.\n"
                 "2) If none of the locally installed packages fit (e.g., specialized Bioconductor/R workflows "
-                "outside `plot_chart` such as DESeq2/Seurat/clusterProfiler, or uninstalled Python libraries), "
+                "such as DESeq2/Seurat/clusterProfiler, or uninstalled Python libraries), "
                 "do NOT pretend to run them and do NOT paste long scripts repeatedly in chat — write a complete, "
                 "reproducible, ready-to-run `.py` or `.R` script into `outputs/` via "
                 "`write_workspace_file(scope='output', ...)`, include its clickable `markdown_link`, and provide "
@@ -1127,7 +1127,7 @@ class ChatGenerationTask(BackgroundTask):
             "3. SILENT EXECUTION: Never output your reasoning process for choosing a tool. YOU MUST USE THE NATIVE TOOL CALLING API FORMAT.\n"
             "4. FALLBACK TOOL CALLING (CRITICAL FOR REASONING MODELS): If your native function calling API is disabled (e.g., DeepSeek-R1), you MUST invoke tools manually by outputting exactly this JSON block in your response text: ```json {\"name\": \"tool_name\", \"arguments\": {\"arg\": \"value\"}} ```\n"
             "5. CROSS-DOMAIN FLEXIBILITY (CRITICAL): If the user's request matches the capability of ANY available tool (e.g., checking train tickets, weather, web search), you MUST use that tool to assist them, EVEN IF the request is not related to academic research.\n"
-            "6. DIAGRAMS: use mermaid code blocks ONLY for non-data diagrams (flowcharts, architecture, relationships). Data-driven charts/plots (bubble, bar, scatter, volcano, heatmap, enrichment) must ALWAYS be rendered via the dedicated charting tool (plot_chart), never as plain text or a mermaid diagram.\n"
+            "6. DIAGRAMS & DATA VISUALIZATION: use mermaid code blocks ONLY for non-data diagrams (flowcharts, architecture, relationships). Data-driven charts/plots (bubble, bar, scatter, volcano, heatmap, enrichment) should be generated via `run_workspace_python` (using matplotlib/seaborn and saving PNG/SVG figures into `NAVIS_OUTPUT_DIR`), never as plain text or a mermaid diagram.\n"
             f"7. WORKSPACE FILES & PYTHON SANDBOX (write_workspace_file / read_workspace_file / list_workspace_files / run_workspace_python): To keep context compact and deliver rich structured outputs, use relative paths in this conversation's sandboxed workspace. Use scope='scratch' for intermediate drafts or imported browser data ('inputs/...') and scope='output' for final deliverables (reports, curated tables, datasets, scripts). You can invoke `run_workspace_python` (cwd=scratch/<tab>/, write final outputs into os.environ['NAVIS_OUTPUT_DIR']) to clean, parse, statistically analyze, or transform tabular/sequence files, and include returned 'markdown_link' verbatim for output files.{py_runtime_note}\n\n"
             "CLARIFYING QUESTIONS (ask_user TOOL)\n"
             "You can pause and ask the user ONE clarifying question with clickable options via the ask_user tool. "
@@ -1560,7 +1560,11 @@ class ChatGenerationTask(BackgroundTask):
         req_data = dict(request or {})
         request_id = str(req_data.get("request_id") or "").strip() or f"ft_{uuid.uuid4().hex[:12]}"
         req_data["request_id"] = request_id
-        handle = fulltext_bridge.begin(self.conversation_id, request_id=request_id)
+        handle = fulltext_bridge.begin(
+            self.conversation_id,
+            request_id=request_id,
+            metadata=req_data,
+        )
         if handle is None:
             return False, "", "no conversation context"
         self._emit_state(TaskState.PROCESSING, -1, "", payload={

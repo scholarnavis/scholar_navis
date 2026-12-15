@@ -644,6 +644,7 @@ class DeveloperDialog(BaseDialog):
         self.btn_lit_refs = self._make_btn("Literature & Refs", self._test_literature_and_refs)
         self.btn_storage_cfg = self._make_btn("Storage & Config", self._test_storage_and_config)
         self.btn_tools_media = self._make_btn("Tools & Media", self._test_tools_and_media)
+        self.btn_bridge_mcp = self._make_btn("Bridge & MCP Server", self._test_bridge_and_mcp)
         self.btn_attach_reader = self._make_btn("Attachments & Reader",
                                                 self._test_attachments_and_reader)
         self.btn_hitl = self._make_btn("HITL & Cards", self._test_hitl_and_cards)
@@ -662,9 +663,9 @@ class DeveloperDialog(BaseDialog):
                                               self._show_welcome_dialog)
         self.content_layout.addLayout(self._button_grid(
             (self.btn_all, self.btn_lit_refs, self.btn_storage_cfg,
-             self.btn_tools_media, self.btn_attach_reader, self.btn_hitl, self.btn_chat_ui,
-             self.btn_render, self.btn_citeclick, self.btn_littrust, self.btn_toolsel,
-             self.btn_fulltext, self.btn_litellm_cfg, self.btn_welcome_dlg),
+             self.btn_tools_media, self.btn_bridge_mcp, self.btn_attach_reader, self.btn_hitl,
+             self.btn_chat_ui, self.btn_render, self.btn_citeclick, self.btn_littrust,
+             self.btn_toolsel, self.btn_fulltext, self.btn_litellm_cfg, self.btn_welcome_dlg),
             cols=4))
 
         # --- Output area（专属源码/日志输出控件：固定最大高度 + 独立滚动条、
@@ -2729,9 +2730,11 @@ class DeveloperDialog(BaseDialog):
         f_storage = executor.submit(self._run_buffered, self._test_storage_roundtrip)
         f_cfg = executor.submit(self._run_buffered, self._test_config_roundtrip)
         f_toolpool = executor.submit(self._run_buffered, self._test_tool_pool)
+        f_pyplot = executor.submit(self._run_buffered, self._test_python_plotting)
+        f_bridge_mcp = executor.submit(self._run_buffered, self._test_bridge_and_mcp)
         f_attach_pure = executor.submit(self._run_buffered, self._test_attachments_pure)
         bg_tasks = [
-            f_lit, f_storage, f_cfg, f_toolpool, f_attach_pure,
+            f_lit, f_storage, f_cfg, f_toolpool, f_pyplot, f_bridge_mcp, f_attach_pure,
         ]
 
         # 与后台池同步执行的主线程 UI 探针（含创建 QWidget / QTextDocument 的排版自检）
@@ -2837,8 +2840,9 @@ class DeveloperDialog(BaseDialog):
         self._test_config_roundtrip()
 
     def _test_tools_and_media(self):
-        """合并套件：工具池/技能门控 + 图片附件与错误映射管道。"""
+        """合并套件：工具池/技能门控 + 内置 Python 绘图出图 + 图片附件与错误映射管道。"""
         self._test_tool_pool()
+        self._test_python_plotting()
         self._test_image_pipeline()
 
     def _test_attachments_pure(self):
@@ -3013,8 +3017,11 @@ class DeveloperDialog(BaseDialog):
         try:
             import json
             import re
-            from src.core.agent.tool_pool import ALWAYS_TOOL_KEYS, build_tool_pool
-            from src.core.feature_flags import MCP_SERVER_TOOLS_ENABLED
+            from src.core.agent.tool_pool import ALWAYS_TOOL_KEYS, MEDIA_TOOL_KEYS, build_tool_pool
+            from src.core.feature_flags import (
+                MCP_SERVER_TOOLS_ENABLED,
+                MEDIA_GENERATION_TOOLS_ENABLED,
+            )
             from src.core.skill_manager import SkillManager
             from src.core.token_estimator import estimate_tokens
         except Exception as e:      # 导入失败要显示原因，而不是静默跳过
@@ -3086,6 +3093,28 @@ class DeveloperDialog(BaseDialog):
         check(not gate_off.has("mcp__fake__ping"),
               "gateway closed keeps the MCP tool unroutable")
 
+        # 1b. 通用媒体生成硬闸（默认关闭，聚焦科研核心工具池）+ R 绘图残留清理校验
+        media_on = build_tool_pool(skill_mgr, None, use_academic=False, academic_tags=None,
+                                   use_external=False, external_names=None, media_enabled=True)
+        media_off = build_tool_pool(skill_mgr, None, use_academic=False, academic_tags=None,
+                                    use_external=False, external_names=None, media_enabled=False)
+        check(all(media_on.has(k) for k in MEDIA_TOOL_KEYS),
+              f"media gate open exposes {list(MEDIA_TOOL_KEYS)}")
+        check(all(not media_off.has(k) for k in MEDIA_TOOL_KEYS),
+              "media gate closed withholds generate_image/generate_video")
+        check(all(full.has(k) == bool(MEDIA_GENERATION_TOOLS_ENABLED) for k in MEDIA_TOOL_KEYS),
+              f"default pool honors MEDIA_GENERATION_TOOLS_ENABLED={MEDIA_GENERATION_TOOLS_ENABLED}")
+        check(full.has("run_workspace_python") and full.has("check_installed_packages"),
+              "Python sandbox & package check tools present in always-on pool")
+        try:
+            from src.core import python_sandbox, web_guide_sync
+            py_prompt = python_sandbox.describe_runtime_for_prompt()
+            wg_instr = web_guide_sync.build_web_guide_instruction(True)
+            check("plot_chart" not in py_prompt and "plot_chart" not in wg_instr,
+                  "retired R plot_chart references removed from active prompts")
+        except Exception as e:
+            check(False, f"R cleanup prompt check failed: {e}")
+
         # 2. 恒驻工具：不随标签筛选消失
         missing = [key for key in ALWAYS_TOOL_KEYS if not full.has(key)]
         check(not missing,
@@ -3155,6 +3184,353 @@ class DeveloperDialog(BaseDialog):
             self._log(f"Tool pool FAILED ({failed} assertion(s)).", "FAIL")
         else:
             self._log("Tool pool OK.", "OK")
+
+    def _test_python_plotting(self):
+        """离线自检：内置 Python 沙盒（matplotlib Agg/SVG）真实出图与气泡内联预览。"""
+        self._log("=== Python Sandbox Plotting (matplotlib PNG/SVG) ===", "INFO")
+        failed = 0
+
+        def check(ok: bool, text: str):
+            nonlocal failed
+            if not ok:
+                failed += 1
+            self._log(text, "OK" if ok else "FAIL")
+
+        import json
+        import shutil
+        import uuid
+        from src.core import python_sandbox, workspace_files
+        from src.core.agent.runtime import AgentRuntime
+
+        cid = uuid.uuid4().hex
+        tab_name = "DevPyPlotTest"
+        try:
+            rt_info = python_sandbox.resolve_python_runtime(force_refresh=True)
+            pkgs = set(rt_info.get("packages") or [])
+            check(
+                "matplotlib" in pkgs,
+                f"matplotlib detected in Python sandbox ({rt_info.get('mode')}, py={rt_info.get('version')})",
+            )
+
+            emitted = []
+            rt = AgentRuntime.__new__(AgentRuntime)
+            rt.tab_name = tab_name
+            rt.conversation_id = cid
+            rt._record_provenance = lambda *_a, **_kw: None
+
+            plot_code = (
+                "import os\n"
+                "import matplotlib.pyplot as plt\n"
+                "out_dir = os.environ['NAVIS_OUTPUT_DIR']\n"
+                "fig, ax = plt.subplots(figsize=(4, 3), dpi=120)\n"
+                "ax.bar(['WT', 'OE-1', 'OE-2'], [1.0, 3.4, 4.8], color=['#64748b', '#0ea5e9', '#10b981'])\n"
+                "ax.set_ylabel('Relative Expression')\n"
+                "ax.set_title('Developer Plot Self-Test')\n"
+                "fig.tight_layout()\n"
+                "fig.savefig(os.path.join(out_dir, 'gene_expr.png'), dpi=150)\n"
+                "fig.savefig(os.path.join(out_dir, 'gene_expr.svg'))\n"
+                "plt.close(fig)\n"
+                "print('plot_done')\n"
+            )
+            raw_res = rt._handle_run_workspace_python(
+                {"code": plot_code, "timeout_seconds": 30},
+                emit_token=emitted.append,
+            )
+            res = json.loads(raw_res)
+            outs = res.get("produced_outputs") or []
+            by_rel = {o.get("relative_path"): o for o in outs}
+            png_item = by_rel.get("gene_expr.png")
+            svg_item = by_rel.get("gene_expr.svg")
+
+            check(
+                res.get("status") == "success" and "plot_done" in (res.get("stdout") or ""),
+                f"matplotlib sandbox script succeeded (rc={res.get('returncode')})",
+            )
+            png_ok = False
+            if png_item and os.path.isfile(png_item.get("local_path", "")):
+                with open(png_item["local_path"], "rb") as f:
+                    png_ok = f.read(8) == b"\x89PNG\r\n\x1a\n"
+            svg_ok = False
+            if svg_item and os.path.isfile(svg_item.get("local_path", "")):
+                with open(svg_item["local_path"], "r", encoding="utf-8", errors="ignore") as f:
+                    svg_ok = "<svg" in f.read(1024).lower()
+
+            check(
+                bool(png_item and png_item.get("is_image") and png_ok),
+                "high-DPI PNG figure rendered with valid PNG header & is_image=True",
+            )
+            check(
+                bool(svg_item and svg_item.get("is_image") and svg_ok),
+                "vector SVG figure rendered with valid <svg> header & is_image=True",
+            )
+            check(
+                len(emitted) == 1 and "<img src=\"file://" in emitted[0] and "gene_expr.png" in emitted[0],
+                "inline <img src='file://...'> emitted once for paired PNG+SVG (deduplicated)",
+            )
+        except Exception as e:
+            check(False, f"Python plotting self-test raised: {type(e).__name__}: {e}")
+        finally:
+            for sc in (workspace_files.SCOPE_SCRATCH, workspace_files.SCOPE_OUTPUT):
+                tdir = workspace_files.tab_dir(sc, tab_name, conversation_id=cid)
+                if os.path.isdir(tdir):
+                    shutil.rmtree(tdir, ignore_errors=True)
+
+        if failed:
+            self._log(f"Python plotting FAILED ({failed} assertion(s)).", "FAIL")
+        else:
+            self._log("Python plotting OK.", "OK")
+
+    def _test_bridge_and_mcp(self):
+        """离线自检：非 OA 浏览器全文回填桥接 + 标准 MCP Server（HTTP / stdio）。"""
+        self._log("=== Browser Full-Text Bridge & MCP Server ===", "INFO")
+        failed = 0
+
+        def check(ok: bool, text: str):
+            nonlocal failed
+            if not ok:
+                failed += 1
+            self._log(text, "OK" if ok else "FAIL")
+
+        # 1. Browser Non-OA Full-Text Bridge (pending -> submit -> wake waiter -> runtime ingest)
+        import uuid
+
+        temp_paths = []
+        test_cid = uuid.uuid4().hex
+        try:
+            from fastapi.testclient import TestClient
+            from src.api import api_server
+            from src.core import fulltext_bridge
+            from src.core.agent.runtime import AgentRuntime
+            from src.core.config_manager import ConfigManager
+            from src.core.evidence import EvidenceStore
+
+            api_key = str(ConfigManager().user_settings.get("api_server_key", "") or "").strip()
+            headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
+            client = TestClient(api_server.app)
+
+            req_id = f"ft_dev_{uuid.uuid4().hex[:6]}"
+            doi = "10.1038/s41586-026-00001-x"
+            title = "Developer Self-Test Non-OA Arabidopsis Pathway"
+            handle = fulltext_bridge.begin(
+                test_cid,
+                request_id=req_id,
+                metadata={"doi": doi, "title": title, "reason": "dev self-test"},
+            )
+            wait_box = {}
+
+            def _waiter():
+                wait_box["res"] = fulltext_bridge.wait(test_cid, handle, timeout=5.0)
+
+            wt = threading.Thread(target=_waiter, daemon=True)
+            wt.start()
+
+            r_pending = client.get(f"/api/chat/tabs/{test_cid}/fulltext/pending", headers=headers)
+            pend_items = (r_pending.json() or {}).get("pending") or []
+            check(
+                r_pending.status_code == 200
+                and len(pend_items) == 1
+                and pend_items[0].get("doi") == doi
+                and pend_items[0].get("request_id") == req_id,
+                f"GET /fulltext/pending exposes metadata (doi={doi})",
+            )
+
+            # Reject malformed PDF payload without waking waiter
+            r_bad = client.post(
+                f"/api/chat/tabs/{test_cid}/fulltext/submit",
+                headers=headers,
+                json={
+                    "request_id": req_id,
+                    "content_base64": "bm90LWEtcGRm",  # "not-a-pdf"
+                },
+            )
+            check(r_bad.status_code == 400 and fulltext_bridge.pending(test_cid, req_id),
+                  "invalid PDF header rejected (HTTP 400) while waiter stays alive")
+
+            # Submit authenticated page Markdown full text -> wakes waiter in-turn
+            article_body = (
+                "Methods: Arabidopsis thaliana Col-0 seedlings were grown at 22 C under 16h/8h "
+                "photoperiod. Quantitative RT-PCR showed a 4.8-fold induction of AtDREB2A "
+                "(n=12 biological replicates, p < 0.001, Student's t-test) after 6h drought stress. "
+                "RNA-seq libraries were sequenced on NovaSeq 6000 at 30 million paired-end reads."
+            )
+            r_sub = client.post(
+                f"/api/chat/tabs/{test_cid}/fulltext/submit",
+                headers=headers,
+                json={
+                    "request_id": req_id,
+                    "doi": doi,
+                    "title": title,
+                    "source_url": f"https://doi.org/{doi}",
+                    "content_text": article_body,
+                },
+            )
+            wt.join(timeout=3.0)
+            res_tuple = wait_box.get("res")
+            sub_data = r_sub.json() if r_sub.status_code == 200 else {}
+            delivered_path = str(sub_data.get("path") or "")
+            if delivered_path:
+                temp_paths.append(delivered_path)
+
+            check(
+                r_sub.status_code == 200
+                and sub_data.get("woke_waiter") is True
+                and isinstance(res_tuple, tuple)
+                and res_tuple[0] is True
+                and res_tuple[1] == delivered_path,
+                "POST /fulltext/submit delivers authenticated full text and wakes waiter in-turn",
+            )
+
+            # Verify AgentRuntime ingests browser-captured Markdown into EvidenceStore
+            if delivered_path and os.path.isfile(delivered_path):
+                ev_store = EvidenceStore()
+                rt = AgentRuntime.__new__(AgentRuntime)
+                rt.evidence_store = ev_store
+                rt.log_fn = lambda *_a, **_kw: None
+                pages, _meta = rt._load_user_pdf(delivered_path, {"doi": doi, "title": title})
+                verified = ev_store.verify_snippet(
+                    "4.8-fold induction of AtDREB2A (n=12 biological replicates, p < 0.001",
+                    doi=doi,
+                    title=title,
+                )
+                check(bool(pages) and verified is not None,
+                      "browser-captured full text indexed into verbatim EvidenceStore")
+
+            # Verify cancel endpoint
+            req2 = f"ft_dev_cancel_{uuid.uuid4().hex[:6]}"
+            h2 = fulltext_bridge.begin(test_cid, request_id=req2, metadata={"doi": "10.1000/skip"})
+            r_can = client.post(
+                f"/api/chat/tabs/{test_cid}/fulltext/cancel",
+                headers=headers,
+                json={"request_id": req2, "reason": "dev test skip"},
+            )
+            c_res = fulltext_bridge.wait(test_cid, h2, timeout=1.0)
+            check(
+                r_can.status_code == 200
+                and (r_can.json() or {}).get("cancelled") == 1
+                and c_res[0] is False,
+                "POST /fulltext/cancel cleanly wakes waiter with skipped status",
+            )
+        except Exception as e:
+            check(False, f"Full-text bridge self-test raised: {type(e).__name__}: {e}")
+        finally:
+            try:
+                from src.core import fulltext_bridge
+                fulltext_bridge.cancel_conversation(test_cid, message="dev cleanup")
+            except Exception:
+                pass
+            for p in temp_paths:
+                try:
+                    if os.path.isfile(p):
+                        os.remove(p)
+                except OSError:
+                    pass
+
+        # 2. Standard MCP Server (JSON-RPC 2.0 HTTP + stdio + native bridge tools)
+        try:
+            import io
+            import json
+            from fastapi.testclient import TestClient
+            from src.api import api_server, mcp_server
+            from src.core.config_manager import ConfigManager
+
+            api_key = str(ConfigManager().user_settings.get("api_server_key", "") or "").strip()
+            headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
+            client = TestClient(api_server.app)
+
+            r_info = client.get("/mcp", headers=headers)
+            info_data = r_info.json() if r_info.status_code == 200 else {}
+            check(
+                r_info.status_code == 200
+                and info_data.get("name") == "scholar-navis"
+                and int(info_data.get("tool_count") or 0) >= 6,
+                f"GET /mcp discovery ready (tools={info_data.get('tool_count')})",
+            )
+
+            r_init = client.post(
+                "/mcp",
+                headers=headers,
+                json={
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "initialize",
+                    "params": {"protocolVersion": "2025-03-26"},
+                },
+            )
+            init_res = (r_init.json() or {}).get("result") or {}
+            check(
+                r_init.status_code == 200
+                and init_res.get("protocolVersion") == "2025-03-26"
+                and "tools" in (init_res.get("capabilities") or {}),
+                "POST /mcp initialize handshake OK",
+            )
+
+            r_list = client.post(
+                "/mcp",
+                headers=headers,
+                json={"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
+            )
+            mcp_tools = ((r_list.json() or {}).get("result") or {}).get("tools") or []
+            mcp_names = [t.get("name") for t in mcp_tools]
+            required_bridge = {
+                "navis_list_local_fulltext",
+                "navis_read_local_fulltext",
+                "navis_list_browser_tabs",
+                "navis_list_workspace_files",
+                "navis_read_workspace_file",
+                "navis_verify_verbatim_evidence",
+            }
+            check(
+                required_bridge.issubset(set(mcp_names)) and len(mcp_names) == len(set(mcp_names)),
+                f"POST /mcp tools/list exposes all 6 bridge tools + academic pool ({len(mcp_names)} unique)",
+            )
+
+            r_call = client.post(
+                "/mcp",
+                headers=headers,
+                json={
+                    "jsonrpc": "2.0",
+                    "id": 3,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "navis_verify_verbatim_evidence",
+                        "arguments": {
+                            "source_text": (
+                                "In Gossypium hirsutum, GhMYB25-like regulates fiber initiation "
+                                "and increases lint yield by 18.4% across three field seasons (2024)."
+                            ),
+                            "snippet": "GhMYB25-like regulates fiber initiation and increases lint yield by 18.4%",
+                            "draft_text": "Studies show GhMYB25 increases lint yield by 18.4% in 2024.",
+                        },
+                    },
+                },
+            )
+            call_res = (r_call.json() or {}).get("result") or {}
+            call_payload = json.loads(((call_res.get("content") or [{}])[0]).get("text") or "{}")
+            check(
+                r_call.status_code == 200
+                and not call_res.get("isError")
+                and (call_payload.get("verbatim_check") or {}).get("verified") is True
+                and (call_payload.get("evidence_gate") or {}).get("unsupported_count") == 1,
+                "POST /mcp tools/call navis_verify_verbatim_evidence verified quote + flagged uncited draft",
+            )
+
+            # Verify stdio framing
+            in_buf = io.StringIO(
+                '{"jsonrpc":"2.0","id":10,"method":"ping"}\n'
+                '{"jsonrpc":"2.0","method":"notifications/initialized"}\n'
+            )
+            out_buf = io.StringIO()
+            mcp_server.run_stdio_server(stdin=in_buf, stdout=out_buf)
+            frames = [json.loads(ln) for ln in out_buf.getvalue().splitlines() if ln.strip()]
+            check(len(frames) == 1 and frames[0].get("id") == 10 and frames[0].get("result") == {},
+                  "MCP stdio JSON-RPC framing & notification silence OK")
+        except Exception as e:
+            check(False, f"MCP Server self-test raised: {type(e).__name__}: {e}")
+
+        if failed:
+            self._log(f"Bridge & MCP Server FAILED ({failed} assertion(s)).", "FAIL")
+        else:
+            self._log("Bridge & MCP Server OK.", "OK")
 
     @staticmethod
     def _resolve_main_llm_config(config):

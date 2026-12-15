@@ -226,8 +226,8 @@ def format_web_context_for_prompt(web_ctx: Optional[Dict[str, Any]]) -> str:
         "form/<select> parameters, locate downloadable datasets/tables, or continue a previous web task, "
         "ground your guidance in the real URLs, selectors, frame_ids, and <select> option values below. "
         "When data files have been imported into the conversation scratch workspace (`inputs/...`), inspect them "
-        "via `read_workspace_file` or process/analyze/filter them via `run_workspace_python` (writing deliverables "
-        "into `NAVIS_OUTPUT_DIR`), `plot_chart`, or enabled `bio_*` tools. "
+        "via `read_workspace_file` or process/analyze/visualize them via `run_workspace_python` (writing tables, "
+        "processed data, and matplotlib/seaborn figures into `NAVIS_OUTPUT_DIR`) or enabled `bio_*` tools. "
         "If a download URL or dataset page requires login/cookies or returns 401/403 from desktop fetchers, "
         "advise the user to click 'Import' / 'Capture Page' / 'Import Selection' in the browser extension's Data & Workspace drawer so the authenticated browser transfers it into `inputs/`. "
         "Only if the user asks for webpage navigation, menu locations, or form/<select> parameter guidance on this linked site, "
@@ -292,12 +292,12 @@ def build_web_guide_instruction(
         if lit_on and other_on:
             tool_scope = (
                 "You have access to Scholar Navis literature search, bio-databases, Python workspace runner "
-                "(`run_workspace_python`), R plotting (`plot_chart`), and workspace file tools. Use them whenever needed."
+                "(`run_workspace_python`, including data analysis and matplotlib/seaborn plotting), and workspace file tools. Use them whenever needed."
             )
         elif other_on and not lit_on:
             tool_scope = (
                 "You have access to Scholar Navis bioinformatics databases, web fetcher/search, Python workspace runner "
-                "(`run_workspace_python`), R plotting (`plot_chart`), and workspace file tools. Academic literature search "
+                "(`run_workspace_python`, including data analysis and matplotlib/seaborn plotting), and workspace file tools. Academic literature search "
                 "tools are intentionally DISABLED by the user for faster response — do NOT attempt literature search or fabricate paper citations."
             )
         else:

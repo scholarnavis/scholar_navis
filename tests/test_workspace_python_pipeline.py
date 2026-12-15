@@ -495,7 +495,8 @@ class TestWorkspacePythonPipeline(unittest.TestCase):
             # 6. Prompt summary and ModuleNotFoundError actionable hint
             prompt_note = python_sandbox.describe_runtime_for_prompt(custom_path="")
             self.assertIn("Active Python sandbox:", prompt_note)
-            self.assertIn("plot_chart", prompt_note)
+            self.assertIn("NAVIS_OUTPUT_DIR", prompt_note)
+            self.assertNotIn("plot_chart", prompt_note)
 
             hint = python_sandbox.describe_failure(
                 1,
@@ -650,6 +651,58 @@ class TestWorkspacePythonPipeline(unittest.TestCase):
         matched_names = {m["name"].lower() for m in res_data["python"]["matches"]}
         self.assertIn("biopython", matched_names)
         self.assertIn("numpy", matched_names)
+
+    def test_python_sandbox_matplotlib_plotting_and_inline_preview(self):
+        from src.ui.components.developer_dialog import DeveloperDialog
+
+        rt_info = python_sandbox.resolve_python_runtime(force_refresh=True)
+        self.assertIn("matplotlib", rt_info.get("packages") or [])
+        prompt_note = python_sandbox.describe_runtime_for_prompt()
+        self.assertIn("matplotlib", prompt_note)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            emitted = []
+            with mock.patch.object(workspace_files, "BASE_DIR", tmp):
+                rt = AgentRuntime.__new__(AgentRuntime)
+                rt.tab_name = "PyPlotUnit"
+                rt.conversation_id = "pyplot-unit-1"
+                rt._record_provenance = lambda *_a, **_kw: None
+
+                code = (
+                    "import os\n"
+                    "import matplotlib.pyplot as plt\n"
+                    "out = os.environ['NAVIS_OUTPUT_DIR']\n"
+                    "fig, ax = plt.subplots(figsize=(3, 2))\n"
+                    "ax.plot([1, 2, 3], [2, 5, 4])\n"
+                    "fig.savefig(os.path.join(out, 'trend.png'), dpi=120)\n"
+                    "fig.savefig(os.path.join(out, 'trend.svg'))\n"
+                    "fig.savefig(os.path.join(out, 'vector_only.svg'))\n"
+                    "plt.close(fig)\n"
+                )
+                raw = rt._handle_run_workspace_python(
+                    {"code": code, "timeout_seconds": 30},
+                    emit_token=emitted.append,
+                )
+                data = json.loads(raw)
+                self.assertEqual(data["status"], "success", data)
+                rels = {o["relative_path"]: o for o in data["produced_outputs"]}
+                self.assertTrue(rels["trend.png"]["is_image"])
+                self.assertTrue(rels["trend.svg"]["is_image"])
+                self.assertTrue(rels["vector_only.svg"]["is_image"])
+                # trend.png + trend.svg deduplicated to 1 inline preview; vector_only.svg also previewed
+                self.assertEqual(len(emitted), 2)
+                self.assertTrue(any("trend.png" in t and "<img src=\"file://" in t for t in emitted))
+                self.assertTrue(any("vector_only.svg" in t and "<img src=\"file://" in t for t in emitted))
+                self.assertFalse(any("trend.svg" in t for t in emitted))
+
+        # DeveloperDialog Python plotting self-check passes cleanly with zero FAILs
+        logs = []
+        dlg = DeveloperDialog.__new__(DeveloperDialog)
+        dlg._log = lambda msg, level="INFO": logs.append((level, msg))
+        dlg._test_python_plotting()
+        fails = [(lvl, msg) for lvl, msg in logs if lvl == "FAIL"]
+        self.assertEqual(fails, [], f"Python plotting self-check FAILs: {fails}")
+        self.assertTrue(any("Python plotting OK." in msg for _lvl, msg in logs))
 
 
 if __name__ == "__main__":

@@ -895,3 +895,71 @@ export async function requestChatCompletion(settings, messages, options = {}, fe
 
   throw new Error(`未知后端类型: ${cfg.backend}`);
 }
+
+// =========================================================================
+// Paywalled / Non-OA In-Turn Full-Text Bridge Endpoints
+// =========================================================================
+export async function fetchPendingFulltext(settings, tabId = null, fetchImpl = fetch) {
+  const cfg = { ...DEFAULT_LLM_SETTINGS, ...settings };
+  const base = trimSlash(cfg.scholarBaseUrl);
+  const url = tabId
+    ? `${base}/api/chat/tabs/${encodeURIComponent(tabId)}/fulltext/pending`
+    : `${base}/api/fulltext/pending`;
+  const res = await fetchImpl(url, {
+    headers: buildScholarHeaders(cfg, false),
+  });
+  if (!res.ok) {
+    throw new Error(`获取待补全文列表失败 (${res.status}): ${await readErrorBody(res)}`);
+  }
+  return res.json();
+}
+
+export async function submitScholarFulltext(settings, tabId, payload = {}, fetchImpl = fetch) {
+  const cfg = { ...DEFAULT_LLM_SETTINGS, ...settings };
+  const base = trimSlash(cfg.scholarBaseUrl);
+  const body = {
+    request_id: payload.requestId || null,
+    doi: payload.doi || '',
+    title: payload.title || '',
+    source_url: payload.sourceUrl || '',
+    filename: payload.filename || '',
+  };
+  if (payload.contentBase64 != null) {
+    body.content_base64 = payload.contentBase64;
+  } else if (payload.contentText != null) {
+    body.content_text = payload.contentText;
+  }
+  const res = await fetchImpl(
+    `${base}/api/chat/tabs/${encodeURIComponent(tabId)}/fulltext/submit`,
+    {
+      method: 'POST',
+      headers: buildScholarHeaders(cfg, true),
+      body: JSON.stringify(body),
+    }
+  );
+  if (!res.ok) {
+    throw new Error(`提交全文失败 (${res.status}): ${await readErrorBody(res)}`);
+  }
+  return res.json();
+}
+
+export async function cancelScholarFulltext(settings, tabId, options = {}, fetchImpl = fetch) {
+  const cfg = { ...DEFAULT_LLM_SETTINGS, ...settings };
+  const base = trimSlash(cfg.scholarBaseUrl);
+  const res = await fetchImpl(
+    `${base}/api/chat/tabs/${encodeURIComponent(tabId)}/fulltext/cancel`,
+    {
+      method: 'POST',
+      headers: buildScholarHeaders(cfg, true),
+      body: JSON.stringify({
+        request_id: options.requestId || null,
+        skip_all: Boolean(options.skipAll),
+        reason: options.reason || 'skipped from browser extension',
+      }),
+    }
+  );
+  if (!res.ok) {
+    throw new Error(`取消全文请求失败 (${res.status}): ${await readErrorBody(res)}`);
+  }
+  return res.json();
+}

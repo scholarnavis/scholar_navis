@@ -16,6 +16,15 @@ if len(sys.argv) >= 3 and sys.argv[1] == "--run-python-sandbox":
     runpy.run_path(_script_path, run_name="__main__")
     sys.exit(0)
 
+# Headless standard MCP Server (stdio JSON-RPC 2.0 for Claude Code / Cursor / Antigravity).
+# Runs without loading Qt or acquiring the GUI single-instance lock.
+if len(sys.argv) >= 2 and sys.argv[1] == "--mcp-server":
+    os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
+    from src.api.mcp_server import run_stdio_server
+
+    run_stdio_server()
+    sys.exit(0)
+
 # 冻结产物里 LiteLLM 的远程 cost map 可能在导入期卡住 10s+（网络/SSL 握手）。
 # 强制使用随包携带的本地 backup，之后由后台任务拉官方表并合并，启动不被网络阻塞。
 os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")

@@ -13,13 +13,18 @@
 
 ## 1. 项目概览
 
-Scholar Navis 是一个基于 PySide6 的本地化学术研究与文献工具桌面应用，面向计算生物学与分子植物科学。核心能力是本地/OA 与非 OA 文献检索、13+ 生物与化学数据库自然语言调用、证据链与引用核对，以及一个可脱离 GUI 运行的 OpenAI 兼容 HTTP API 与浏览器扩展双向联动。
+Scholar Navis 是一个面向计算生物学与分子植物科学的本地化学术研究工作台、认证态浏览器副驾与标准 MCP Server。当前版本聚焦四条核心垂直主线（外围已下线 R 绘图工具池，通用 AI 生图/文生视频由 `feature_flags.MEDIA_GENERATION_TOOLS_ENABLED = False` 硬闸默认冻结）：
+
+1. **浏览器扩展（Chrome/Edge MV3）引导与认证态采数闭环**：动态索引复杂生信数据库菜单/表单/iframe（适配 Drupal/Tripal 等），Shadow DOM 高亮引导与一键填值；复用用户浏览器 Cookie 抓取受保护数据集/表格/序列与正文直达沙盒工作区（`scratch/<tab>/inputs/`）。
+2. **OA + 非 OA 机构全文同轮续跑与逐字证据门禁**：6 源文献聚合 + 上下文预算感知并行子 Agent 逐字筛选（`literature_batcher.py`）；付费墙论文触发 `fulltext_bridge` 同轮挂起，支持桌面弹窗或浏览器扩展一键提交认证态 PDF / 期刊正文 Markdown 唤醒续跑并持久化关联（`fulltext_store`），全部引用经 `EvidenceStore` 逐字校验与 `evidence_gate` 门禁审计。
+3. **25 个原生生信/学术工具 + 开箱即用内置 Python（`matplotlib`）沙盒**：零延迟调用 NCBI + 13 个生物/化学数据库；沙盒内置 `matplotlib`（Agg/SVG）、`pillow`、`numpy`、`pandas`、`scipy`、`Biopython`，输出到 `NAVIS_OUTPUT_DIR` 的 PNG/SVG 图表自动去重并内联呈现在聊天气泡与扩展抽屉中。
+4. **标准 MCP Server（`--mcp-server` stdio + `/mcp` HTTP）**：将 25 个学术/生信工具、本地非 OA 全文 PDF 库、浏览器采数工作区与逐字证据校验暴露给 Claude Code / Cursor / Antigravity 等外部 Agent。
 
 - Python 版本：3.12（`pyproject.toml` 限定 `>=3.12, <3.13`）
 - 依赖管理：uv，`required-version = ">=0.13.0"`
-- 入口：`main.py`（GUI 与 `--api-server` 两种模式）
-- 打包：`build_app.py`（Linux 出源码包，Windows/macOS 出 PyInstaller 冻结包）
-- 自动化测试：`tests/` 按模块拆分的 `unittest` 套件（见下文「快速修改与分级校验约定」）
+- 入口：`main.py`（GUI、`--api-server` 与零 Qt `--mcp-server` 三种模式，另含冻结包 `--run-python-sandbox`）
+- 打包：`build_app.py`（Linux 出源码包，Windows/macOS 出 PyInstaller 冻结包，已内置 `matplotlib` Agg/SVG 与 `src.api.mcp_server` 收集）
+- 自动化测试：`tests/` 按模块拆分的 `unittest` 套件（51 项）+ `browser_extension/tests/` Node.js 套件（32 项）
 
 ---
 
@@ -29,7 +34,7 @@ Scholar Navis 是一个基于 PySide6 的本地化学术研究与文献工具桌
 main.py              应用入口，启动链与单实例锁
 build_app.py         打包与发布
 AGENTS.md            本文件
-README.md            对外说明与平台依赖
+README.md / README_zh.md  对外中英文说明、核心能力与平台依赖
 pyproject.toml       依赖、uv 配置、安全下限
 src/core/            无 UI 的核心逻辑
 src/core/academic/   LLM 可直接调用的学术与生物数据工具
@@ -72,7 +77,7 @@ browser_extension/   Chrome/Edge MV3 科研网页操作引导扩展（Side Panel
 | `email_check.py` | 邮箱校验，满足 NCBI 邮箱要求 | `verify_email_robust` |
 | `safe_io.py` | 文件读写基础设施的唯一实现：原子写（临时文件 + fsync + 替换）、损坏文件隔离、不可信来源的安全落盘 | `atomic_write_json`、`quarantine_corrupt`、`ensure_within`、`safe_child_name` |
 | `workspace_files.py` | 对话级沙盒文件读写唯一入口：结果文件 `outputs/<标签名>/` 与中间草稿 `scratch/<标签名>/` 隔离，严格禁止绝对路径、`..` 与符号链接逃逸，输出可直接点击的 `file://` 链接 | `write_file`、`read_file`、`list_files`、`resolve_sandbox_path`、`import_file` |
-| `python_sandbox.py` | 对话级沙盒 Python 3 子进程执行器：资源上限与 `ulimit`、私有 `TMPDIR`、在 `scratch/<标签名>/` 运行并扫描 `NAVIS_OUTPUT_DIR` 新产出返回 `markdown_link`（兼容冻结包 `--run-python-sandbox`） | `run_workspace_python` |
+| `python_sandbox.py` | 对话级沙盒 Python 3 子进程执行器：资源上限与 `ulimit`、私有 `TMPDIR`、无头 `MPLBACKEND=Agg`；内置 `matplotlib`/`pillow`/`numpy`/`pandas`/`scipy`/`Biopython` 并探测本机生信包，在 `scratch/<标签名>/` 运行后扫描 `NAVIS_OUTPUT_DIR` 新产出标注 `is_image` 与 `markdown_link`，由 `AgentRuntime` 自动同 stem 去重内联渲染进聊天气泡（兼容冻结包 `--run-python-sandbox`） | `run_workspace_python`、`resolve_python_runtime`、`describe_runtime_for_prompt` |
 | `workspace_gc.py` | `scholar_workspace` 过期内容的保留策略与清理：证据链 TTL、未引用资产（按 `asset_links` 判定）、迁移备份、旧快照、AI 中间目录 `scratch/` TTL、Chromium 缓存（不动 `outputs/`）。启动后台执行并节流，删除失败只降级为日志 | `collect`、`run_in_background`、`policy` |
 
 ### 3.2 配置、密钥与开关
@@ -88,7 +93,7 @@ browser_extension/   Chrome/Edge MV3 科研网页操作引导扩展（Side Panel
 | `encryption_service.py` | 加解密，生产用途只剩口令型配置导入导出，其余为带删除条件的兼容层 | `SystemEncryptionService` |
 | `skill_store.py` | 外部技能源码读写口径，现行明文 `.py`，兼容只读 `.enc` | `read_skill_source` |
 | `security_analyzer.py` | AST 静态给技能脚本打分。注意：当前无任何 import 引用，实际生效的是 `ui/components/dialogs/mcp_skill_dialogs.py` 内的同名类，改动前先确认是否死代码 | `SkillSecurityAnalyzer` |
-| `feature_flags.py` | 界面功能开关唯一来源，关闭只隐藏入口不改管线；`MCP_SERVER_TOOLS_ENABLED` 是例外，前后端同时拒绝外部 MCP 工具 | `TOOLS_FILTER_CHAT_ENABLED`、`MCP_SERVER_TOOLS_ENABLED` 等常量 |
+| `feature_flags.py` | 界面功能开关与工具池硬闸唯一来源：关闭界面开关只隐藏入口不改管线；`MCP_SERVER_TOOLS_ENABLED` 与 `MEDIA_GENERATION_TOOLS_ENABLED`（默认关闭，冻结通用生图/文生视频工具以聚焦科研主线）前后端同时生效 | `TOOLS_FILTER_CHAT_ENABLED`、`MCP_SERVER_TOOLS_ENABLED`、`MEDIA_GENERATION_TOOLS_ENABLED` |
 
 ### 3.3 LLM、模型能力与本地推理
 
@@ -108,7 +113,7 @@ browser_extension/   Chrome/Edge MV3 科研网页操作引导扩展（Side Panel
 |---|---|---|
 | `pdf_text.py` | PDF 正文抽取唯一实现，markdown 失败降级按页纯文本 | `extract_pdf`、`probe_pdf` |
 | `fulltext_store.py` | DOI 与本地 PDF 关联表，指纹与内容双级校验，校验失败即解除关联 | `resolve`、`link`、`unlink` |
-| `fulltext_bridge.py` | 「同轮等待」通道：Agent 请求全文后挂起，UI 入库后回填，模型带全文续跑同一轮 | `begin`、`wait`、`signal` |
+| `fulltext_bridge.py` | 「同轮等待」通道：Agent 请求全文后挂起并登记论文元数据，支持桌面端弹窗或浏览器扩展经 HTTP API（`/api/chat/tabs/{tab_id}/fulltext/submit`）回填 PDF 或认证页全文后同轮续跑，外部解决时桌面端弹窗自动关闭 | `begin`、`wait`、`signal`、`list_pending`、`get_pending` |
 | `fulltext_samples.py` | 开发者模式取全文自检的样例来源 | `resolve_samples` |
 | `attachment_parser.py` | 聊天附件解析的唯一实现：PDF / DOCX / 文本，含体积页数上限、编码探测、内容指纹缓存与过期清扫；同一文件按路径加锁去重，`prewarm` 在选完附件的空档提前解析 | `extract`、`prewarm`、`trim_total`、`cache_root` |
 
@@ -194,7 +199,8 @@ browser_extension/   Chrome/Edge MV3 科研网页操作引导扩展（Side Panel
 | 文件 | 作用 | 关键入口 |
 |---|---|---|
 | `runtime.py` | Agent 主循环，驱动多轮工具调用、分派、引用收集、流式出图、文生视频、上下文溢出降级。分派顺序为内置工具、本地 Skill、MCP；媒体生成走 `_media_llm(capability)`：主模型在 LiteLLM 元数据里支持该能力就用主模型（保证产物接回主对话），否则用设置里的多模态 provider，未配置再回落主模型；调用出错时 `_generate_media` 换多模态模型重试一次 | `AgentRuntime.run` |
-| `tool_pool.py` | 一次请求的工具池组装：学术工具（按合并后的核心分类筛选）→ 恒驻工具（`generate_image` / `generate_video` / `ask_user` / `suggest_follow_ups` / `cite_references` / `request_fulltext` / 工作区文件工具）。`ChatGenerationTask` 与开发者页 Tool Pool 自检共用，顺序即模型看到的顺序，调整它属于行为改动 | `build_tool_pool`、`ToolPool` |
+| `tool_pool.py` | 一次请求的工具池组装：学术工具（按合并后的核心分类筛选）→ 科研常驻工具（`ask_user` / `suggest_follow_ups` / `cite_references` / `request_fulltext` / 工作区文件与 `run_workspace_python` / `check_installed_packages`）；`generate_image` / `generate_video` 受 `MEDIA_GENERATION_TOOLS_ENABLED` 硬闸控制默认不进池。`ChatGenerationTask` 与开发者页 Tool Pool 自检共用，顺序即模型看到的顺序，调整它属于行为改动 | `build_tool_pool`、`ToolPool`、`ALWAYS_TOOL_KEYS`、`MEDIA_TOOL_KEYS` |
+| `literature_batcher.py` | 上下文预算感知的并行文献子 Agent 筛选器：将大批量检索结果分批并行审读、抽取 10–40 词逐字引文与 `needs_fulltext` 标记，并用权威记录重锚定 DOI / `citation_token` | `review_literature_results`、`derive_batch_limits` |
 | `planner.py` | 意图分析与语义聚焦提示，不裁剪工具 | `IntentPlanner.plan` |
 | `decomposer.py` | 深度模式拆分子任务 | `TaskDecomposer.decompose` |
 | `synthesizer.py` | 深度模式合成多路子任务结果并包装引用 | `Synthesizer.synthesize` |
@@ -249,7 +255,7 @@ browser_extension/   Chrome/Edge MV3 科研网页操作引导扩展（Side Panel
 
 三个高风险大文件的边界：
 
-- `developer_dialog.py` 是测试工装，不是产品 UI，由 About 页版本号连点 5 次进入。自检按钮按组登记（`_btn_groups`），列数在 `resizeEvent` 里按内容区实际宽度重算，上限由 `_button_grid(cols=)` 指定；对话框最小宽度只保证最宽单个按钮放得下，不要再用 `setFixedWidth` 锁宽。它直接 import 任务层做真实链路验证，任何 core 或 task 的接口改名都会在这里集中报错。`Tool Pool` 是纯内存自检（进 Run All，断言 MCP 闸门、恒驻工具、描述口径与 token 预算），`AI: Tool Selection` 会真实调用主模型核对工具路由（8 次小请求，独立按钮），`LiteLLM Model Config` 打开只读的模型检索窗口（表版本/条目数行 + 名称搜索候选 + 单模型完整能力条目），不写日志。输出区的复制与保存都经 `_log_bundle_text` 附带版本、平台与模型摘要，面板本身只显示日志。面板输出的落点只有 `_log` 一处：既写面板，也以 DEBUG 等级镜像到 `DeveloperMode` 日志（日志文件与系统日志面板）；每次点按钮都经 `_run_action` 先清空上一次输出
+- `developer_dialog.py` 是测试工装，不是产品 UI，由 About 页版本号连点 5 次进入。自检按钮按组登记（`_btn_groups`），列数在 `resizeEvent` 里按内容区实际宽度重算，上限由 `_button_grid(cols=)` 指定；对话框最小宽度只保证最宽单个按钮放得下，不要再用 `setFixedWidth` 锁宽。它直接 import 任务层做真实链路验证，任何 core 或 task 的接口改名都会在这里集中报错。`Tool Pool`（含 `MCP_SERVER_TOOLS_ENABLED` 与 `MEDIA_GENERATION_TOOLS_ENABLED` 硬闸及 R 绘图残留清理检查）、`_test_python_plotting`（内置 `matplotlib` 真出 PNG+SVG 与内联去重预览，归属 `Tools & Media`）与 `Bridge & MCP Server`（非 OA 全文 HTTP 桥接 + 标准 MCP HTTP/stdio 端到端校验）均纳入 `Run All` 并发套件；`AI: Tool Selection` 会真实调用主模型核对工具路由（8 次小请求，独立按钮），`LiteLLM Model Config` 打开只读的模型检索窗口（表版本/条目数行 + 名称搜索候选 + 单模型完整能力条目），不写日志。输出区的复制与保存都经 `_log_bundle_text` 附带版本、平台与模型摘要，面板本身只显示日志。面板输出的落点只有 `_log` 一处：既写面板，也以 DEBUG 等级镜像到 `DeveloperMode` 日志（日志文件与系统日志面板）；每次点按钮都经 `_run_action` 先清空上一次输出
 - `chat_bubble.py` 只管一条消息怎么显示以及交互后发什么信号，不做存储、不发网络请求、不定义卡片协议，但建卡逻辑仍在其中。
 - `text_formatter.py` 是无状态排版管线，改动会同时影响聊天气泡、文本查看器、Markdown 导出三条链路。
 
@@ -287,7 +293,8 @@ browser_extension/   Chrome/Edge MV3 科研网页操作引导扩展（Side Panel
 ## 9. src/services 与 src/api
 
 - `src/services/file_service.py`：纯静态工具，打开文件、定位目录、读取 docx 与文本。注意其文本解析与 `chat_tasks.py` 内的附件解析是两份重复实现，属待清理点。
-- `src/api/api_server.py`：FastAPI 应用，OpenAI 兼容外壳加本家扩展。直接在 `threading.Thread` 里跑 `ChatGenerationTask`，再把内部 token 流翻译成 SSE。鉴权在 `api_server_key` 为空时不校验。
+- `src/api/api_server.py`：FastAPI 应用，OpenAI 兼容外壳 + 浏览器扩展同步/工作区导入 + 非 OA 全文回填桥接（`/api/fulltext/pending`、`/api/chat/tabs/{tab_id}/fulltext/{pending,submit,cancel}`）+ 标准 MCP Streamable HTTP 端点（`GET/POST /mcp`）。鉴权在 `api_server_key` 为空时不校验。
+- `src/api/mcp_server.py`：标准 MCP Server（JSON-RPC 2.0，支持 `main.py --mcp-server` 零 Qt stdio 传输与 `api_server.py` `/mcp` HTTP 传输），供 Claude Code / Cursor / Antigravity 等外部 Agent 调用 Scholar Navis 的 25 个原生生信/学术工具、本地非 OA 全文 PDF 库（`navis_*_local_fulltext`）、浏览器采数工作区（`navis_*_workspace_file*`）及逐字证据校验（`navis_verify_verbatim_evidence`）。
 - `src/api/api_diagnostic_tool.py`：独立 CLI 自测脚本，含端点健康检查与 SSE 对话回放，可作手工验证入口。
 - API 模式只能通过 `main.py --api-server` 启动，GUI 内无开关，且与 GUI 共享单实例锁。
 
@@ -316,7 +323,8 @@ browser_extension/   Chrome/Edge MV3 科研网页操作引导扩展（Side Panel
 | 扩展名分类 | `file_types.py` | 引用路由、附件校验、查看器三方共用 |
 | 提示词规则块 | `prompt_rules.py` | 其他提示词只能拼装常量；模型可见的系统提示词一律纯文本，不用 `#`、`**` 等 Markdown 标记 |
 | 模型每步可见的工具描述 | `skill_manager.core_tools`、`agent/runtime._ALWAYS_TOOLS` | 只写调用契约（用途、参数、枚举、必填）。绘图样式与可选值在系统提示词的 DATA VISUALIZATION 段，引用协议在 `CITATION_TOKEN_RULE`，不要在工具描述里复述 |
-| 工具是否进入模型工具池 | `agent/tool_pool.build_tool_pool`（组装与闸门）、`feature_flags.MCP_SERVER_TOOLS_ENABLED`（外部 MCP）、`use_external_tools`（本地 Skill） | 组装只在 `tool_pool` 一处做；MCP 硬闸关闭时，组装与分派两侧都要拦住，不能只靠界面隐藏。改动后跑开发者页 `Tool Pool` 自检 |
+| 工具是否进入模型工具池 | `agent/tool_pool.build_tool_pool`（组装与闸门）、`feature_flags.MCP_SERVER_TOOLS_ENABLED`（外部 MCP）、`feature_flags.MEDIA_GENERATION_TOOLS_ENABLED`（通用生图/视频硬闸）、`use_external_tools`（本地 Skill） | 组装只在 `tool_pool` 一处做；硬闸关闭时，组装与分派两侧都要拦住，不能只靠界面隐藏。改动后跑开发者页 `Tool Pool` 自检 |
+| 对外 MCP Server 协议与暴露清单 | `src/api/mcp_server.py` | stdio（`main.py --mcp-server`）与 HTTP（`api_server.py` `GET/POST /mcp`）共用 `handle_jsonrpc_payload`、`list_mcp_tools`、`call_mcp_tool`；学术工具清单直接读取 `SkillManager`，不重复定义 schema |
 | 系统提示词默认值与解析 | `prompt_rules.DEFAULT_SYSTEM_PROMPT` / `resolve_system_prompt` | `settings["system_prompt"]` 空串即跟随默认；主对话与深度模式合成两处注入都必须走 `resolve_system_prompt`，不得各自写兜底文本 |
 | 证据门禁规则 | `evidence_gate.unsupported_targets` | 补来源与未核实标记必须同一份 |
 | 引用编号与 token | `references.py` | 渲染、悬停卡、导出共用 |
@@ -355,7 +363,10 @@ browser_extension/   Chrome/Edge MV3 科研网页操作引导扩展（Side Panel
   - `tests/test_storage_and_archive.py`：`safe_io` 原子写与 `.schat` 归档往返（纯 Python）；
   - `tests/test_hitl_cards.py`：`AskUserCardWidget`/`DeepPlanCardWidget`/`PlotPlanCardWidget` 锁定态、光标/禁用 QSS 及导出导入重放（Qt `offscreen`）；
   - `tests/test_formatting_and_media.py`：`TextFormatter` 卡片标记保留、`tool_pool` 组装与媒体能力查表（Qt `offscreen`）。
-  - `tests/test_web_guide_sync.py`：`chat_store.tab_payloads` 压缩持久化、`web_guide_sync` 解析格式化与 `/api/chat/tabs*` 双向同步恢复。
+  - `tests/test_web_guide_sync.py`：`chat_store.tab_payloads` 压缩持久化、`web_guide_sync` 解析格式化与 `/api/chat/tabs*` 双向同步恢复；
+  - `tests/test_workspace_python_pipeline.py`：Python 沙盒运行时探测、内置 `matplotlib` PNG/SVG 真出图与气泡内联去重预览、工作区导入/读取 API 及 `_test_python_plotting` 开发者自检；
+  - `tests/test_browser_fulltext_bridge.py`：非 OA 全文桥接（`/fulltext/pending|submit|cancel` PDF/Markdown 双路径、证据入库）、`MEDIA_GENERATION_TOOLS_ENABLED` 硬闸、R 绘图提示词清理及开发者面板 `Tool Pool` / `Bridge & MCP Server` 自检；
+  - `tests/test_mcp_server.py`：标准 MCP Server（JSON-RPC 2.0、stdio 帧隔离、`/mcp` HTTP 鉴权与批处理、6 个本家护城河工具）。
 - **分级校验**：
   - 默认先跑 `.venv/bin/python -m py_compile <改动文件>` + 对应 `tests/test_*.py` 子模块；
   - 仅在跨模块或涉及 UI/归档/格式化链路改动时运行全套：`QT_QPA_PLATFORM=offscreen .venv/bin/python -m unittest discover -s tests -v`。

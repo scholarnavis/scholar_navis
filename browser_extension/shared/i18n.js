@@ -118,7 +118,7 @@ export const TRANSLATIONS = {
     btn_import_workspace: '导入工作区',
     btn_importing: '导入中...',
     btn_analyze_python: 'Python 分析',
-    btn_plot_r: 'R 绘图',
+    btn_plot_python: 'Python 绘图',
     btn_preview: '预览',
     btn_save_file: '保存',
     btn_close_preview: '关闭预览',
@@ -132,7 +132,7 @@ export const TRANSLATIONS = {
     data_imported_notice: '已导入工作区：{path}',
     err_import_failed: '导入失败: {err}',
     prompt_analyze_workspace_file: '请使用 Python（run_workspace_python）检查并分析工作区文件 `{path}`，汇总数据结构、关键统计结果，并将清洗或分析后的结果保存到结果目录（outputs/）。',
-    prompt_plot_workspace_file: '请读取工作区文件 `{path}`，梳理其数据维度并先通过 `run_workspace_python` 整理绘图所需数据，再用 R 绘图工具（`plot_chart` / `propose_plot_plan`）生成出版级图表并保存到结果目录（outputs/）。',
+    prompt_plot_workspace_file: '请读取工作区文件 `{path}`，使用 Python 沙盒（`run_workspace_python` + matplotlib/seaborn）整理数据并生成高分辨率可视化图表（PNG/SVG），直接保存到结果目录（os.environ["NAVIS_OUTPUT_DIR"] / outputs/）并给出结果解读。',
     prompt_lookup_accession: '请检索并解析编号 `{id}`（{type}）的物种、研究背景与可用数据信息。',
 
     // Guide bar
@@ -143,6 +143,17 @@ export const TRANSLATIONS = {
     btn_guide_relocate: '重新高亮',
     btn_guide_next: '下一步',
     btn_guide_finish: '完成引导',
+
+    // Non-OA Full-Text Bridge Banner
+    ft_banner_badge: '非 OA 全文待补全 · {n} 篇',
+    ft_banner_hint: '请在已登录校园网/机构权限的标签页打开该论文，点击「一键提交当前页」即可在当前对话轮次无缝续跑。',
+    btn_ft_open_page: '打开论文页',
+    btn_ft_submit_page: '一键提交当前页',
+    btn_ft_submitting: '采集中...',
+    btn_ft_skip: '跳过',
+    ft_submitted_notice: '已将{format}回填至桌面端并唤醒同轮续跑：{title}',
+    ft_skipped_notice: '已跳过该篇非 OA 全文，模型将基于现有证据继续作答。',
+    err_ft_submit_failed: '回填非 OA 全文失败: {err}',
 
     // Welcome card
     welcome_title: '科研网页 AI 引导助手',
@@ -375,7 +386,7 @@ export const TRANSLATIONS = {
     btn_import_workspace: 'Import',
     btn_importing: 'Importing...',
     btn_analyze_python: 'Analyze (Python)',
-    btn_plot_r: 'Plot (R)',
+    btn_plot_python: 'Plot (Python)',
     btn_preview: 'Preview',
     btn_save_file: 'Save',
     btn_close_preview: 'Close',
@@ -389,7 +400,7 @@ export const TRANSLATIONS = {
     data_imported_notice: 'Imported into workspace: {path}',
     err_import_failed: 'Import failed: {err}',
     prompt_analyze_workspace_file: 'Please use Python (run_workspace_python) to inspect and analyze `{path}` in the workspace, summarize key statistics, and save processed outputs to NAVIS_OUTPUT_DIR (outputs/).',
-    prompt_plot_workspace_file: 'Please inspect workspace file `{path}`, prepare summary data via `run_workspace_python` if needed, and render a publication-grade figure via R plotting (`plot_chart` / `propose_plot_plan`) saved into outputs/.',
+    prompt_plot_workspace_file: 'Please inspect workspace file `{path}` and use the Python sandbox (`run_workspace_python` with matplotlib/seaborn) to prepare summary data, render a clean high-resolution figure (PNG/SVG) saved into os.environ["NAVIS_OUTPUT_DIR"] (outputs/), and summarize the findings.',
     prompt_lookup_accession: 'Please look up and summarize `{id}` ({type}), including organism, study context, and available datasets.',
 
     // Guide bar
@@ -400,6 +411,17 @@ export const TRANSLATIONS = {
     btn_guide_relocate: 'Highlight',
     btn_guide_next: 'Next',
     btn_guide_finish: 'Finish',
+
+    // Non-OA Full-Text Bridge Banner
+    ft_banner_badge: 'Non-OA Full Text Needed · {n}',
+    ft_banner_hint: 'Open the paper in this authenticated browser (campus VPN / institutional access), then click Submit Current Page to resume the paused turn.',
+    btn_ft_open_page: 'Open Paper',
+    btn_ft_submit_page: 'Submit Current Page',
+    btn_ft_submitting: 'Submitting...',
+    btn_ft_skip: 'Skip',
+    ft_submitted_notice: 'Delivered {format} to Scholar Navis and resumed the turn: {title}',
+    ft_skipped_notice: 'Skipped full-text request; the model will continue using available evidence.',
+    err_ft_submit_failed: 'Failed to submit full text: {err}',
 
     // Welcome card
     welcome_title: 'Research Web AI Assistant',

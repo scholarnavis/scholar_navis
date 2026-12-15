@@ -65,6 +65,10 @@ PROBED_DATA_PACKAGES: Tuple[str, ...] = (
     "numpy",
     "pandas",
     "scipy",
+    "matplotlib",
+    "seaborn",
+    "plotly",
+    "PIL",
     "Bio",
     "openpyxl",
     "networkx",
@@ -481,12 +485,19 @@ def describe_runtime_for_prompt(custom_path: Optional[str] = None) -> str:
     total_note = f" ({total_count} total installed)" if total_count else ""
     mode = info.get("mode") or "venv"
     ver = info.get("version") or "3"
+    has_mpl = ("matplotlib" in pkgs) or ("matplotlib" in ver_by_lower)
+    plot_note = (
+        "Built-in `matplotlib` (headless Agg/SVG backend) is ready: save figures as high-DPI PNG "
+        "(and optional vector SVG) directly into os.environ['NAVIS_OUTPUT_DIR']; produced images are "
+        "displayed inline automatically in the chat bubble and synced to the browser extension."
+        if has_mpl
+        else "Save any charts/figures (PNG/SVG) directly into os.environ['NAVIS_OUTPUT_DIR']."
+    )
     return (
         f"Active Python sandbox: Python {ver} ({mode}); "
         f"key pre-installed packages{total_note}: {pkg_text}. "
         "Standard library (csv, json, math, statistics, gzip, zipfile, sqlite3, re, xml, etc.) is always available. "
-        "ALWAYS prefer already-installed packages and standard library over uninstalled packages, "
-        "and use `plot_chart` (R) for publication-grade figures."
+        f"ALWAYS prefer already-installed packages and standard library over uninstalled packages. {plot_note}"
     )
 
 
@@ -696,6 +707,8 @@ def run_workspace_python(
 
     after_outputs = _snapshot_tree(output_dir)
     produced_outputs: List[Dict[str, Any]] = []
+    from src.core.image_utils import is_image_file
+
     for rel, stat_pair in sorted(after_outputs.items()):
         if before_outputs.get(rel) != stat_pair:
             fpath = os.path.join(output_dir, *rel.split("/"))
@@ -707,6 +720,7 @@ def run_workspace_python(
                     "size_bytes": stat_pair[1],
                     "local_path": fpath,
                     "file_uri": uri,
+                    "is_image": bool(is_image_file(fpath)),
                     "markdown_link": f"[{fname}]({uri})",
                 })
 

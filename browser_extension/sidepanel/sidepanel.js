@@ -55,6 +55,8 @@ const state = {
   lastRenderedSyncKey: '',
   lastTabState: null,
   lastPlan: null,
+  pendingFulltext: [],
+  submittingFulltext: false,
   pollTimer: null,
 };
 
@@ -96,6 +98,13 @@ const els = {
   indexDrawer: document.getElementById('indexDrawer'),
   indexFilterInput: document.getElementById('indexFilterInput'),
   indexList: document.getElementById('indexList'),
+  fulltextBanner: document.getElementById('fulltextBanner'),
+  fulltextBadge: document.getElementById('fulltextBadge'),
+  fulltextPaperTitle: document.getElementById('fulltextPaperTitle'),
+  fulltextPaperMeta: document.getElementById('fulltextPaperMeta'),
+  btnFulltextOpenPage: document.getElementById('btnFulltextOpenPage'),
+  btnFulltextSubmit: document.getElementById('btnFulltextSubmit'),
+  btnFulltextSkip: document.getElementById('btnFulltextSkip'),
   btnSettingsToggle: document.getElementById('btnSettingsToggle'),
   btnCloseSettings: document.getElementById('btnCloseSettings'),
   cfgLanguage: document.getElementById('cfgLanguage'),
@@ -1092,7 +1101,7 @@ function renderDataDrawer() {
         if (isPlotCapableFile(file)) {
           const plotBtn = document.createElement('button');
           plotBtn.className = 'mini-btn';
-          plotBtn.textContent = msg('btn_plot_r');
+          plotBtn.textContent = msg('btn_plot_python');
           plotBtn.addEventListener('click', () =>
             dispatchWorkspaceToolQuery('prompt_plot_workspace_file', targetPath)
           );
@@ -1385,6 +1394,126 @@ function renderGuideBar() {
   els.btnGuidePrev.disabled = (gs.currentIndex || 0) <= 0;
   els.btnGuideNext.textContent =
     (gs.currentIndex || 0) + 1 >= gs.steps.length ? msg('btn_guide_finish') : msg('btn_guide_next');
+}
+
+function getActivePendingFulltextItem() {
+  const list = Array.isArray(state.pendingFulltext) ? state.pendingFulltext : [];
+  if (list.length === 0) return null;
+  if (state.selectedScholarTabId) {
+    const matched = list.find((it) => it.conversation_id === state.selectedScholarTabId);
+    if (matched) return matched;
+  }
+  return list[0];
+}
+
+function renderFulltextBanner() {
+  if (!els.fulltextBanner) return;
+  const list = Array.isArray(state.pendingFulltext) ? state.pendingFulltext : [];
+  const item = getActivePendingFulltextItem();
+  if (!item || !isScholarBackend()) {
+    els.fulltextBanner.classList.add('hidden');
+    return;
+  }
+  els.fulltextBanner.classList.remove('hidden');
+  els.fulltextBadge.textContent = msg('ft_banner_badge', { n: list.length });
+  els.fulltextPaperTitle.textContent = item.title || item.doi || item.url || '(Untitled Paper)';
+  const metaParts = [];
+  if (item.doi) metaParts.push(`DOI: ${item.doi}`);
+  if (item.reason) metaParts.push(item.reason);
+  else if (item.note) metaParts.push(item.note);
+  els.fulltextPaperMeta.textContent = metaParts.join(' · ');
+
+  const targetUrl = item.url || (item.doi ? `https://doi.org/${item.doi}` : '');
+  if (els.btnFulltextOpenPage) {
+    els.btnFulltextOpenPage.disabled = !targetUrl;
+  }
+  if (els.btnFulltextSubmit) {
+    els.btnFulltextSubmit.disabled = state.submittingFulltext;
+    els.btnFulltextSubmit.textContent = msg(
+      state.submittingFulltext ? 'btn_ft_submitting' : 'btn_ft_submit_page'
+    );
+  }
+}
+
+async function pollPendingFulltext() {
+  if (!state.privacyAccepted || !isScholarBackend()) {
+    if (state.pendingFulltext.length > 0) {
+      state.pendingFulltext = [];
+      renderFulltextBanner();
+    }
+    return;
+  }
+  try {
+    const res = await sendBg({
+      type: 'NAVIS_FULLTEXT_PENDING',
+      settings: state.settings,
+      tabId: null,
+    });
+    if (res?.ok && Array.isArray(res.pending)) {
+      state.pendingFulltext = res.pending;
+      renderFulltextBanner();
+    }
+  } catch {
+    // quiet on offline polling
+  }
+}
+
+async function handleSubmitCurrentPageFulltext() {
+  const item = getActivePendingFulltextItem();
+  if (!item || state.submittingFulltext) return;
+  state.submittingFulltext = true;
+  renderFulltextBanner();
+  try {
+    await refreshSnapshot();
+    const pagePdfUrls = (state.snapshot?.downloads || [])
+      .filter((d) => d?.url && (/\.pdf(?:[?#]|$)/i.test(d.url) || String(d.ext || '').toLowerCase() === 'pdf'))
+      .map((d) => d.url);
+
+    const res = await sendBg({
+      type: 'NAVIS_FULLTEXT_SUBMIT_CURRENT',
+      settings: state.settings,
+      tabId: item.conversation_id,
+      requestId: item.request_id,
+      doi: item.doi || '',
+      title: item.title || '',
+      pagePdfUrls,
+    });
+    if (!res?.ok) {
+      showFriendlyActionError('err_ft_submit_failed', res?.error || 'unknown error');
+      return;
+    }
+    const fmtLabel = res.format === 'pdf' ? 'PDF' : 'Markdown';
+    appendSystemNotice(
+      msg('ft_submitted_notice', {
+        format: fmtLabel,
+        title: item.title || item.doi || item.request_id,
+      })
+    );
+    await pollPendingFulltext();
+  } catch (err) {
+    showFriendlyActionError('err_ft_submit_failed', err?.message || String(err));
+  } finally {
+    state.submittingFulltext = false;
+    renderFulltextBanner();
+  }
+}
+
+async function handleSkipPendingFulltext() {
+  const item = getActivePendingFulltextItem();
+  if (!item) return;
+  try {
+    await sendBg({
+      type: 'NAVIS_FULLTEXT_CANCEL',
+      settings: state.settings,
+      tabId: item.conversation_id,
+      requestId: item.request_id,
+      skipAll: false,
+    });
+    appendSystemNotice(msg('ft_skipped_notice'));
+    await pollPendingFulltext();
+  } catch (err) {
+    showFriendlyActionError('err_ft_submit_failed', err?.message || String(err));
+  }
 }
 
 async function refreshSnapshot() {
@@ -2178,15 +2307,20 @@ function startPollingLoop() {
   if (state.pollTimer) clearInterval(state.pollTimer);
   state.pollTimer = setInterval(() => {
     if (
-      state.privacyAccepted &&
-      !state.busy &&
-      !document.hidden &&
-      isScholarBackend() &&
-      state.currentView === 'chat'
+      !state.privacyAccepted ||
+      document.hidden ||
+      !isScholarBackend() ||
+      state.currentView !== 'chat'
     ) {
+      return;
+    }
+    // Always poll pending non-OA full-text requests even while streaming (state.busy === true)
+    // because request_fulltext pauses mid-turn waiting for authenticated browser delivery.
+    pollPendingFulltext().catch(() => {});
+    if (!state.busy) {
       refreshScholarTabs({ autoLoad: true, activateInGui: false }).catch(() => {});
     }
-  }, 2500);
+  }, 2200);
 }
 
 // =========================================================================
@@ -2401,6 +2535,7 @@ async function acceptPrivacyAndActivate() {
   await refreshSnapshot();
   if (isScholarBackend()) {
     await refreshScholarTabs({ autoLoad: true, activateInGui: false });
+    await pollPendingFulltext();
   }
   startPollingLoop();
 }
@@ -2702,6 +2837,15 @@ els.btnGuideRelocate.addEventListener('click', async () => {
 });
 
 els.btnSend.addEventListener('click', () => handleSendQuery());
+els.btnFulltextOpenPage?.addEventListener('click', async () => {
+  const item = getActivePendingFulltextItem();
+  if (!item) return;
+  const targetUrl = item.url || (item.doi ? `https://doi.org/${item.doi}` : '');
+  if (!targetUrl) return;
+  await sendBg({ type: 'NAVIS_OPEN_URL', url: targetUrl });
+});
+els.btnFulltextSubmit?.addEventListener('click', () => handleSubmitCurrentPageFulltext());
+els.btnFulltextSkip?.addEventListener('click', () => handleSkipPendingFulltext());
 els.btnStopGeneration?.addEventListener('click', () => abortActiveStream());
 els.btnCaptureScreen?.addEventListener('click', () => captureVisibleTabImage());
 els.btnUploadImage?.addEventListener('click', () => els.imageFileInput?.click());
@@ -2819,6 +2963,7 @@ chrome.tabs.onUpdated.addListener((_tabId, changeInfo, tab) => {
   await refreshSnapshot();
   if (isScholarBackend()) {
     await refreshScholarTabs({ autoLoad: true, activateInGui: false });
+    await pollPendingFulltext();
   }
   startPollingLoop();
 })();

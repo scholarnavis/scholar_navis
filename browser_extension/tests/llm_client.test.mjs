@@ -5,8 +5,10 @@ import {
   DEFAULT_LLM_SETTINGS,
   ThinkTagStreamSplitter,
   activateScholarTab,
+  cancelScholarFulltext,
   clearScholarTab,
   createScholarTab,
+  fetchPendingFulltext,
   fetchScholarTabState,
   fetchScholarTabs,
   fetchScholarWorkspaceFile,
@@ -17,6 +19,7 @@ import {
   saveScholarWebContext,
   sendScholarTabMessage,
   sendScholarTabMessageStream,
+  submitScholarFulltext,
   testBackendConnection,
 } from '../shared/llm_client.js';
 
@@ -442,4 +445,73 @@ test('llm_client fetchScholarWorkspaceFile encodes scope/path and handles errors
       ),
     /404.*not found/
   );
+});
+
+test('llm_client non-OA full-text bridge helpers hit pending/submit/cancel endpoints cleanly', async () => {
+  const seen = [];
+  const settings = {
+    backend: 'scholar_navis',
+    scholarBaseUrl: 'http://127.0.0.1:48600/',
+    scholarApiKey: 'ft-key',
+  };
+  const mockFetch = async (url, init = {}) => {
+    seen.push({
+      url,
+      method: init.method || 'GET',
+      headers: init.headers || {},
+      body: init.body ? JSON.parse(init.body) : null,
+    });
+    if (url.endsWith('/api/fulltext/pending')) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          ok: true,
+          pending: [{ conversation_id: 'tab-1', request_id: 'ft_1', doi: '10.1038/x' }],
+          total: 1,
+        }),
+      };
+    }
+    if (url.includes('/fulltext/submit')) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ ok: true, format: 'pdf', woke_waiter: true }),
+      };
+    }
+    if (url.includes('/fulltext/cancel')) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ ok: true, cancelled: 1 }),
+      };
+    }
+    throw new Error(`Unexpected URL: ${url}`);
+  };
+
+  const pend = await fetchPendingFulltext(settings, null, mockFetch);
+  assert.equal(pend.total, 1);
+  assert.equal(seen[0].url, 'http://127.0.0.1:48600/api/fulltext/pending');
+  assert.equal(seen[0].headers.Authorization, 'Bearer ft-key');
+
+  const sub = await submitScholarFulltext(
+    settings,
+    'tab-1',
+    { requestId: 'ft_1', doi: '10.1038/x', contentBase64: 'JVBERi0xLjQ=' },
+    mockFetch
+  );
+  assert.equal(sub.woke_waiter, true);
+  assert.equal(seen[1].method, 'POST');
+  assert.equal(seen[1].body.request_id, 'ft_1');
+  assert.equal(seen[1].body.content_base64, 'JVBERi0xLjQ=');
+
+  const can = await cancelScholarFulltext(
+    settings,
+    'tab-1',
+    { requestId: 'ft_1', skipAll: false, reason: 'skip' },
+    mockFetch
+  );
+  assert.equal(can.cancelled, 1);
+  assert.equal(seen[2].body.request_id, 'ft_1');
+  assert.equal(seen[2].body.skip_all, false);
 });

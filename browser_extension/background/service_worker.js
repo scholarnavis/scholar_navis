@@ -16,8 +16,10 @@ import {
 } from '../shared/guide_state_machine.js';
 import {
   activateScholarTab,
+  cancelScholarFulltext,
   clearScholarTab,
   createScholarTab,
+  fetchPendingFulltext,
   fetchScholarTabState,
   fetchScholarTabs,
   fetchScholarWorkspaceFile,
@@ -28,6 +30,7 @@ import {
   saveScholarWebContext,
   sendScholarTabMessage,
   sendScholarTabMessageStream,
+  submitScholarFulltext,
   cancelScholarTabGeneration,
   testBackendConnection,
 } from '../shared/llm_client.js';
@@ -915,6 +918,156 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
           relativePath: msg.relativePath,
         });
         sendResponse({ ok: true, ...res });
+        return;
+      }
+
+      // ---------------------------------------------------------------
+      // Non-OA Full-Text Bridge (Authenticated Browser -> Paused Turn)
+      // ---------------------------------------------------------------
+      case 'NAVIS_FULLTEXT_PENDING': {
+        const settings = await getSavedSettings(msg.settings);
+        const data = await fetchPendingFulltext(settings, msg.tabId || null);
+        sendResponse({ ok: true, ...data });
+        return;
+      }
+
+      case 'NAVIS_FULLTEXT_CANCEL': {
+        const settings = await getSavedSettings(msg.settings);
+        const data = await cancelScholarFulltext(settings, msg.tabId, {
+          requestId: msg.requestId || null,
+          skipAll: Boolean(msg.skipAll),
+          reason: msg.reason || 'skipped from browser extension',
+        });
+        sendResponse({ ok: true, ...data });
+        return;
+      }
+
+      case 'NAVIS_OPEN_URL': {
+        if (!msg.url || !/^https?:/i.test(msg.url)) {
+          sendResponse({ ok: false, error: '无效的论文链接' });
+          return;
+        }
+        await chrome.tabs.create({ url: msg.url, active: true });
+        sendResponse({ ok: true });
+        return;
+      }
+
+      case 'NAVIS_FULLTEXT_SUBMIT_CURRENT': {
+        const tab = await getActiveTab();
+        if (!tab?.id || !/^https?:/i.test(tab.url || '')) {
+          sendResponse({ ok: false, error: '请先切换到包含论文 PDF 或全文的网页标签页（http/https）' });
+          return;
+        }
+        const settings = await getSavedSettings(msg.settings);
+        const targetTabId = String(msg.tabId || '').trim();
+        if (!targetTabId) {
+          sendResponse({ ok: false, error: '缺少目标对话标签页 ID' });
+          return;
+        }
+
+        const tryFetchAuthenticatedPdf = async (candidateUrl) => {
+          if (!candidateUrl || !/^https?:/i.test(candidateUrl)) return null;
+          try {
+            const resp = await fetch(candidateUrl, { credentials: 'include' });
+            if (!resp.ok) return null;
+            const clen = Number(resp.headers.get('content-length') || 0);
+            if (clen > 50 * 1024 * 1024) return null;
+            const buf = await resp.arrayBuffer();
+            if (!buf || buf.byteLength < 100 || buf.byteLength > 50 * 1024 * 1024) return null;
+            const bytes = new Uint8Array(buf);
+            let offset = 0;
+            while (offset < Math.min(16, bytes.length) && bytes[offset] <= 0x20) offset += 1;
+            const isPdfMagic =
+              bytes.length >= offset + 5 &&
+              bytes[offset] === 0x25 &&
+              bytes[offset + 1] === 0x50 &&
+              bytes[offset + 2] === 0x44 &&
+              bytes[offset + 3] === 0x46 &&
+              bytes[offset + 4] === 0x2d;
+            if (!isPdfMagic) return null;
+            return {
+              contentBase64: uint8ArrayToBase64(bytes),
+              filename: inferDownloadFilename(
+                candidateUrl,
+                resp.headers.get('content-disposition'),
+                'paper.pdf',
+                'application/pdf'
+              ),
+              sourceUrl: candidateUrl,
+            };
+          } catch {
+            return null;
+          }
+        };
+
+        const pdfCandidates = [];
+        if (msg.pdfUrl && /^https?:/i.test(msg.pdfUrl)) {
+          pdfCandidates.push(msg.pdfUrl);
+        }
+        if (/\.pdf(?:[?#]|$)|\/pdf\b/i.test(tab.url || '')) {
+          pdfCandidates.push(tab.url);
+        }
+        if (Array.isArray(msg.pagePdfUrls)) {
+          for (const u of msg.pagePdfUrls) {
+            if (u && /^https?:/i.test(u) && !pdfCandidates.includes(u)) {
+              pdfCandidates.push(u);
+            }
+          }
+        }
+
+        let pdfPayload = null;
+        for (const cand of pdfCandidates.slice(0, 3)) {
+          pdfPayload = await tryFetchAuthenticatedPdf(cand);
+          if (pdfPayload) break;
+        }
+
+        if (pdfPayload) {
+          try {
+            const submitted = await submitScholarFulltext(settings, targetTabId, {
+              requestId: msg.requestId || null,
+              doi: msg.doi || '',
+              title: msg.title || tab.title || '',
+              sourceUrl: pdfPayload.sourceUrl,
+              filename: pdfPayload.filename,
+              contentBase64: pdfPayload.contentBase64,
+            });
+            sendResponse({ ok: true, ...submitted });
+            return;
+          } catch (pdfSubmitErr) {
+            if (/\.pdf(?:[?#]|$)/i.test(tab.url || '')) {
+              sendResponse({ ok: false, error: pdfSubmitErr?.message || String(pdfSubmitErr) });
+              return;
+            }
+          }
+        }
+
+        await ensureContentScripts(tab.id);
+        const ext = await chrome.tabs.sendMessage(
+          tab.id,
+          {
+            type: 'NAVIS_EXTRACT_PAGE_TEXT',
+            filename: 'paper_fulltext.md',
+            maxChars: 220000,
+          },
+          { frameId: 0 }
+        );
+        const articleText = String(ext?.text || '').trim();
+        if (!ext?.ok || articleText.length < 200) {
+          sendResponse({
+            ok: false,
+            error: '未能从当前标签页获取可用 PDF 或完整正文（请确认已打开完整论文页或 PDF 页面）',
+          });
+          return;
+        }
+        const submitted = await submitScholarFulltext(settings, targetTabId, {
+          requestId: msg.requestId || null,
+          doi: msg.doi || '',
+          title: msg.title || tab.title || '',
+          sourceUrl: tab.url || '',
+          filename: 'paper_fulltext.md',
+          contentText: articleText,
+        });
+        sendResponse({ ok: true, ...submitted });
         return;
       }
 

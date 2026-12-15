@@ -26,7 +26,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
-from typing import Any, Callable, Dict, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 logger = logging.getLogger("Core.FulltextBridge")
 
@@ -40,21 +40,36 @@ _lock = threading.Lock()
 _waiters: Dict[str, Dict[str, Dict[str, Any]]] = {}
 
 
-def begin(conversation_id: str, request_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
+def begin(
+    conversation_id: str,
+    request_id: Optional[str] = None,
+    metadata: Optional[Dict[str, Any]] = None,
+) -> Optional[Dict[str, Any]]:
     """为一个对话（及可选的 ``request_id``）登记等待点；返回句柄。
 
     传入不同 ``request_id`` 时同一对话允许多个请求同时在队列里等待；同一
     ``request_id``（或均省略走默认槽）重复登记会覆盖并唤醒旧的句柄。
+    可选 ``metadata`` 记录论文 DOI/标题/URL/原因，供浏览器扩展通过 HTTP API
+    轮询展示并一键提交认证态 PDF 或网页全文。
     """
     cid = str(conversation_id or "")
     if not cid:
         return None
     rid = str(request_id or _DEFAULT_REQUEST_ID)
+    meta = dict(metadata) if isinstance(metadata, dict) else {}
     handle = {
         "event": threading.Event(),
         "result": None,
         "started": time.time(),
         "request_id": rid,
+        "conversation_id": cid,
+        "metadata": {
+            "doi": str(meta.get("doi") or "").strip(),
+            "title": str(meta.get("title") or "").strip(),
+            "url": str(meta.get("url") or "").strip(),
+            "reason": str(meta.get("reason") or "").strip(),
+            "note": str(meta.get("note") or "").strip(),
+        },
     }
     with _lock:
         slots = _waiters.setdefault(cid, {})
@@ -194,9 +209,64 @@ def pending_count(conversation_id: str) -> int:
         return len(_waiters.get(cid) or {})
 
 
+def _snapshot_handle(cid: str, handle: Dict[str, Any]) -> Dict[str, Any]:
+    meta = handle.get("metadata") or {}
+    return {
+        "conversation_id": cid,
+        "request_id": str(handle.get("request_id") or _DEFAULT_REQUEST_ID),
+        "doi": str(meta.get("doi") or ""),
+        "title": str(meta.get("title") or ""),
+        "url": str(meta.get("url") or ""),
+        "reason": str(meta.get("reason") or ""),
+        "note": str(meta.get("note") or ""),
+        "started": float(handle.get("started") or 0.0),
+    }
+
+
+def list_pending(conversation_id: Optional[str] = None) -> List[Dict[str, Any]]:
+    """返回指定对话（或全部对话）当前仍在挂起等待的全文请求元数据列表（FIFO 顺序）。"""
+    out: List[Dict[str, Any]] = []
+    with _lock:
+        if conversation_id is not None and str(conversation_id).strip():
+            cid = str(conversation_id).strip()
+            slots = _waiters.get(cid) or {}
+            for handle in slots.values():
+                if not handle["event"].is_set():
+                    out.append(_snapshot_handle(cid, handle))
+        else:
+            for cid, slots in _waiters.items():
+                for handle in slots.values():
+                    if not handle["event"].is_set():
+                        out.append(_snapshot_handle(cid, handle))
+    return out
+
+
+def get_pending(
+    conversation_id: str,
+    request_id: Optional[str] = None,
+) -> Optional[Dict[str, Any]]:
+    """查询指定对话下某条（或 FIFO 最早一条）未完成的全文请求元数据。"""
+    cid = str(conversation_id or "").strip()
+    if not cid:
+        return None
+    with _lock:
+        slots = _waiters.get(cid) or {}
+        if request_id is not None and str(request_id).strip():
+            cand = slots.get(str(request_id).strip())
+            if cand is not None and not cand["event"].is_set():
+                return _snapshot_handle(cid, cand)
+            return None
+        for handle in slots.values():
+            if not handle["event"].is_set():
+                return _snapshot_handle(cid, handle)
+    return None
+
+
 __all__ = [
     "begin",
     "cancel_conversation",
+    "get_pending",
+    "list_pending",
     "pending",
     "pending_count",
     "release",

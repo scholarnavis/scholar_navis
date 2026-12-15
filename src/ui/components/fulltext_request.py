@@ -95,6 +95,39 @@ class FullTextRequestDialog(BaseDialog):
         self._build_ui()
         self.setAcceptDrops(True)
         self._apply_theme()
+        self._ext_poll_timer = None
+        self._start_external_settlement_watch()
+
+    def _start_external_settlement_watch(self):
+        """监听浏览器扩展等外部通道是否已提交该条全文请求；已解决则自动关闭本弹窗。"""
+        if not self._conversation_id:
+            return
+        from PySide6.QtCore import QTimer
+        from src.core import fulltext_bridge
+
+        # 仅在当前确实存在挂起等待槽时才启用监听，避免离线 UI 预览/单元测试被误关。
+        if not fulltext_bridge.pending(self._conversation_id, self._request_id or None):
+            return
+
+        timer = QTimer(self)
+        timer.setInterval(500)
+
+        def _check_settled():
+            if self._settled:
+                timer.stop()
+                return
+            if not fulltext_bridge.pending(self._conversation_id, self._request_id or None):
+                timer.stop()
+                self._settled = True
+                logger.info(
+                    "Full-text request settled externally (e.g. browser extension); closing picker (req=%s).",
+                    self._request_id or "default",
+                )
+                self.accept()
+
+        timer.timeout.connect(_check_settled)
+        timer.start()
+        self._ext_poll_timer = timer
 
     # ------------------------------------------------------------------ 构建
 
@@ -305,6 +338,8 @@ class FullTextRequestDialog(BaseDialog):
         self.reject()
 
     def closeEvent(self, event):
+        if getattr(self, "_ext_poll_timer", None) is not None:
+            self._ext_poll_timer.stop()
         self._cancel_pending()
         super().closeEvent(event)
 

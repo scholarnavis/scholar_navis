@@ -313,6 +313,22 @@ class WorkspaceImportRequest(BaseModel):
     scope: Optional[str] = Field("scratch", description="Sandbox scope ('scratch' default, or 'output').")
 
 
+class FulltextSubmitRequest(BaseModel):
+    request_id: Optional[str] = Field(None, description="Optional pending request_id (defaults to FIFO oldest waiter).")
+    doi: Optional[str] = Field("", description="Paper DOI associated with the submitted full text.")
+    title: Optional[str] = Field("", description="Paper title.")
+    source_url: Optional[str] = Field("", description="Authenticated page or PDF URL where the text was captured.")
+    filename: Optional[str] = Field("", description="Optional filename hint (e.g. paper.pdf or paper.md).")
+    content_base64: Optional[str] = Field(None, description="Base64-encoded PDF bytes.")
+    content_text: Optional[str] = Field(None, description="Extracted full-text Markdown/plain text from an authenticated journal page.")
+
+
+class FulltextCancelRequest(BaseModel):
+    request_id: Optional[str] = Field(None, description="Specific request_id to skip, or omit to skip oldest / all.")
+    skip_all: bool = Field(False, description="When true, cancel all pending full-text requests on this tab.")
+    reason: Optional[str] = Field("skipped from browser extension", description="Cancellation note passed to the model.")
+
+
 class TabMessageRequest(BaseModel):
     prompt: str = Field(..., min_length=1, description="User prompt text.")
     display_text: Optional[str] = Field(None, description="Optional clean display text for chat bubble.")
@@ -1437,6 +1453,7 @@ def api_import_tab_workspace_file(
 ):
     import base64
     import binascii
+    import os
     from src.api.gui_chat_bridge import GuiChatBridge
     from src.core import chat_session, workspace_files
     from src.core.web_guide_sync import append_imported_file_to_web_context
@@ -1565,6 +1582,254 @@ def api_read_tab_workspace_file(
         "content_text": content_text,
         "content_base64": base64.b64encode(raw_bytes).decode("ascii"),
     }
+
+
+def _fulltext_imports_dir() -> str:
+    import os
+    from src.core import BASE_DIR
+    folder = os.path.join(BASE_DIR, "scholar_workspace", "fulltext_imports")
+    os.makedirs(folder, exist_ok=True)
+    return folder
+
+
+@app.get(
+    "/api/fulltext/pending",
+    tags=["Fulltext Bridge"],
+    summary="List all pending paywalled full-text requests across synchronized tabs",
+)
+def api_list_all_pending_fulltext(api_key: str = Depends(verify_api_key)):
+    from src.core import fulltext_bridge
+
+    items = fulltext_bridge.list_pending()
+    return {"ok": True, "pending": items, "total": len(items)}
+
+
+@app.get(
+    "/api/chat/tabs/{tab_id}/fulltext/pending",
+    tags=["Fulltext Bridge"],
+    summary="List pending in-turn full-text requests for a specific chat tab",
+)
+def api_list_tab_pending_fulltext(
+    tab_id: str,
+    api_key: str = Depends(verify_api_key),
+):
+    from src.core import chat_session, fulltext_bridge
+
+    if not chat_session.is_valid_tab_id(tab_id):
+        raise OpenAIException("Invalid tab_id format.", status_code=400)
+    items = fulltext_bridge.list_pending(tab_id)
+    return {"ok": True, "tab_id": tab_id, "pending": items, "total": len(items)}
+
+
+@app.post(
+    "/api/chat/tabs/{tab_id}/fulltext/submit",
+    tags=["Fulltext Bridge"],
+    summary="Submit an authenticated browser PDF or full-text article to wake a paused turn",
+)
+def api_submit_tab_fulltext(
+    tab_id: str,
+    body: FulltextSubmitRequest,
+    api_key: str = Depends(verify_api_key),
+):
+    import base64
+    import binascii
+    import os
+    from src.api.gui_chat_bridge import GuiChatBridge
+    from src.core import chat_session, fulltext_bridge, pdf_text, safe_io
+
+    if not chat_session.is_valid_tab_id(tab_id):
+        raise OpenAIException("Invalid tab_id format.", status_code=400)
+
+    req_id = (str(body.request_id or "").strip() or None)
+    pending_item = fulltext_bridge.get_pending(tab_id, request_id=req_id)
+    if pending_item is None:
+        raise OpenAIException(
+            f"No pending full-text request found for tab '{tab_id}'"
+            + (f" (request_id='{req_id}')" if req_id else "") + ".",
+            status_code=409,
+        )
+
+    target_req_id = pending_item["request_id"]
+    effective_doi = str(body.doi or pending_item.get("doi") or "").strip()
+    effective_title = str(body.title or pending_item.get("title") or "").strip()
+    root_dir = _fulltext_imports_dir()
+    slug_seed = effective_doi or effective_title or target_req_id
+    safe_stem = safe_io.safe_child_name(slug_seed, fallback="paper")[:80]
+    stamp = uuid.uuid4().hex[:8]
+
+    max_pdf_bytes = 50 * 1024 * 1024
+    min_text_chars = 200
+
+    if body.content_base64 is not None:
+        try:
+            raw_bytes = base64.b64decode(body.content_base64, validate=True)
+        except (binascii.Error, ValueError) as exc:
+            raise OpenAIException(f"Invalid base64 PDF payload: {exc}", status_code=400)
+        if not raw_bytes:
+            raise OpenAIException("Submitted PDF payload is empty.", status_code=400)
+        if len(raw_bytes) > max_pdf_bytes:
+            raise OpenAIException("Submitted PDF exceeds the 50 MB size limit.", status_code=400)
+        if not raw_bytes[:16].lstrip().startswith(b"%PDF-"):
+            raise OpenAIException(
+                "Submitted binary payload is not a valid PDF (missing %PDF- header).",
+                status_code=400,
+            )
+        fname = f"{safe_stem}_{stamp}.pdf"
+        dest_path = os.path.abspath(os.path.join(root_dir, fname))
+        if not safe_io.ensure_within(root_dir, dest_path):
+            raise OpenAIException("Unsafe target filename for full-text PDF.", status_code=400)
+        safe_io.atomic_write_bytes(dest_path, raw_bytes)
+        try:
+            pages, _meta = pdf_text.extract_pdf(dest_path)
+            extracted_chars = sum(len(str(t or "").strip()) for _p, t in (pages or []))
+        except Exception as exc:
+            try:
+                os.remove(dest_path)
+            except OSError:
+                pass
+            raise OpenAIException(f"Submitted PDF could not be parsed: {exc}", status_code=400)
+        if extracted_chars < 40:
+            try:
+                os.remove(dest_path)
+            except OSError:
+                pass
+            raise OpenAIException(
+                "Submitted PDF has no readable text layer (looks like an OCR-less scan).",
+                status_code=400,
+            )
+        fmt = "pdf"
+        size_bytes = len(raw_bytes)
+    elif body.content_text is not None:
+        clean_text = str(body.content_text or "").strip()
+        if len(clean_text) < min_text_chars:
+            raise OpenAIException(
+                f"Submitted full text is too short ({len(clean_text)} chars; minimum {min_text_chars} chars).",
+                status_code=400,
+            )
+        header_lines = []
+        if effective_title:
+            header_lines.append(f"# {effective_title}")
+        if effective_doi:
+            header_lines.append(f"DOI: {effective_doi}")
+        if body.source_url:
+            header_lines.append(f"Source URL: {body.source_url}")
+        payload_text = ("\n".join(header_lines) + "\n\n" + clean_text) if header_lines else clean_text
+        raw_bytes = payload_text.encode("utf-8")
+        fname = f"{safe_stem}_{stamp}.md"
+        dest_path = os.path.abspath(os.path.join(root_dir, fname))
+        if not safe_io.ensure_within(root_dir, dest_path):
+            raise OpenAIException("Unsafe target filename for full-text document.", status_code=400)
+        safe_io.atomic_write_bytes(dest_path, raw_bytes)
+        fmt = "markdown"
+        size_bytes = len(raw_bytes)
+    else:
+        raise OpenAIException(
+            "Either content_base64 (PDF) or content_text (authenticated article text) is required.",
+            status_code=400,
+        )
+
+    woke = fulltext_bridge.signal(
+        tab_id,
+        True,
+        dest_path,
+        message="submitted via browser extension",
+        request_id=target_req_id,
+    )
+    if not woke:
+        raise OpenAIException(
+            "The pending full-text request ended before the file could be delivered.",
+            status_code=409,
+        )
+
+    bridge = GuiChatBridge.instance()
+    ver = bridge.bump_tab_version(tab_id) if bridge.get_tab_state(tab_id) is not None else 0
+    return {
+        "ok": True,
+        "tab_id": tab_id,
+        "request_id": target_req_id,
+        "doi": effective_doi,
+        "title": effective_title,
+        "format": fmt,
+        "size_bytes": size_bytes,
+        "path": dest_path,
+        "woke_waiter": True,
+        "sync_version": ver,
+    }
+
+
+@app.post(
+    "/api/chat/tabs/{tab_id}/fulltext/cancel",
+    tags=["Fulltext Bridge"],
+    summary="Cancel or skip pending in-turn full-text request(s) from the browser extension",
+)
+def api_cancel_tab_fulltext(
+    tab_id: str,
+    body: FulltextCancelRequest,
+    api_key: str = Depends(verify_api_key),
+):
+    from src.core import chat_session, fulltext_bridge
+
+    if not chat_session.is_valid_tab_id(tab_id):
+        raise OpenAIException("Invalid tab_id format.", status_code=400)
+
+    reason = str(body.reason or "skipped from browser extension").strip()
+    if body.skip_all:
+        woken = fulltext_bridge.cancel_conversation(tab_id, message=reason)
+        return {"ok": True, "tab_id": tab_id, "cancelled": woken}
+
+    req_id = (str(body.request_id or "").strip() or None)
+    woke = fulltext_bridge.signal(tab_id, False, "", reason, request_id=req_id)
+    return {"ok": True, "tab_id": tab_id, "cancelled": 1 if woke else 0}
+
+
+@app.get(
+    "/mcp",
+    tags=["MCP Server"],
+    summary="Discover Scholar Navis MCP Server capabilities and connection info",
+)
+def api_mcp_info(api_key: str = Depends(verify_api_key)):
+    from src.api.mcp_server import DEFAULT_PROTOCOL_VERSION, list_mcp_tools
+
+    tools = list_mcp_tools()
+    return {
+        "ok": True,
+        "name": "scholar-navis",
+        "version": __version__,
+        "protocolVersion": DEFAULT_PROTOCOL_VERSION,
+        "transports": ["streamable-http", "stdio"],
+        "stdio_command": "uv run main.py --mcp-server",
+        "tool_count": len(tools),
+        "tools": [t["name"] for t in tools],
+    }
+
+
+@app.post(
+    "/mcp",
+    tags=["MCP Server"],
+    summary="Standard MCP JSON-RPC 2.0 endpoint (Streamable HTTP) for external AI agents",
+)
+async def api_mcp_jsonrpc(
+    request: Request,
+    api_key: str = Depends(verify_api_key),
+):
+    from src.api.mcp_server import handle_jsonrpc_payload
+
+    try:
+        payload = await request.json()
+    except Exception as exc:
+        return JSONResponse(
+            status_code=400,
+            content={
+                "jsonrpc": "2.0",
+                "id": None,
+                "error": {"code": -32700, "message": f"Parse error: {exc}"},
+            },
+        )
+
+    body, status_code = await asyncio.to_thread(handle_jsonrpc_payload, payload)
+    if body is None:
+        return Response(status_code=status_code)
+    return JSONResponse(status_code=status_code, content=body)
 
 
 @app.post(

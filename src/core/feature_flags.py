@@ -38,3 +38,10 @@ MCP_SERVER_TOOLS_ENABLED = False
 #: 原生能力，常年可用，筛选入口不该跟着外部工具一起消失。外部工具关闭时，
 #: 菜单只列 ``[ACADEMIC]`` 标签——与后端实际加载的范围保持一致。
 TOOLS_FILTER_CHAT_ENABLED = True
+
+#: 通用 AI 生图 / 文生视频工具（``generate_image`` / ``generate_video``）是否进入模型工具池。
+#:
+#: 默认关闭：聚焦生命科学文献、生物数据库、工作区 Python 沙盒与证据链核心主线，
+#: 避免通用多模态生成工具在每轮对话中占用工具池上下文并干扰科研工具路由。
+#: 开启时恢复按需注入，底层媒体管线保持不动，一键可逆。
+MEDIA_GENERATION_TOOLS_ENABLED = False

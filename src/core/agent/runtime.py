@@ -294,7 +294,7 @@ _ALWAYS_TOOLS = {
                 "Generates a NEW illustration from a text prompt with an AI image model. "
                 "Use ONLY when the user explicitly asks to draw, create, or generate a "
                 "picture. Never use this for data charts, plots or figures computed from "
-                "data - those belong to plot_chart (R graphics)."
+                "data - those belong to run_workspace_python (matplotlib/seaborn visualization)."
             ),
             "parameters": {
                 "type": "object",
@@ -324,7 +324,7 @@ _ALWAYS_TOOLS = {
                 "Generates a short NEW video clip from a text prompt with an AI video "
                 "model. Use ONLY when the user explicitly asks for a video. Never use "
                 "this for charts, animations of data, or GIF-like figures computed "
-                "from data - those belong to plot_chart (R graphics)."
+                "from data - those belong to run_workspace_python (matplotlib/seaborn visualization)."
             ),
             "parameters": {
                 "type": "object",
@@ -685,10 +685,11 @@ _ALWAYS_TOOLS = {
             "name": "run_workspace_python",
             "description": (
                 "Execute a sandboxed Python 3 script inside this conversation's workspace to analyze, "
-                "filter, convert, or summarize imported/scratch data files (CSV, TSV, JSON, FASTA, GFF, VCF, etc.). "
+                "filter, convert, summarize, or visualize imported/scratch data files (CSV, TSV, JSON, FASTA, GFF, VCF, etc.). "
                 "The working directory (cwd) is scratch/<tab>/ (files imported from the browser are under 'inputs/<filename>'). "
-                "Write any final deliverable files into os.environ['NAVIS_OUTPUT_DIR'] (outputs/<tab>/). "
-                "Returns stdout, stderr, and 'produced_outputs' with clickable 'markdown_link' entries."
+                "Built-in matplotlib (MPLBACKEND=Agg) is available: write deliverable files and figures (high-DPI PNG / vector SVG) "
+                "into os.environ['NAVIS_OUTPUT_DIR'] (outputs/<tab>/). Produced figures are automatically displayed inline in the chat; "
+                "include returned 'markdown_link' entries verbatim for downloadable files."
             ),
             "parameters": {
                 "type": "object",
@@ -2002,8 +2003,15 @@ class AgentRuntime:
     def _dispatch_tool(self, name: str, args: dict, emit_token: Optional[Callable[[str], None]] = None) -> str:
         # 0. 英文检索式兜底：模型偶尔会漏翻译，这里在调用前补齐（见 _ensure_english_query）。
         args = self._ensure_english_query(name, args or {})
-        # 1. Built-in image generator.
+        # 1. Built-in image generator (hard-gated by feature_flags.MEDIA_GENERATION_TOOLS_ENABLED).
         if name == "generate_image":
+            from src.core.feature_flags import MEDIA_GENERATION_TOOLS_ENABLED
+            if not MEDIA_GENERATION_TOOLS_ENABLED:
+                return json.dumps({
+                    "status": "unavailable",
+                    "tool": "generate_image",
+                    "message": "AI image generation is disabled in focused research mode (feature_flags.MEDIA_GENERATION_TOOLS_ENABLED=False). For data figures, use run_workspace_python.",
+                }, ensure_ascii=False)
             try:
                 prompt_text = args.get("prompt", "")
                 extra_img = {}
@@ -2025,9 +2033,16 @@ class AgentRuntime:
                 logger.error(f"Internal Image Tool failed: {e}")
                 return f"Image generation failed: {str(e)}"
 
-        # 1b. Built-in video generator. 视频是异步任务，这里会阻塞到轮询结束；
-        # 中断（轮询上限 900s）由 llm_impl.generate_video 抛错，交给模型转述。
+        # 1b. Built-in video generator (hard-gated by feature_flags.MEDIA_GENERATION_TOOLS_ENABLED).
+        # 视频是异步任务，这里会阻塞到轮询结束；中断（轮询上限 900s）由 llm_impl.generate_video 抛错，交给模型转述。
         if name == "generate_video":
+            from src.core.feature_flags import MEDIA_GENERATION_TOOLS_ENABLED
+            if not MEDIA_GENERATION_TOOLS_ENABLED:
+                return json.dumps({
+                    "status": "unavailable",
+                    "tool": "generate_video",
+                    "message": "AI video generation is disabled in focused research mode (feature_flags.MEDIA_GENERATION_TOOLS_ENABLED=False). For data figures, use run_workspace_python.",
+                }, ensure_ascii=False)
             try:
                 prompt_text = str(args.get("prompt") or "").strip()
                 try:
@@ -2086,7 +2101,7 @@ class AgentRuntime:
         if name == "list_workspace_files":
             return self._handle_list_workspace_files(args)
         if name == "run_workspace_python":
-            return self._handle_run_workspace_python(args)
+            return self._handle_run_workspace_python(args, emit_token=emit_token)
         if name == "check_installed_packages":
             return self._handle_check_installed_packages(args)
 
@@ -2297,7 +2312,40 @@ class AgentRuntime:
             logger.warning("list_workspace_files rejected/failed: %s", e)
             return json.dumps({"status": "error", "message": str(e)}, ensure_ascii=False)
 
-    def _handle_run_workspace_python(self, args: Dict) -> str:
+    @staticmethod
+    def _select_inline_preview_images(produced_outputs: List[Dict]) -> List[Dict]:
+        """Pick produced image files for inline bubble preview, deduplicating same-stem raster+SVG pairs."""
+        from src.core.image_utils import RASTER_EXTENSIONS, is_image_file
+
+        images = [
+            item for item in (produced_outputs or [])
+            if isinstance(item, dict)
+            and (item.get("is_image") or is_image_file(str(item.get("local_path") or "")))
+            and str(item.get("file_uri") or "").strip()
+        ]
+        if not images:
+            return []
+
+        raster_stems = set()
+        for item in images:
+            rel = str(item.get("relative_path") or item.get("local_path") or "")
+            stem, ext = os.path.splitext(rel)
+            if ext.lower() in RASTER_EXTENSIONS:
+                raster_stems.add(stem.lower())
+
+        selected: List[Dict] = []
+        for item in images:
+            rel = str(item.get("relative_path") or item.get("local_path") or "")
+            stem, ext = os.path.splitext(rel)
+            # When a script saves both fig.png and fig.svg, preview the PNG inline once
+            # while keeping the SVG markdown_link in produced_outputs for vector download.
+            if ext.lower() == ".svg" and stem.lower() in raster_stems:
+                continue
+            selected.append(item)
+        return selected
+
+    def _handle_run_workspace_python(self, args: Dict, emit_token: Optional[Callable[[str], None]] = None) -> str:
+        from html import escape as _html_escape
         from src.core.python_sandbox import run_workspace_python
         from src.core.workspace_files import SandboxViolationError
 
@@ -2318,6 +2366,19 @@ class AgentRuntime:
                 "success" if res.get("status") == "success" else "error",
                 res.get("stdout", "") or res.get("stderr", ""),
             )
+            if res.get("status") == "success" and emit_token is not None:
+                preview_imgs = self._select_inline_preview_images(res.get("produced_outputs") or [])
+                if preview_imgs:
+                    res["inline_previewed_images"] = [
+                        str(it.get("relative_path") or "") for it in preview_imgs
+                    ]
+                for img in preview_imgs:
+                    uri = str(img.get("file_uri") or "").strip()
+                    alt = _html_escape(
+                        os.path.basename(str(img.get("relative_path") or "Python Figure")),
+                        quote=True,
+                    )
+                    emit_token(f'\n\n<img src="{uri}" alt="{alt}" />\n\n')
             return json.dumps(res, ensure_ascii=False)
         except (SandboxViolationError, OSError, ValueError) as e:
             logger.warning("run_workspace_python rejected/failed: %s", e)
@@ -3178,10 +3239,11 @@ class AgentRuntime:
             }, ensure_ascii=False)
 
         ok, brief_json = self._brief_from_pdf(path, payload, doi)
+        is_pdf_path = str(path or "").lower().endswith(".pdf")
         if ok and doi and self.fulltext_link_exempt:
             self.log_fn("INFO", "Developer self-test: the delivered PDF is NOT linked to "
                                 f"{doi}; the next run has to ask again.")
-        elif ok and doi:
+        elif ok and doi and is_pdf_path:
             # 记下"这篇 = 这份文件"：下次同一篇直接用，不必再让用户下载。
             # 登记用的标题优先取参考文献注册表里的**原题**：模型给的 title 可能是译名，
             # 而出版社 PDF 只有英文，标题词对不上时登记会失败——那样下一篇还得再问一次
@@ -3192,24 +3254,27 @@ class AgentRuntime:
         return brief_json
 
     def _brief_from_pdf(self, path: str, payload: dict, doi: str = "") -> tuple:
-        """把一份本地 PDF 变成"阅读简报"结果；返回 ``(是否成功, JSON 文本)``。
+        """把一份本地 PDF 或浏览器采集的全文 Markdown/TXT 变成"阅读简报"结果；返回 ``(是否成功, JSON 文本)``。
 
         正文同时进入证据库（见 :meth:`_load_user_pdf`），因此引用校验能逐字命中。
         """
         pages, meta = self._load_user_pdf(path, payload)
+        is_pdf = str(path or "").lower().endswith(".pdf")
         if not pages:
+            kind_label = "a PDF" if is_pdf else "a full-text document"
             return False, json.dumps({
                 "status": "unavailable",
-                "message": (f"The file '{os.path.basename(path)}' could not be read as a PDF "
+                "message": (f"The file '{os.path.basename(path)}' could not be read as {kind_label} "
                             "with extractable text. Answer with what you have and tell the "
                             "user the file was unusable."),
             }, ensure_ascii=False)
         brief = self._analyse_fulltext(pages, payload)
-        self.log_fn("INFO", f"Full text ready from {os.path.basename(path)}: "
+        source_label = "user-provided PDF" if is_pdf else "browser-captured full text"
+        self.log_fn("INFO", f"Full text ready from {os.path.basename(path)} ({source_label}): "
                             f"{len(pages)} page block(s)")
         return True, json.dumps({
             "status": "success",
-            "source": "user-provided PDF",
+            "source": source_label,
             "pages": len(pages),
             "doi": str(meta.get("doi") or doi or ""),
             "content": brief,
@@ -3366,12 +3431,55 @@ class AgentRuntime:
         return json.dumps(fallback, ensure_ascii=False)
 
     def _load_user_pdf(self, path: str, payload: dict):
-        """解析用户提供的 PDF，并把正文纳入证据库。
+        """解析用户提供的 PDF 或浏览器采集的完整正文（.md/.txt），并纳入逐字证据库。
 
         入库这一步有两个作用：``cite_references`` 提交的 snippet 会与"已采集原文"逐字
         校验（见 :meth:`_enforce_verbatim_snippet`），引用弹窗也能显示被引用的原文，
         而不是空着。
         """
+        low = str(path or "").lower()
+        if low.endswith((".md", ".txt", ".markdown")):
+            try:
+                with open(path, "r", encoding="utf-8", errors="replace") as f:
+                    raw_text = f.read().strip()
+            except Exception as e:
+                self.log_fn("WARNING", f"Cannot read the provided full-text file: {e}")
+                return [], {}
+            if not raw_text:
+                return [], {}
+            # 按约 3500 字符逻辑分页，复用下游按问题挑页与逐字简报抽取逻辑。
+            chunk_size = 3500
+            pages = []
+            buf: List[str] = []
+            buf_len = 0
+            for para in re.split(r"\n{2,}", raw_text):
+                para = para.strip()
+                if not para:
+                    continue
+                if buf and buf_len + len(para) > chunk_size:
+                    pages.append((len(pages) + 1, "\n\n".join(buf)))
+                    buf, buf_len = [], 0
+                if len(para) > chunk_size:
+                    for start in range(0, len(para), chunk_size):
+                        pages.append((len(pages) + 1, para[start:start + chunk_size]))
+                else:
+                    buf.append(para)
+                    buf_len += len(para) + 2
+            if buf:
+                pages.append((len(pages) + 1, "\n\n".join(buf)))
+            meta = {
+                "doi": str(payload.get("doi") or ""),
+                "title": str(payload.get("title") or ""),
+                "source": "browser-captured full text",
+            }
+            self.evidence_store.add_source(
+                raw_text,
+                doi=meta["doi"],
+                url=str(payload.get("url") or ""),
+                title=meta["title"],
+            )
+            return pages, meta
+
         from src.core.pdf_text import extract_pdf
 
         try:

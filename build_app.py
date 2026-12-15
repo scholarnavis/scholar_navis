@@ -59,6 +59,7 @@ SOURCE_BUNDLE_PATHS = (
     "uv.lock",      # 唯一锁定的依赖清单：run.sh 用 uv sync --locked 消费
     "requirements.txt",
     "README.md",
+    "README_zh.md",
 )
 
 #: 复制源码树时跳过的目录名（构建/缓存产物，不属于源码）。
@@ -358,7 +359,7 @@ def build_frozen_bundle(app_name_safe: str, sys_os: str, build_dir: str) -> None
     # 这里继续 collect-all 只会在打包时报"找不到包"。
     packages_to_collect = ["anyio"]
 
-    data_to_collect = ["docx", "litellm"]
+    data_to_collect = ["docx", "litellm", "matplotlib"]
 
     # 冻结产物里 LiteLLM 的 model map 是纯数据文件；漏收集会让打包后的
     # ``litellm.model_cost`` 为空，所有模型都显示 Unknown。构建时先验证。
@@ -410,6 +411,12 @@ def build_frozen_bundle(app_name_safe: str, sys_os: str, build_dir: str) -> None
         "Bio.SeqIO",
         "Bio.SeqUtils",
         "Bio.Align",
+        # 内置 Python 绘图（matplotlib Agg/SVG 后端 + Pillow）与标准 MCP Server 入口
+        "matplotlib.pyplot",
+        "matplotlib.backends.backend_agg",
+        "matplotlib.backends.backend_svg",
+        "PIL.Image",
+        "src.api.mcp_server",
     ]
 
     if is_windows:

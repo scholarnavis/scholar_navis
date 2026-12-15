@@ -1,50 +1,56 @@
 # Scholar Navis
 
-**A Local-First Agentic Scientific Discovery Workbench for Computational Biology and Molecular Plant Sciences**
+**English** | [简体中文](README_zh.md)
 
-Scholar Navis is a native PySide6 desktop research application—paired with an OpenAI-compatible local HTTP API and a Chrome/Edge MV3 companion browser extension—engineered for computational biology, bioinformatics, and molecular plant sciences.
+**A Local-First Scientific Research Workbench, Authenticated Browser Co-Pilot & Standard MCP Server for Life Sciences**
 
-Rather than relying on ungrounded parametric memory, Scholar Navis combines an agentic execution loop (`plan → execute → observe`), authoritative biological and literature tool calls, verbatim evidence verification, and live browser-to-workspace guidance & data understanding. Every analytical claim and citation stays transparent, reproducible, and traceable.
+Scholar Navis is a native PySide6 desktop research application—paired with a **Chrome/Edge Manifest V3 companion browser extension**, an **OpenAI-compatible local HTTP bridge**, and a **standard MCP Server (`--mcp-server` stdio + `/mcp` HTTP)**—purpose-built for computational biology, bioinformatics, and molecular plant sciences.
+
+Instead of competing as another generic AI chat wrapper, Scholar Navis focuses on the four workflows where general cloud chat UIs break down:
+
+1. **Authenticated Browser Co-Pilot for Complex Bio-Databases**: Guides you through menu-heavy, form-heavy biological portals (NCBI GEO/SRA, CottonGen, TAIR, Ensembl Plants, UniProt, Drupal/Tripal sites) with Shadow DOM highlighting and one-click form filling, and captures login-protected tables, FASTA/GFF/VCF/CSV downloads, and article text directly into a sandboxed workspace using your browser's own session cookies.
+2. **OA + Non-OA Institutional Full-Text Loop & Verbatim Evidence Gate**: Aggregates 6 academic databases with parallel context-aware screening, pauses mid-turn when a paywalled full text is required so you can hand over the PDF—or submit the authenticated page/PDF in one click from the browser extension—and verifies every cited snippet verbatim against primary source text.
+3. **25 Native Bio/Literature Tools + Built-In Python Analysis & Inline Plotting**: Queries NCBI and 13 authoritative biological/chemical databases with zero IPC overhead, then analyzes and visualizes captured data directly in an isolated Python 3 sandbox with built-in **`matplotlib`** (`Agg`/`SVG`), **`numpy`**, **`pandas`**, **`scipy`**, and **`Biopython`**—automatically rendering high-DPI figures inline in chat bubbles and syncing deliverables back to the browser extension.
+4. **Standard MCP Server for External Coding Agents**: Exposes Scholar Navis's 25 academic/bio tools, locally linked non-OA full-text PDFs, browser-captured workspace files, and verbatim evidence verification over standard JSON-RPC 2.0 MCP (`uv run main.py --mcp-server` or `POST /mcp`) so **Claude Code**, **Cursor**, **Antigravity**, and other agents can plug directly into your verified local research stack.
 
 ---
 
 ## Core Capabilities
 
-### 1. Verifiable Literature Retrieval, Full-Text Bridge & Evidence Gate
-- **Multi-source academic search & citation graphs**: Queries academic literature databases, traverses citation networks, and probes Open Access PDF sources (`src/core/academic/literature.py`, `src/core/oa.py`).
-- **Local PDF linking & same-turn full-text handoff**: Associates DOIs with local PDFs using fingerprint and content verification (`src/core/fulltext_store.py`). When a paywalled full text is needed mid-turn, the agent pauses cleanly via `src/core/fulltext_bridge.py` and prompts the user with a non-intrusive picker so the same turn resumes with the full paper text.
-- **Verbatim evidence gate & citation cards**: Snippets are verified against source text (`src/core/evidence.py`, `src/core/evidence_gate.py`), numbered references (`ref://` tokens) render with interactive hover cards (`src/core/references.py`), and optional JSONL provenance logs record the full evidence chain (`src/core/provenance.py`).
+### 1. Companion Browser Extension (Chrome / Edge MV3) — Guidance, Authenticated Data Capture & Non-OA Full-Text Delivery
+- **Universal zero-hardcoding site guide** ([`browser_extension/README.md`](browser_extension/README.md)): Dynamically indexes multi-level navigation menus and same-origin `sitemap.xml`/BFS pages, inspects `<form>` and `<select>`/`<optgroup>` elements across main pages and `iframe`s (including Drupal/Tripal layouts), explains biological parameters in plain language, and renders a Shadow DOM spotlight overlay with one-click value filling.
+- **Authenticated dataset & table capture**: Sniffs downloadable bioinformatics files (`.fasta`, `.gff3`, `.vcf`, `.bed`, `.bigwig`, `.tsv`, `.csv`, `.pdf`), HTML tables (converted to CSV), sequence blocks, and accession IDs (DOI, GEO, SRA, BioProject, Assembly, Ensembl, PMID). Captures cookie-protected resources directly into `scholar_workspace/scratch/<tab>/inputs/` via `http://127.0.0.1:48600`.
+- **One-click non-OA full-text handoff**: Whenever the desktop agent pauses mid-turn waiting for a paywalled paper, the extension displays a live **Pending Full Text** banner (even while streaming). Open the paper in your institutionally authenticated browser and click **Submit Current Page** to send either the authenticated PDF or clean article Markdown straight back to `fulltext_bridge`—resuming the exact same reasoning turn and auto-closing the desktop picker.
+- **Two-way real-time sync**: Shares SQLite conversation history, split tool toggles (Literature vs. Bio/Python tools), streaming thought/response deltas, and output previews with the desktop app.
 
-### 2. Authoritative Biological & Chemical Database Tools
-- **NCBI E-utilities** (`src/core/academic/ncbi.py`): Sequence FASTA retrieval, taxonomy lookup, and omics dataset search.
-- **13 integrated bio/chemical databases** (`src/core/academic/bio_databases.py`): **UniProt**, **AlphaFold**, **RCSB PDB**, **PubChem**, **ChEBI**, **ChEMBL**, **KEGG**, **QuickGO**, **STRING**, **g:Profiler**, **MyGene**, **JASPAR**, **Ensembl**, and **GBIF**.
-- **Web tools**: General web fetching and search (`src/core/academic/web_tools.py`).
+### 2. Verifiable Literature Pipeline, Non-OA Full-Text Bridge & Verbatim Evidence Gate
+- **6-source deduplicated retrieval & parallel screening**: Aggregates OpenAlex, Crossref, PubMed, Semantic Scholar, arXiv, and Europe PMC (`src/core/academic/literature.py`), probes Europe PMC XML / preprints / OA PDFs (`src/core/oa.py`), and triages large result sets via context-budget-aware parallel subagents (`src/core/agent/literature_batcher.py`) that extract verbatim quotes and re-ground DOIs/tokens against authoritative records.
+- **Same-turn non-OA full-text rendezvous & local PDF memory**: Associates DOIs with local PDFs using fingerprint + first-3-page content verification (`src/core/fulltext_store.py`). Missing bodies trigger `src/core/fulltext_bridge.py` to pause mid-turn (FIFO queue for concurrent hits) and accept delivery from either the desktop picker or the browser extension without losing working memory.
+- **Verbatim evidence store & unverified-claim gate**: Every snippet submitted via `cite_references` is verified character-for-character (NFKC & PDF hyphenation tolerant) in `src/core/evidence.py`. Uncited high-risk claims (years, gene symbols, quantitative units) trigger a follow-up citation pass or receive an explicit `（未核实）` / `[unverified]` marker (`src/core/evidence_gate.py`), backed by interactive `ref://` citation popups (`src/core/references.py`) and optional JSONL provenance logs (`src/core/provenance.py`).
 
-### 3. Deep Research Mode & Human-in-the-Loop Interactive Cards
-- **Task decomposition & synthesis**: Deep Research mode breaks complex comparative or review queries into parallel subtasks executed by isolated `AgentRuntime` instances and synthesizes grounded reports (`src/core/agent/decomposer.py`, `src/core/agent/synthesizer.py`).
-- **Interactive workflow cards**: Structured `AskUserCard` and `DeepPlanCard` widgets pause execution for clarification or plan approval, and freeze their resolved state into conversation history and portable archives.
+### 3. 25 Native Biological, Chemical & Academic Tools
+- **NCBI E-utilities** (`src/core/academic/ncbi.py`): FASTA sequence retrieval, taxonomy lineage lookup, SRA/GEO omics dataset search, and universal NCBI summaries.
+- **13 integrated bio/chemical databases** (`src/core/academic/bio_databases.py`): **UniProt** (including ID mapping), **AlphaFold**, **RCSB PDB**, **PubChem**, **ChEBI**, **ChEMBL**, **KEGG**, **QuickGO**, **STRING**, **g:Profiler**, **MyGene**, **JASPAR**, **Ensembl**, and **GBIF**.
+- **Focused research tool pool** (`src/core/agent/tool_pool.py`, `src/core/feature_flags.py`): Keeps every turn laser-focused on research, workspace, and citation tools—general AI image/video generation tools are hard-gated off by default (`MEDIA_GENERATION_TOOLS_ENABLED = False`) to prevent tool-routing noise, and can be re-enabled in one flag when needed.
 
-### 4. Sandboxed Conversation Workspace & Code Blocks
-- **Two-zone conversation sandbox** (`src/core/workspace_files.py`):
-  - `scholar_workspace/outputs/<tab>/` — persistent user deliverables included in archive exports and never touched by garbage collection.
-  - `scholar_workspace/scratch/<tab>/` — intermediate drafts and browser-imported raw datasets (`inputs/`), automatically cleaned by TTL via `src/core/workspace_gc.py`.
+### 4. Built-In Python 3 Sandbox, Inline `matplotlib` Plotting & Two-Zone Workspace
+- **Isolated Python analysis & visualization** (`src/core/python_sandbox.py`): Runs user-approved or agent-authored Python scripts with POSIX `ulimit` caps, private `TMPDIR`, UTC/single-thread BLAS determinism, and headless `MPLBACKEND=Agg`. Ships with built-in **`matplotlib`**, **`pillow`**, **`numpy`**, **`pandas`**, **`scipy`**, and **`Biopython`**, and automatically detects host conda/venv bioinformatics packages (`seaborn`, `scanpy`, `pydeseq2`, `pysam`, etc.).
+- **Automatic inline figure previews**: High-DPI PNG and vector SVG charts written into `os.environ['NAVIS_OUTPUT_DIR']` are automatically deduplicated by stem, rendered inline inside desktop chat bubbles with click-to-zoom, and synced back to the browser extension's Data & Outputs drawer for preview and download.
+- **Two-zone sandboxed workspace** (`src/core/workspace_files.py`):
+  - `scholar_workspace/outputs/<tab>/` — persistent deliverables (figures, curated tables, reproducible scripts, reports) included in `.schat` archive exports and never touched by GC.
+  - `scholar_workspace/scratch/<tab>/` — intermediate drafts and browser-captured raw files (`inputs/`), cleaned automatically by TTL via `src/core/workspace_gc.py`.
   - Strict path-traversal and symlink-escape blocking on every read/write/import, backed by atomic writes (`src/core/safe_io.py`).
-- **Code blocks with language badge & one-click copy**: Fenced code blocks in chat bubbles display their language header and a Copy button that copies only the code body.
 
-### 5. Multi-Provider LLM & Multimodal Support
-- **OpenAI-compatible & native Google Gemini SDK**: Supports OpenAI-compatible streaming/non-streaming APIs (`src/core/llm_impl.py`) as well as the native `google-genai` SDK (`src/core/gemini_impl.py`) with `thought_signature` round-tripping, Nano Banana / Imagen image generation, and Gemini Omni / Veo video generation.
-- **Dynamic capability & budget management**: Unifies context windows, max output tokens, vision support, media generation routing, and unsupported-parameter pruning via `src/core/model_capabilities.py` and `src/core/token_estimator.py` (with background LiteLLM metadata refresh and provider `/models` or Ollama `/api/show` probing).
+### 5. Standard MCP Server (stdio & Streamable HTTP) for External AI Agents
+- **Plug Scholar Navis into your existing coding agent** (`src/api/mcp_server.py`):
+  - **Stdio mode** (`uv run main.py --mcp-server`): Starts with zero Qt imports, redirects all internal logging to `stderr` for clean JSON-RPC 2.0 framing, and does not contend for the GUI single-instance lock.
+  - **Streamable HTTP mode** (`GET /mcp`, `POST /mcp` on `http://127.0.0.1:48600`): Shares your live desktop session, Bearer API key auth, and browser-captured workspace.
+- **Exposed MCP capabilities**: All 25 built-in academic & biological tools plus 6 vertical Scholar Navis bridge tools: `navis_list_local_fulltext`, `navis_read_local_fulltext`, `navis_list_browser_tabs`, `navis_list_workspace_files`, `navis_read_workspace_file`, and `navis_verify_verbatim_evidence`.
 
-### 6. Companion Browser Extension (Chrome / Edge MV3) & Local Sync API
-- **Two-way live sync**: The desktop app automatically starts an embedded local HTTP bridge (default `http://127.0.0.1:48600`, configurable in Settings) via `src/api/gui_chat_bridge.py`, and also supports headless `--api-server` mode sharing the exact same `ChatGenerationTask` pipeline.
-- **Research website guidance & data capture** ([`browser_extension/README.md`](browser_extension/README.md)):
-  - Dynamically indexes site tools/menus, explains `<form>` and `<select>` parameters across pages and iframes, and guides users with a Shadow DOM spotlight overlay and one-click form filling.
-  - Sniffs downloadable dataset links, HTML tables, sequence blocks, and accession IDs (DOI, GEO, SRA, BioProject, Assembly, Ensembl, PMID); supports webpage data comprehension, screenshot vision analysis, and stop/abort generation.
-
-### 7. Sessions, Portable `.schat` Archives & WebDAV Backup
-- **SQLite session snapshots**: Auto-saves multi-tab conversations and throttled in-flight streaming drafts (`src/core/chat_store.py`, `src/core/chat_session.py`), with built-in chat search, bookmarks, typography controls, and integrated PDF / Markdown / Mermaid / Code / Image viewers.
-- **Portable `.schat` archives**: Exports conversations with referenced workspace assets and remaps file paths transparently on import (`src/core/chat_archive.py`, `src/core/workspace_refs.py`).
-- **WebDAV backup**: Supports passphrase-protected config bundle export/import as well as WebDAV remote backup (`src/core/config_bundle.py`, `src/core/webdav_backup.py`).
+### 6. Deep Research Mode, Multi-Provider LLMs & Portable Archives
+- **Deep Research & HITL cards**: Decomposes complex queries into parallel subtasks (`src/core/agent/decomposer.py`, `src/core/agent/synthesizer.py`) and pauses cleanly for user clarification or plan approval via `AskUserCard` and `DeepPlanCard`.
+- **OpenAI-compatible & native Google Gemini SDK**: Supports OpenAI-compatible providers (`src/core/llm_impl.py`), local endpoints (Ollama / vLLM), and the native `google-genai` SDK (`src/core/gemini_impl.py`) with `thought_signature` round-tripping and automatic capability/context-window resolution (`src/core/model_capabilities.py`, `src/core/token_estimator.py`).
+- **SQLite sessions, `.schat` archives & WebDAV backup**: Auto-saves multi-tab sessions (`src/core/chat_store.py`), exports portable `.schat` bundles with remapped workspace assets (`src/core/chat_archive.py`), and supports encrypted config bundles plus WebDAV backup (`src/core/webdav_backup.py`).
 
 ---
 
@@ -52,41 +58,56 @@ Rather than relying on ungrounded parametric memory, Scholar Navis combines an a
 
 ```mermaid
 flowchart TB
-    subgraph Clients["Clients & Entry Points"]
+    subgraph Clients["Clients & External Agents"]
         GUI["PySide6 Desktop GUI\n(src/ui, src/tools)"]
-        EXT["Chrome / Edge MV3 Extension\n(browser_extension/)"]
-        API["Local HTTP API / OpenAI Endpoint\n(src/api/api_server.py)"]
+        EXT["Chrome / Edge MV3 Extension\n(Site Guide, Cookie Capture, Non-OA Full-Text)"]
+        AGENTS["External Coding Agents\n(Claude Code / Cursor / Antigravity)"]
     end
 
-    subgraph Orchestration["Shared Generation & Agent Runtime"]
-        BRIDGE["GuiChatBridge\n(Two-Way Tab & Web Context Sync)"]
+    subgraph Bridges["Local API & Standard MCP Layer (src/api/)"]
+        API["FastAPI Bridge (127.0.0.1:48600)\nOpenAI / Tab Sync / Workspace / Fulltext"]
+        MCP["Standard MCP Server\n(--mcp-server stdio & POST /mcp)"]
+        GCB["GuiChatBridge\n(Two-Way Live Sync)"]
+    end
+
+    subgraph Runtime["Shared Agent & Verification Runtime"]
         TASK["ChatGenerationTask\n(src/task/chat_tasks.py)"]
-        AGENT["AgentRuntime / Deep Mode\n(src/core/agent/)"]
-        LLM["LLM & Multimodal Layer\n(OpenAI-Compatible + Native Gemini SDK)"]
-        GATE["Evidence Store, Gate & Reference Registry\n(evidence.py / evidence_gate.py / references.py)"]
+        AGENT["AgentRuntime & Deep Mode\n(src/core/agent/)"]
+        LLM["LLM Layer\n(OpenAI-Compatible + Native Gemini SDK)"]
+        GATE["Verbatim Evidence Store, Gate\n& Reference Registry"]
+        FTB["In-Turn Full-Text Bridge\n& Local PDF Store"]
     end
 
-    subgraph ToolPool["Active Tool Pool"]
-        LIT["Literature Search, Citation Graph\n& Full-Text PDF Bridge"]
-        BIO["NCBI + 13 Bio/Chem Databases\n& Web Tools"]
+    subgraph Tools["Vertical Research Tool Pool"]
+        LIT["6-Source Literature, Parallel Batcher\n& OA/Non-OA Full-Text"]
+        BIO["25 Native Bio/Chem Tools\n(NCBI + 13 Databases)"]
+        PY["Built-In Python 3 Sandbox\n(matplotlib PNG/SVG, pandas, Biopython)"]
     end
 
-    subgraph Storage["Local Persistence & Sandboxed Workspace"]
-        DB["SQLite Session Store & .schat Archives"]
+    subgraph Storage["Local-First Persistence"]
+        DB["SQLite Sessions & .schat Archives"]
         WS["scholar_workspace/\noutputs/<tab>/ & scratch/<tab>/inputs/"]
-        CFG["Split Config & Secrets Store\n(+ WebDAV Backup)"]
+        CFG["Split Config & Secrets (0600)\n(+ WebDAV Backup)"]
     end
 
     GUI --> TASK
-    EXT <-->|"HTTP / SSE (127.0.0.1:48600)"| API
-    API <--> BRIDGE
-    BRIDGE <--> GUI
+    EXT <-->|"HTTP / SSE + Cookie Capture"| API
+    EXT -->|"Submit Non-OA PDF / Page Text"| FTB
+    AGENTS <-->|"JSON-RPC 2.0 (stdio / HTTP)"| MCP
+    API <--> GCB
+    GCB <--> GUI
     API --> TASK
+    API --> MCP
     TASK --> AGENT
     AGENT <--> LLM
-    AGENT --> ToolPool
+    AGENT --> Tools
     AGENT --> GATE
-    EXT <-->|"Web Context & Vision"| WS
+    AGENT <--> FTB
+    MCP --> BIO
+    MCP --> FTB
+    MCP --> WS
+    MCP --> GATE
+    PY -->|"Inline Figures & Deliverables"| WS
     GUI <--> DB
     GUI <--> CFG
 ```
@@ -126,15 +147,15 @@ Across multi-source biological curation tasks (averaging ~870 seconds manually),
 
 | Path | Purpose |
 | :--- | :--- |
-| `main.py` | Application entry point (Desktop GUI, `--api-server`, and frozen `--run-python-sandbox` dispatcher) |
-| `src/core/` | Core headless logic: LLM/Gemini clients, capability/token estimation, evidence/references, workspace files, SQLite sessions, `.schat` archives, config & WebDAV backup |
-| `src/core/academic/` | LLM-callable academic tools: NCBI, multi-source literature & OA full text, 13 biological/chemical databases, web tools |
-| `src/core/agent/` | Agent execution loop (`AgentRuntime`), tool pool assembly, intent planner, Deep Mode decomposer & synthesizer |
+| `main.py` | Application entry point (Desktop GUI, `--api-server`, `--mcp-server` zero-Qt stdio MCP server, and frozen `--run-python-sandbox`) |
+| `src/core/` | Core headless logic: LLM/Gemini clients, capability/token estimation, evidence/references, `fulltext_bridge`/`fulltext_store`, built-in `matplotlib` Python sandbox, workspace files, SQLite sessions, `.schat` archives, config & WebDAV backup |
+| `src/core/academic/` | 25 LLM-callable native tools: NCBI, 6-source literature & OA full text, 13 biological/chemical databases, web tools |
+| `src/core/agent/` | Agent execution loop (`AgentRuntime`), parallel literature batcher (`literature_batcher.py`), focused tool pool (`tool_pool.py`), intent planner, Deep Mode decomposer & synthesizer |
 | `src/task/` | Background `QThread` / subprocess task workers (`ChatGenerationTask`, backup/config tasks) |
 | `src/tools/` | Sidebar UI panels (Chat tabs & mixins, Settings sections, Logs, About) |
-| `src/ui/` | Main window shell, theme/typography system, interactive HITL cards, PDF/Markdown/Mermaid/Image/Code viewers |
-| `src/api/` | Local FastAPI OpenAI-compatible server & `GuiChatBridge` for live desktop ↔ browser sync |
-| `browser_extension/` | Chrome/Edge Manifest V3 Side Panel extension (site index, form guide, data/workspace capture & analysis) |
+| `src/ui/` | Main window shell, theme/typography system, interactive HITL cards, PDF/Markdown/Mermaid/Image/Code viewers, Developer self-test suite |
+| `src/api/` | FastAPI local bridge (OpenAI API, tab sync, workspace import, non-OA full-text bridge, `/mcp` HTTP) & standard `mcp_server.py` |
+| `browser_extension/` | Chrome/Edge Manifest V3 Side Panel extension (site index, form guide, cookie-authenticated data/workspace capture, one-click non-OA full-text delivery & Python plotting triggers) |
 | `build_app.py` / `build_support/` | Cross-platform desktop packaging, release notes, license notices, and browser extension store packer |
 | `tests/` | Modular `unittest` regression suite (headless-compatible) |
 
@@ -159,11 +180,32 @@ uv sync
 uv run main.py
 ```
 
-Headless machines can run the local OpenAI-compatible & tab-sync HTTP server without any GUI stack:
+Headless machines can run the local OpenAI-compatible, tab-sync, full-text bridge, and HTTP MCP server without any GUI stack:
 
 ```bash
 uv run main.py --api-server
 ```
+
+### Connecting External Agents via Standard MCP Server
+
+Scholar Navis exposes its 25 academic/bio tools, locally linked non-OA full-text PDFs, browser-captured workspace files, and verbatim evidence verification over standard MCP (JSON-RPC 2.0):
+
+- **Stdio transport (Claude Code / Cursor / Antigravity — zero Qt, runs alongside or without GUI)**:
+
+```json
+{
+  "mcpServers": {
+    "scholar-navis": {
+      "command": "uv",
+      "args": ["run", "--directory", "/path/to/scholar_navis", "main.py", "--mcp-server"]
+    }
+  }
+}
+```
+
+- **Streamable HTTP transport (when desktop GUI or `--api-server` is running)**:
+  - Discovery: `GET http://127.0.0.1:48600/mcp`
+  - JSON-RPC endpoint: `POST http://127.0.0.1:48600/mcp` (pass `Authorization: Bearer <api_server_key>` if configured)
 
 ### Linux System Libraries
 
@@ -272,4 +314,4 @@ The application bundles third-party open-source software, including copyleft com
 
 - The in-application **About → Licenses** dialog lists components with functional impact together with their license identifiers.
 - Released packages ship `THIRD_PARTY_NOTICES.md` plus collected license texts (`_internal/THIRD_PARTY_LICENSES/` and `_internal/LICENSES/` in frozen builds).
-- External runtime components such as **R** (`Rscript`) and its visualization packages (`ggplot2`, `dplyr`, `tidyr`, `scales`, `viridis`, `patchwork`, `ragg`, `RColorBrewer`, `pheatmap`, `ggpubr`, `ggrepel`, `cowplot`) are detected on the user's machine (or installed into a private user runtime) and invoked as separate processes.
+- Built-in scientific Python visualization ships with **matplotlib** and **Pillow** for zero-config headless PNG/SVG chart rendering inside the conversation sandbox (`src/core/python_sandbox.py`). Optional external host runtimes (conda/venv bioinformatics libraries or R) are detected on demand without requiring bundled installations.
