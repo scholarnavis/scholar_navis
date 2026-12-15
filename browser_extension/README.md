@@ -38,7 +38,7 @@
 - **方式 A：Scholar Navis（推荐，解锁工作区导入与 Python/R 工具）**
   1. 启动 Scholar Navis 桌面端（`uv run main.py`），应用会自动在后台启动内嵌同步桥接（默认 `http://127.0.0.1:48600`，可在软件全局设置中修改端口并检测可用性）；无界面服务器也可运行 `uv run main.py --api-server`。
   2. 扩展设置中保持连接方式为 **Scholar Navis**、服务地址 `http://127.0.0.1:48600`（若软件设置了 API Key 请一并填写），点击 **测试连接并拉取模型** 后点 **保存设置**。
-  3. 状态徽标变为 **`GUI 已联动`**（或 **`无头 API`**）即成功。
+  3. 状态徽标变为 **`软件已联动`**（或 **`无头 API`**）即成功。
 - **方式 B：OpenAI 兼容 API**（填写 Base URL、API Key、Model，如 OpenAI / DeepSeek / 本地 vLLM / Ollama，支持 SSE 流式输出）。
 - **方式 C：Google Gemini 原生 REST API**（填写 Gemini API Key 与模型名，如 `gemini-2.5-flash`，支持 SSE 流式输出与思考摘要）。
 

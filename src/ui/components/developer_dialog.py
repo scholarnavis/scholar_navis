@@ -664,11 +664,14 @@ class DeveloperDialog(BaseDialog):
                                                  self._test_bioenv_prefix)
         self.btn_litellm_cfg = self._make_btn("LiteLLM Model Config",
                                               self._show_litellm_model_config)
+        self.btn_welcome_dlg = self._make_btn("Welcome Dialog",
+                                              self._show_welcome_dialog)
         self.content_layout.addLayout(self._button_grid(
             (self.btn_all, self.btn_r_bio, self.btn_lit_refs, self.btn_storage_cfg,
              self.btn_tools_media, self.btn_attach_reader, self.btn_hitl, self.btn_chat_ui,
              self.btn_render, self.btn_citeclick, self.btn_littrust, self.btn_toolsel,
-             self.btn_fulltext, self.btn_bioenv_install, self.btn_litellm_cfg),
+             self.btn_fulltext, self.btn_bioenv_install, self.btn_litellm_cfg,
+             self.btn_welcome_dlg),
             cols=4))
 
         # --- Output area（专属源码/日志输出控件：固定最大高度 + 独立滚动条、
@@ -2884,6 +2887,11 @@ class DeveloperDialog(BaseDialog):
         dialog = LiteLLMConfigDialog(
             self, main_model=str(main_cfg.get("model_name") or ""))
         dialog.exec()
+
+    def _show_welcome_dialog(self):
+        """打开首次启动欢迎界面（不改写 is_first_run），便于界面调试。"""
+        if self.main_window and hasattr(self.main_window, "show_welcome_dialog"):
+            self.main_window.show_welcome_dialog(mark_seen=False)
 
     def _test_config_roundtrip(self):
         """配置读写与导入导出覆盖检查。

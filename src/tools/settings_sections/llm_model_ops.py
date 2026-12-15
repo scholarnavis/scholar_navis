@@ -88,7 +88,20 @@ class LlmModelOpsMixin:
         real_model_name = self._extract_real_model_name(self.combo_llm_model.itemText(index).strip())
         conf["model_name"] = real_model_name
         self._load_model_params_to_ui(conf, real_model_name)
+        self._autofill_model_limits_from_litellm(real_model_name)
         self._refresh_model_capabilities()
+
+    def _autofill_model_limits_from_litellm(self, model_name: str):
+        """切换模型时直接从本地 LiteLLM 元数据表回填容量（不请求服务商）。"""
+        context = 0
+        output = 0
+        if model_name:
+            from src.core.token_estimator import _static_context_window, litellm_max_output
+            context = _static_context_window(model_name)
+            output = litellm_max_output(model_name)
+        self.input_llm_context_window.setText(str(context) if context > 0 else "")
+        self.input_llm_max_output.setText(str(output) if output > 0 else "")
+        self._sync_llm_data_debounced()
 
     # ---------- Model CRUD ----------
     def _add_llm_model(self):

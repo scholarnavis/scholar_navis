@@ -330,6 +330,7 @@ class TabMessageRequest(BaseModel):
     language: Optional[str] = Field(None, description="Preferred reply language ('zh' or 'en').")
     model: Optional[str] = Field("default", description="Model name (headless mode fallback).")
     provider_id: Optional[str] = Field(None, description="Provider ID (headless mode fallback).")
+    images: Optional[List[str]] = Field(None, description="Optional base64 data URLs of attached images / screenshots.")
 
 
 class ProviderInfo(BaseModel):
@@ -1045,6 +1046,54 @@ def _resolve_tab_message_tools(body: TabMessageRequest):
     return use_acad, acad_tags, use_ext, lit_on, other_on, deep_mode_override
 
 
+def _materialize_tab_images(tab_id: str, images: Optional[List[str]]) -> List[Dict[str, Any]]:
+    """Decode base64 image data URLs from browser extension into local files."""
+    if not images:
+        return []
+    import base64
+    from pathlib import Path
+    import tempfile
+    from src.core.safe_io import safe_child_name
+
+    ext_map = {
+        "image/png": ".png",
+        "image/jpeg": ".jpg",
+        "image/jpg": ".jpg",
+        "image/webp": ".webp",
+        "image/gif": ".gif",
+    }
+    safe_tid = safe_child_name(tab_id, fallback="tab")
+    try:
+        from src.core import workspace_files
+        tab_dir = Path(workspace_files.scratch_root()) / safe_tid
+    except Exception:
+        tab_dir = Path(tempfile.gettempdir()) / "scholar_navis_web_images" / safe_tid
+    tab_dir.mkdir(parents=True, exist_ok=True)
+
+    out: List[Dict[str, Any]] = []
+    for idx, raw in enumerate(images[:8]):
+        if not isinstance(raw, str) or not raw.startswith("data:image/"):
+            continue
+        header, _, b64_data = raw.partition(",")
+        if ";base64" not in header.lower() or not b64_data:
+            continue
+        mime = header[5:].split(";", 1)[0].strip().lower()
+        ext = ext_map.get(mime)
+        if not ext:
+            continue
+        try:
+            blob = base64.b64decode(b64_data, validate=True)
+        except Exception:
+            continue
+        if not blob or len(blob) > 10 * 1024 * 1024:
+            continue
+        fname = f"web_img_{int(time.time() * 1000)}_{idx}_{uuid.uuid4().hex[:6]}{ext}"
+        fpath = tab_dir / fname
+        fpath.write_bytes(blob)
+        out.append({"type": "image", "path": str(fpath), "name": fname})
+    return out
+
+
 def _prepare_headless_tab_task(
     tab_id: str,
     body: TabMessageRequest,
@@ -1077,11 +1126,14 @@ def _prepare_headless_tab_task(
     )
 
     history = chat_session.load_tab(tab_id)
+    image_files = _materialize_tab_images(tab_id, body.images)
     user_entry = {
         "role": "user",
         "content": body.prompt,
         "display_text": body.display_text or body.prompt,
     }
+    if image_files:
+        user_entry["images"] = [f["path"] for f in image_files]
     history.append(user_entry)
     chat_session.save_tab(tab_id, history, name=tab_name)
     bridge = GuiChatBridge.instance()
@@ -1100,7 +1152,7 @@ def _prepare_headless_tab_task(
         "conversation_id": tab_id,
         "tab_name": tab_name,
         "requires_translation": False,
-        "external_files": [],
+        "external_files": image_files,
         "use_academic_agent": use_acad,
         "academic_tags": acad_tags,
         "use_external_tools": use_ext,
@@ -1548,6 +1600,7 @@ async def api_send_tab_message(
     )
 
     if bridge.is_gui_attached():
+        image_files = await asyncio.to_thread(_materialize_tab_images, tab_id, body.images)
         result = await asyncio.to_thread(
             bridge.send_message_in_gui_tab,
             tab_id,
@@ -1559,6 +1612,7 @@ async def api_send_tab_message(
             use_external_tools=use_ext,
             deep_mode=deep_mode_override,
             extra_instruction=extra_instruction,
+            image_files=image_files,
         )
         if not result.get("ok"):
             raise OpenAIException(
@@ -1618,6 +1672,7 @@ async def api_stream_tab_message(
     )
 
     if bridge.is_gui_attached():
+        image_files = await asyncio.to_thread(_materialize_tab_images, tab_id, body.images)
         turn_id, _evt, stream_q = await asyncio.to_thread(
             bridge.start_message_in_gui_tab_stream,
             tab_id,
@@ -1629,6 +1684,7 @@ async def api_stream_tab_message(
             use_external_tools=use_ext,
             deep_mode=deep_mode_override,
             extra_instruction=extra_instruction,
+            image_files=image_files,
         )
 
         async def _gui_sse_gen():
@@ -1637,6 +1693,7 @@ async def api_stream_tab_message(
             try:
                 while time.monotonic() < deadline:
                     if await request.is_disconnected():
+                        await asyncio.to_thread(bridge.cancel_generation_in_gui_tab, tab_id)
                         break
                     try:
                         item = await asyncio.to_thread(stream_q.get, True, 0.2)
@@ -1739,6 +1796,28 @@ async def api_stream_tab_message(
         yield _format_sse({"event": "error", "error": "Timed out waiting for headless Scholar Navis generation."})
 
     return StreamingResponse(_headless_sse_gen(), media_type="text/event-stream")
+
+
+@app.post(
+    "/api/chat/tabs/{tab_id}/cancel",
+    tags=["Chat Sync"],
+    summary="Cancel an in-flight generation in a Scholar Navis chat tab",
+)
+async def api_cancel_tab_generation(
+    tab_id: str,
+    api_key: str = Depends(verify_api_key),
+):
+    from src.api.gui_chat_bridge import GuiChatBridge
+    from src.core import chat_session
+
+    if not chat_session.is_valid_tab_id(tab_id):
+        raise OpenAIException("Invalid tab_id format.", status_code=400)
+
+    cancelled = await asyncio.to_thread(
+        GuiChatBridge.instance().cancel_generation_in_gui_tab,
+        tab_id,
+    )
+    return {"ok": True, "cancelled": bool(cancelled)}
 
 
 # ==========================================

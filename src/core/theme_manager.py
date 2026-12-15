@@ -444,6 +444,21 @@ class ThemeManager(QObject):
         if not isinstance(app, QApplication):
             return "dark"
 
+        # Windows 10/11 上 QStyleHints.colorScheme() 在部分版本/自定义配色下会返回 Unknown
+        # （随后误落回已被 qdarktheme 覆写的暗色调色板）。直接读取系统注册表
+        # AppsUseLightTheme（1=浅色，0=深色）作为 Windows 首选权威来源。
+        if sys.platform == "win32":
+            try:
+                import winreg
+                with winreg.OpenKey(
+                    winreg.HKEY_CURRENT_USER,
+                    r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+                ) as reg_key:
+                    val, _ = winreg.QueryValueEx(reg_key, "AppsUseLightTheme")
+                    return "light" if int(val) != 0 else "dark"
+            except Exception as e:
+                self.logger.debug(f"Windows AppsUseLightTheme query failed: {e}")
+
         try:
             from PySide6.QtGui import QGuiApplication
 

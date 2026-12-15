@@ -311,16 +311,20 @@ test('blocks unsafe XSS links and supports bare URLs', () => {
 
 test('cleanSyncedText strips think blocks, desktop citation footer, and unwraps ref:// links safely', () => {
   const cleaned = cleanSyncedText(
-    '<think>secret</think>[mcp_process]trace[/mcp_process]\n' +
+    '<think>secret</think><mcp_process>Checking workspace files</mcp_process>\n[mcp_process]trace[/mcp_process]\n' +
       '<b>结果</b>：参考 <a href="ref://1">[1]</a><br>' +
       '```html\n<div>keep inside code</div>\n```' +
       '<br><hr style="color:gray"><footer>refs</footer>'
   );
   assert.ok(!cleaned.includes('secret'));
   assert.ok(!cleaned.includes('mcp_process'));
+  assert.ok(!cleaned.includes('Checking workspace files'));
   assert.ok(!cleaned.includes('<footer>'));
   assert.ok(cleaned.includes('**结果**：参考 [1]'));
   assert.ok(cleaned.includes('<div>keep inside code</div>'));
+
+  const streamingCleaned = cleanSyncedText('Hello\n<mcp_process>Checking workspace files');
+  assert.equal(streamingCleaned, 'Hello');
 });
 
 test('renderMathSegment produces upright function spans and Greek symbols', () => {

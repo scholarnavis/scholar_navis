@@ -614,83 +614,88 @@ class MainWindow(QMainWindow):
     def check_first_run(self):
         cfg = ConfigManager()
         if cfg.user_settings.get("is_first_run", True):
+            return self.show_welcome_dialog(mark_seen=True)
+        return False
 
-            tm = ThemeManager()
+    def show_welcome_dialog(self, *, mark_seen: bool = False) -> bool:
+        cfg = ConfigManager()
+        tm = ThemeManager()
 
-            dlg = BaseDialog(self, title="Welcome to Scholar Navis", width=580)
-            dlg.setWindowFlags(dlg.windowFlags() | Qt.WindowStaysOnTopHint)
-            dlg.footer_widget.setVisible(False)
+        dlg = BaseDialog(self, title="Welcome to Scholar Navis", width=580)
+        dlg.setWindowFlags(dlg.windowFlags() | Qt.WindowStaysOnTopHint)
+        dlg.footer_widget.setVisible(False)
 
-            welcome_html = f"""
-                        <div style="font-family: {tm.font_family()}; font-size: 14px; color: {tm.color('text_main')}; line-height: 1.6;">
-                            <h2 style="color: {tm.color('title_blue')}; margin-top: 5px; margin-bottom: 12px; font-weight: {title_weight_css()}; letter-spacing: 0.5px;">
-                                Your AI-Powered Research Assistant
-                            </h2>
-                            <p style="margin-top: 0; color: {tm.color('text_main')};">
-                                Welcome! Scholar Navis is designed to streamline your literature review, data analysis, and academic writing processes.
-                            </p>
+        welcome_html = f"""
+                    <div style="font-family: {tm.font_family()}; font-size: 14px; color: {tm.color('text_main')}; line-height: 1.6;">
+                        <h2 style="color: {tm.color('title_blue')}; margin-top: 5px; margin-bottom: 12px; font-weight: {title_weight_css()}; letter-spacing: 0.5px;">
+                            Your AI-Powered Research Assistant
+                        </h2>
+                        <p style="margin-top: 0; color: {tm.color('text_main')};">
+                            Welcome! Scholar Navis is designed to streamline your literature review, data analysis, and academic writing processes.
+                        </p>
 
-                            <div style="background-color: {tm.color('bg_input')}; border-left: 4px solid {tm.color('warning')}; padding: 12px 16px; margin: 15px 0; border-radius: 4px;">
-                                <b style="color: {tm.color('warning')}; font-size: 14px;">🌐 Global Network Connectivity</b><br>
-                                <span style="font-size: 13px; color: {tm.color('text_muted')}; display: inline-block; margin-top: 4px;">
-                                To fully utilize AI models, fetch literature, and track global preprints, please ensure your device has unrestricted access to the global internet for the best possible experience.
-                                </span>
-                            </div>
-
-                            <div style="background-color: {tm.color('bg_input')}; border-left: 4px solid {tm.color('danger')}; padding: 12px 16px; margin: 15px 0; border-radius: 4px;">
-                                <b style="color: {tm.color('danger')}; font-size: 14px;">🛡️ Security Notice</b><br>
-                                <span style="font-size: 13px; color: {tm.color('text_muted')}; display: inline-block; margin-top: 4px;">
-                                To ensure the absolute security of your academic data and system integrity, please make sure you are using a version downloaded directly from our official website. We are not responsible for any security breaches caused by unauthorized third-party distributions.
-                                </span>
-                            </div>
-
-                            <div style="background-color: {tm.color('bg_input')}; border-left: 4px solid {tm.color('success')}; padding: 12px 16px; margin: 15px 0; border-radius: 4px;">
-                                <b style="color: {tm.color('success')}; font-size: 14px;">🔑 API Keys & Rate Limits</b><br>
-                                <span style="font-size: 13px; color: {tm.color('text_muted')}; display: inline-block; margin-top: 4px;">
-                                NCBI PubMed and Semantic Scholar tools can function without API keys, but will be subject to strict rate limits. We strongly recommend configuring your free API keys in the settings for optimal performance and to avoid request timeouts.
-                                </span>
-                            </div>
-
-                            <p style="font-size: 13px; color: {tm.color('text_muted')}; text-align: center; margin-top: 20px;">
-                                <i style="color: {tm.color('accent')};">Please proceed to <b>Global Settings</b> to configure your AI models, API keys, and network proxy.</i>
-                            </p>
+                        <div style="background-color: {tm.color('bg_input')}; border-left: 4px solid {tm.color('warning')}; padding: 12px 16px; margin: 15px 0; border-radius: 4px;">
+                            <b style="color: {tm.color('warning')}; font-size: 14px;">🌐 Global Network Connectivity</b><br>
+                            <span style="font-size: 13px; color: {tm.color('text_muted')}; display: inline-block; margin-top: 4px;">
+                            To fully utilize AI models, fetch literature, and track global preprints, please ensure your device has unrestricted access to the global internet for the best possible experience.
+                            </span>
                         </div>
-                        """
 
-            lbl_desc = QLabel(welcome_html)
-            lbl_desc.setWordWrap(True)
-            lbl_desc.setTextFormat(Qt.RichText)
-            dlg.content_layout.addWidget(lbl_desc)
+                        <div style="background-color: {tm.color('bg_input')}; border-left: 4px solid {tm.color('danger')}; padding: 12px 16px; margin: 15px 0; border-radius: 4px;">
+                            <b style="color: {tm.color('danger')}; font-size: 14px;">🛡️ Security Notice</b><br>
+                            <span style="font-size: 13px; color: {tm.color('text_muted')}; display: inline-block; margin-top: 4px;">
+                            To ensure the absolute security of your academic data and system integrity, please make sure you are using a version downloaded directly from our official website. We are not responsible for any security breaches caused by unauthorized third-party distributions.
+                            </span>
+                        </div>
 
-            btn_save = QPushButton("Acknowledge & Go to Settings")
-            btn_save.setFixedSize(280, 42)
-            btn_save.setCursor(Qt.PointingHandCursor)
-            btn_save.setStyleSheet(f"""
-                QPushButton {{ 
-                    background-color: {tm.color('accent')}; 
-                    color: {tm.color('bg_main')}; 
-                    border-radius: 6px; 
-                    font-weight: {strong_weight_css()}; 
-                    font-size: 14px; 
-                    border: none;
-                }} 
-                QPushButton:hover {{ 
-                    background-color: {tm.color('accent_hover')}; 
-                }}
-            """)
-            btn_save.clicked.connect(dlg.accept)
+                        <div style="background-color: {tm.color('bg_input')}; border-left: 4px solid {tm.color('success')}; padding: 12px 16px; margin: 15px 0; border-radius: 4px;">
+                            <b style="color: {tm.color('success')}; font-size: 14px;">🔑 API Keys & Rate Limits</b><br>
+                            <span style="font-size: 13px; color: {tm.color('text_muted')}; display: inline-block; margin-top: 4px;">
+                            NCBI PubMed and Semantic Scholar tools can function without API keys, but will be subject to strict rate limits. We strongly recommend configuring your free API keys in the settings for optimal performance and to avoid request timeouts.
+                            </span>
+                        </div>
 
-            btn_layout = QHBoxLayout()
-            btn_layout.addStretch()
-            btn_layout.addWidget(btn_save)
-            btn_layout.addStretch()
-            dlg.content_layout.addLayout(btn_layout)
+                        <p style="font-size: 13px; color: {tm.color('text_muted')}; text-align: center; margin-top: 20px;">
+                            <i style="color: {tm.color('accent')};">Please proceed to <b>Global Settings</b> to configure your AI models, API keys, and network proxy.</i>
+                        </p>
+                    </div>
+                    """
 
-            if dlg.exec():
+        lbl_desc = QLabel(welcome_html)
+        lbl_desc.setWordWrap(True)
+        lbl_desc.setTextFormat(Qt.RichText)
+        dlg.content_layout.addWidget(lbl_desc)
+
+        btn_save = QPushButton("Acknowledge & Go to Settings")
+        btn_save.setFixedSize(280, 42)
+        btn_save.setCursor(Qt.PointingHandCursor)
+        btn_save.setStyleSheet(f"""
+            QPushButton {{ 
+                background-color: {tm.color('accent')}; 
+                color: {tm.color('bg_main')}; 
+                border-radius: 6px; 
+                font-weight: {strong_weight_css()}; 
+                font-size: 14px; 
+                border: none;
+            }} 
+            QPushButton:hover {{ 
+                background-color: {tm.color('accent_hover')}; 
+            }}
+        """)
+        btn_save.clicked.connect(dlg.accept)
+
+        btn_layout = QHBoxLayout()
+        btn_layout.addStretch()
+        btn_layout.addWidget(btn_save)
+        btn_layout.addStretch()
+        dlg.content_layout.addLayout(btn_layout)
+
+        if dlg.exec():
+            if mark_seen:
                 cfg.user_settings.update({
                     "is_first_run": False
                 })
                 cfg.save_settings()
-                self._jump_to_settings()
+            self._jump_to_settings()
             return True
         return False

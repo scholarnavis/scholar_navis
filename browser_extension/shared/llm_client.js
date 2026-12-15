@@ -208,7 +208,7 @@ export async function testBackendConnection(settings, fetchImpl = fetch) {
     const providers = Array.isArray(provData?.providers) ? provData.providers : [];
     const activeProvider = providers.find((p) => p.is_active) || providers[0] || null;
     const guiAttached = Boolean(stateData?.gui_attached);
-    const modeLabel = guiAttached ? '桌面 GUI 实时联动' : '无头本地 API';
+    const modeLabel = guiAttached ? '桌面软件实时联动' : '无头本地 API';
     return {
       ok: true,
       backend: 'scholar_navis',
@@ -442,6 +442,9 @@ function buildScholarTabMessageBody(cfg, payload) {
   if (payload.language) {
     body.language = String(payload.language);
   }
+  if (Array.isArray(payload.images) && payload.images.length > 0) {
+    body.images = payload.images;
+  }
   if (cfg.scholarProviderId) body.provider_id = cfg.scholarProviderId;
   return body;
 }
@@ -485,12 +488,23 @@ export async function sendScholarTabMessage(
   return res.json();
 }
 
+export async function cancelScholarTabGeneration(settings, tabId, fetchImpl = fetch) {
+  const cfg = { ...DEFAULT_LLM_SETTINGS, ...settings };
+  const base = trimSlash(cfg.scholarBaseUrl);
+  const res = await fetchImpl(`${base}/api/chat/tabs/${encodeURIComponent(tabId)}/cancel`, {
+    method: 'POST',
+    headers: buildScholarHeaders(cfg, true),
+  });
+  return res.ok;
+}
+
 export async function sendScholarTabMessageStream(
   settings,
   tabId,
   payload,
   onChunk = () => {},
-  fetchImpl = fetch
+  fetchImpl = fetch,
+  signal = undefined
 ) {
   const cfg = { ...DEFAULT_LLM_SETTINGS, ...settings };
   const base = trimSlash(cfg.scholarBaseUrl);
@@ -505,6 +519,7 @@ export async function sendScholarTabMessageStream(
         Accept: 'text/event-stream',
       },
       body: JSON.stringify(body),
+      signal,
     }
   );
 
@@ -549,6 +564,26 @@ export async function sendScholarTabMessageStream(
   return finalResult;
 }
 
+function toGeminiParts(content) {
+  if (!Array.isArray(content)) {
+    return [{ text: String(content || '') }];
+  }
+  const parts = [];
+  for (const item of content) {
+    if (!item || typeof item !== 'object') continue;
+    if (item.type === 'text') {
+      parts.push({ text: String(item.text || '') });
+    } else if (item.type === 'image_url' && item.image_url?.url) {
+      const url = String(item.image_url.url);
+      const match = /^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/i.exec(url);
+      if (match) {
+        parts.push({ inlineData: { mimeType: match[1].toLowerCase(), data: match[2] } });
+      }
+    }
+  }
+  return parts.length ? parts : [{ text: '' }];
+}
+
 function buildGeminiPayload(messages, temperature) {
   const systemParts = [];
   const contents = [];
@@ -558,7 +593,7 @@ function buildGeminiPayload(messages, temperature) {
     } else {
       contents.push({
         role: msg.role === 'assistant' ? 'model' : 'user',
-        parts: [{ text: String(msg.content || '') }],
+        parts: toGeminiParts(msg.content),
       });
     }
   }
@@ -608,6 +643,7 @@ export async function requestChatCompletionStream(
       method: 'POST',
       headers,
       body: JSON.stringify(body),
+      signal: options.signal,
     });
     if (!res.ok) {
       throw new Error(`Scholar Navis 请求失败 (${res.status}): ${await readErrorBody(res)}`);
@@ -664,6 +700,7 @@ export async function requestChatCompletionStream(
         stream: true,
         temperature,
       }),
+      signal: options.signal,
     });
     if (!res.ok) {
       throw new Error(`OpenAI API 请求失败 (${res.status}): ${await readErrorBody(res)}`);
@@ -721,6 +758,7 @@ export async function requestChatCompletionStream(
           Accept: 'text/event-stream',
         },
         body: JSON.stringify(payload),
+        signal: options.signal,
       }
     );
     if (!res.ok) {
@@ -792,6 +830,7 @@ export async function requestChatCompletion(settings, messages, options = {}, fe
       method: 'POST',
       headers,
       body: JSON.stringify(body),
+      signal: options.signal,
     });
     if (!res.ok) {
       throw new Error(`Scholar Navis 请求失败 (${res.status}): ${await readErrorBody(res)}`);

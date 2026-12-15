@@ -236,6 +236,7 @@ export function buildGuideMessages({
   history = [],
   activeGuide = null,
   language = 'zh',
+  images = [],
 }) {
   const langRule =
     language === 'en'
@@ -323,12 +324,23 @@ export function buildGuideMessages({
     .filter((m) => m && (m.role === 'user' || m.role === 'assistant') && m.content)
     .map((m) => ({ role: m.role, content: String(m.content).slice(0, 1200) }));
 
+  const userText = `${contextBlock}\n\n【用户科研问题】\n${userQuery}`;
+  const validImages = Array.isArray(images)
+    ? images.filter((u) => typeof u === 'string' && u.startsWith('data:image/'))
+    : [];
+  const userContent = validImages.length > 0
+    ? [
+        { type: 'text', text: userText },
+        ...validImages.map((url) => ({ type: 'image_url', image_url: { url } })),
+      ]
+    : userText;
+
   return [
     { role: 'system', content: systemPrompt },
     ...trimmedHistory,
     {
       role: 'user',
-      content: `${contextBlock}\n\n【用户科研问题】\n${userQuery}`,
+      content: userContent,
     },
   ];
 }

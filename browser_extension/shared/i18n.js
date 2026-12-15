@@ -68,7 +68,7 @@ export const TRANSLATIONS = {
 
     // Scholar Sync bar
     sync_disconnected: '未连接',
-    sync_connected_gui: 'GUI 已联动',
+    sync_connected_gui: '软件已联动',
     sync_connected_headless: '无头 API',
     sync_tab_select_title: '选择同步的 Scholar Navis 对话标签页',
     sync_tab_empty_option: '暂无标签页，发送时自动新建',
@@ -153,6 +153,12 @@ export const TRANSLATIONS = {
     quick_form_prompt: '请帮我逐项解析当前页面表单和下拉选项（如基因组版本、特征类型）的含义，并推荐常用参数。',
     quick_map_label: '梳理本网站功能地图',
     quick_map_prompt: '请总结这个网站有哪些主要生信分析工具、检索入口和数据下载渠道。',
+    quick_summarize_label: '总结当前网页数据与核心内容',
+    quick_summarize_prompt: '请阅读并总结当前网页的核心内容、关键数据指标、实验结论或检索结果。',
+    quick_data_read_label: '解读页面表格与实验结果',
+    quick_data_read_prompt: '请帮我提取并解读当前页面中的表格数据、统计指标与关键生物学意义。',
+    quick_vision_label: '截屏并识图解读页面图表',
+    quick_vision_prompt: '请结合我截取的当前网页画面，识别并解读页面中的图表、数据分布或界面信息。',
 
     // Composer & tool switches
     composer_placeholder: '输入你的科研目标或操作问题...',
@@ -163,9 +169,24 @@ export const TRANSLATIONS = {
     tools_disabled_hint: '仅 Scholar Navis 后端可用',
     btn_clear_chat: '清空对话',
     btn_clear_chat_title: '清空当前对话',
+    btn_capture_screen: '截屏识图',
+    btn_capture_screen_title: '截取当前网页画面用于 AI 识图分析',
+    btn_upload_image: '图片',
+    btn_upload_image_title: '添加本地图片用于 AI 识图分析',
     btn_send: '发送引导请求',
+    btn_stop_generation: '终止对话',
+    btn_stop_generation_title: '立即终止当前 AI 生成',
     btn_send_syncing: '同步生成中...',
     btn_send_analyzing: '分析网页中...',
+    notice_generation_stopped: '已终止当前对话生成',
+    notice_refresh_done: '已重新读取当前页面（菜单 {menus} · 表单 {forms} · 数据 {data}）',
+    notice_refresh_empty: '当前标签页不是常规网页，未能读取页面结构',
+    notice_screenshot_added: '已截取当前页面画面，可直接发送提问',
+    notice_screenshot_failed: '截屏失败: {err}',
+    about_title: '关于扩展',
+    about_app_name: 'Scholar Navis Web Guide',
+    about_version_label: '版本',
+    about_desc: '面向科研与生物信息学网站的 AI 引导与网页数据理解助手，支持桌面软件实时联动、网页结构解析、截屏识图与操作高亮引导。',
 
     // Thinking & Streaming
     stream_connecting_scholar: '正在连接 Scholar Navis...',
@@ -295,7 +316,7 @@ export const TRANSLATIONS = {
 
     // Scholar Sync bar
     sync_disconnected: 'Disconnected',
-    sync_connected_gui: 'GUI Synced',
+    sync_connected_gui: 'App Synced',
     sync_connected_headless: 'Headless API',
     sync_tab_select_title: 'Select synchronized Scholar Navis chat tab',
     sync_tab_empty_option: 'No tabs yet (auto-created on send)',
@@ -380,6 +401,12 @@ export const TRANSLATIONS = {
     quick_form_prompt: 'Please explain each field and dropdown option on this page (such as genome assembly or feature type) and recommend sensible parameters.',
     quick_map_label: 'Summarize Site Tools Map',
     quick_map_prompt: 'Please summarize the main bioinformatics tools, search portals, and data download sections on this website.',
+    quick_summarize_label: 'Summarize Page Content & Key Data',
+    quick_summarize_prompt: 'Please read and summarize the main content, key metrics, experimental findings, or search results on this webpage.',
+    quick_data_read_label: 'Interpret Page Tables & Results',
+    quick_data_read_prompt: 'Please extract and interpret the tables, statistical metrics, and biological meaning shown on this webpage.',
+    quick_vision_label: 'Capture & Analyze Page Charts (Vision)',
+    quick_vision_prompt: 'Please analyze the attached screenshot of the current webpage, including any charts, figures, or visual layout.',
 
     // Composer & tool switches
     composer_placeholder: 'Describe your research goal or question...',
@@ -390,9 +417,24 @@ export const TRANSLATIONS = {
     tools_disabled_hint: 'Available only when connected to Scholar Navis',
     btn_clear_chat: 'Clear Chat',
     btn_clear_chat_title: 'Clear current conversation',
+    btn_capture_screen: 'Screenshot',
+    btn_capture_screen_title: 'Capture current webpage for AI vision analysis',
+    btn_upload_image: 'Image',
+    btn_upload_image_title: 'Attach an image for AI vision analysis',
     btn_send: 'Send Request',
+    btn_stop_generation: 'Stop',
+    btn_stop_generation_title: 'Stop current AI generation',
     btn_send_syncing: 'Syncing...',
     btn_send_analyzing: 'Analyzing...',
+    notice_generation_stopped: 'Generation stopped',
+    notice_refresh_done: 'Page rescanned ({menus} menus · {forms} forms · {data} datasets)',
+    notice_refresh_empty: 'Current tab is not a standard webpage; nothing to scan',
+    notice_screenshot_added: 'Captured current page screenshot; ready to send',
+    notice_screenshot_failed: 'Screenshot failed: {err}',
+    about_title: 'About',
+    about_app_name: 'Scholar Navis Web Guide',
+    about_version_label: 'Version',
+    about_desc: 'AI research guidance and webpage comprehension assistant with live Scholar Navis app sync, DOM/table understanding, screenshot vision, and interactive step-by-step highlights.',
 
     // Thinking & Streaming
     stream_connecting_scholar: 'Connecting to Scholar Navis...',

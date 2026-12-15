@@ -523,7 +523,7 @@ class LlmSectionMixin:
         self.input_gemini_top_k.blockSignals(False)
         self.chk_gemini_google_search.blockSignals(False)
 
-        self._set_combo_data(self.combo_gemini_thinking_level, gen_params.get("thinking_level"))
+        self._set_combo_data(self.combo_gemini_thinking_level, gen_params.get("thinking_level") or "medium")
         self._set_combo_data(self.combo_gemini_include_thoughts, gen_params.get("include_thoughts"))
         self._set_combo_data(self.combo_gemini_media_res, gen_params.get("media_resolution"))
         self._set_combo_data(self.combo_gemini_image_ratio, gen_params.get("image_aspect_ratio"))

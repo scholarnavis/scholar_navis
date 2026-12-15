@@ -129,49 +129,6 @@
             </div>
             <div class="top-actions">
               <button
-                id="btnQuickLang"
-                class="lang-chip-btn"
-                title="切换界面语言 (Auto / 中文 / English)"
-                aria-label="切换界面语言 (Auto / 中文 / English)"
-                data-i18n-title="btn_lang_title"
-                data-i18n-aria="btn_lang_title"
-              >
-                <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <circle cx="12" cy="12" r="10" />
-                  <path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20" />
-                  <path d="M2 12h20" />
-                </svg>
-                <span id="quickLangBadge">AUTO</span>
-              </button>
-              <button
-                id="btnDataToggle"
-                class="icon-btn"
-                title="页面数据与工作区资源"
-                aria-label="页面数据与工作区资源"
-                data-i18n-title="btn_data_title"
-                data-i18n-aria="btn_data_title"
-              >
-                <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <ellipse cx="12" cy="5" rx="9" ry="3" />
-                  <path d="M3 5V19A9 3 0 0 0 21 19V5" />
-                  <path d="M3 12A9 3 0 0 0 21 12" />
-                </svg>
-              </button>
-              <button
-                id="btnIndexToggle"
-                class="icon-btn"
-                title="全站工具索引"
-                aria-label="全站工具索引"
-                data-i18n-title="btn_index_title"
-                data-i18n-aria="btn_index_title"
-              >
-                <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <polygon points="3 6 9 3 15 6 21 3 21 18 15 21 9 18 3 21" />
-                  <line x1="9" y1="3" x2="9" y2="18" />
-                  <line x1="15" y1="6" x2="15" y2="21" />
-                </svg>
-              </button>
-              <button
                 id="btnRefreshDom"
                 class="icon-btn"
                 title="重新读取当前页"
@@ -378,6 +335,44 @@
                 </svg>
                 <span data-i18n="quick_map_label">梳理本网站功能地图</span>
               </button>
+              <button
+                class="prompt-chip"
+                data-prompt="请阅读并总结当前网页的核心内容、关键数据指标、实验结论或检索结果。"
+                data-i18n-prompt="quick_summarize_prompt"
+              >
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+                  <polyline points="14 2 14 8 20 8" />
+                  <line x1="16" y1="13" x2="8" y2="13" />
+                  <line x1="16" y1="17" x2="8" y2="17" />
+                </svg>
+                <span data-i18n="quick_summarize_label">总结当前网页数据与核心内容</span>
+              </button>
+              <button
+                class="prompt-chip"
+                data-prompt="请帮我提取并解读当前页面中的表格数据、统计指标与关键生物学意义。"
+                data-i18n-prompt="quick_data_read_prompt"
+              >
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <rect x="3" y="3" width="18" height="18" rx="2" />
+                  <path d="M3 9h18" />
+                  <path d="M9 21V9" />
+                </svg>
+                <span data-i18n="quick_data_read_label">解读页面表格与实验结果</span>
+              </button>
+              <button
+                id="btnQuickVisionPrompt"
+                class="prompt-chip"
+                data-capture="1"
+                data-prompt="请结合我截取的当前网页画面，识别并解读页面中的图表、数据分布或界面信息。"
+                data-i18n-prompt="quick_vision_prompt"
+              >
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z" />
+                  <circle cx="12" cy="13" r="3" />
+                </svg>
+                <span data-i18n="quick_vision_label">截屏并识图解读页面图表</span>
+              </button>
             </div>
           </div>
         </main>
@@ -385,6 +380,7 @@
         <!-- Composer -->
         <footer class="composer">
           <div class="composer-box">
+            <div id="imagePreviewStrip" class="image-preview-strip hidden"></div>
             <textarea
               id="userInput"
               rows="2"
@@ -417,26 +413,67 @@
               </span>
             </div>
             <div class="composer-actions">
-              <button
-                id="btnClearChat"
-                class="text-btn btn-with-icon"
-                title="清空当前对话"
-                data-i18n-title="btn_clear_chat_title"
-              >
-                <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <path d="M3 6h18" />
-                  <path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6" />
-                  <path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2" />
-                </svg>
-                <span data-i18n="btn_clear_chat">清空对话</span>
-              </button>
-              <button id="btnSend" class="btn-primary btn-with-icon">
-                <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <path d="m22 2-7 20-4-9-9-4Z" />
-                  <path d="M22 2 11 13" />
-                </svg>
-                <span data-i18n="btn_send">发送引导请求</span>
-              </button>
+              <div class="composer-actions-left">
+                <button
+                  id="btnClearChat"
+                  class="text-btn btn-with-icon"
+                  title="清空当前对话"
+                  data-i18n-title="btn_clear_chat_title"
+                >
+                  <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M3 6h18" />
+                    <path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6" />
+                    <path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2" />
+                  </svg>
+                  <span data-i18n="btn_clear_chat">清空对话</span>
+                </button>
+                <button
+                  id="btnCaptureScreen"
+                  class="text-btn btn-with-icon"
+                  title="截取当前网页画面用于 AI 识图分析"
+                  data-i18n-title="btn_capture_screen_title"
+                >
+                  <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z" />
+                    <circle cx="12" cy="13" r="3" />
+                  </svg>
+                  <span data-i18n="btn_capture_screen">截屏识图</span>
+                </button>
+                <button
+                  id="btnUploadImage"
+                  class="text-btn btn-with-icon"
+                  title="添加本地图片用于 AI 识图分析"
+                  data-i18n-title="btn_upload_image_title"
+                >
+                  <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <rect x="3" y="3" width="18" height="18" rx="2" ry="2" />
+                    <circle cx="8.5" cy="8.5" r="1.5" />
+                    <polyline points="21 15 16 10 5 21" />
+                  </svg>
+                  <span data-i18n="btn_upload_image">图片</span>
+                </button>
+                <input id="imageFileInput" type="file" accept="image/*" multiple class="hidden" />
+              </div>
+              <div class="composer-actions-right">
+                <button
+                  id="btnStopGeneration"
+                  class="btn-stop btn-with-icon hidden"
+                  title="立即终止当前 AI 生成"
+                  data-i18n-title="btn_stop_generation_title"
+                >
+                  <svg viewBox="0 0 24 24" width="12" height="12" fill="currentColor" aria-hidden="true">
+                    <rect x="5" y="5" width="14" height="14" rx="2" />
+                  </svg>
+                  <span data-i18n="btn_stop_generation">终止对话</span>
+                </button>
+                <button id="btnSend" class="btn-primary btn-with-icon">
+                  <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="m22 2-7 20-4-9-9-4Z" />
+                    <path d="M22 2 11 13" />
+                  </svg>
+                  <span data-i18n="btn_send">发送引导请求</span>
+                </button>
+              </div>
             </div>
           </div>
         </footer>
@@ -558,14 +595,27 @@
             </label>
           </div>
 
-          <div class="settings-links">
-            <button id="btnViewPrivacy" class="text-btn btn-with-icon">
-              <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z" />
-                <path d="m9 12 2 2 4-4" />
-              </svg>
-              <span data-i18n="btn_view_privacy">查看隐私与安全说明</span>
-            </button>
+          <div class="settings-card about-card">
+            <div class="about-head">
+              <strong data-i18n="about_title">关于扩展</strong>
+              <span class="about-version-badge">
+                <span data-i18n="about_version_label">版本</span>
+                <span id="aboutVersion">v1.0.0</span>
+              </span>
+            </div>
+            <div class="about-name" data-i18n="about_app_name">Scholar Navis Web Guide</div>
+            <p class="about-desc" data-i18n="about_desc">
+              面向科研与生物信息学网站的 AI 引导与网页数据理解助手，支持桌面软件实时联动、网页结构解析、截屏识图与操作高亮引导。
+            </p>
+            <div class="settings-links">
+              <button id="btnViewPrivacy" class="text-btn btn-with-icon">
+                <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z" />
+                  <path d="m9 12 2 2 4-4" />
+                </svg>
+                <span data-i18n="btn_view_privacy">查看隐私与安全说明</span>
+              </button>
+            </div>
           </div>
 
           <div id="settingsStatus" class="settings-status"></div>

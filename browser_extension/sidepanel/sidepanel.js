@@ -38,6 +38,8 @@ const state = {
   settings: { ...DEFAULT_LLM_SETTINGS },
   history: [], // { role, content, ... }
   busy: false,
+  activeStreamPort: null,
+  attachedImages: [], // [{ name, dataUrl }]
   selectedScholarTabId: null,
   scholarTabs: [],
   scholarConnected: false,
@@ -64,8 +66,6 @@ const els = {
   chatView: document.getElementById('chatView'),
   settingsView: document.getElementById('settingsView'),
   pageDomain: document.getElementById('pageDomain'),
-  btnQuickLang: document.getElementById('btnQuickLang'),
-  quickLangBadge: document.getElementById('quickLangBadge'),
   chipMenus: document.getElementById('chipMenus'),
   chipForms: document.getElementById('chipForms'),
   chipFrames: document.getElementById('chipFrames'),
@@ -79,7 +79,6 @@ const els = {
   btnSyncWebCtx: document.getElementById('btnSyncWebCtx'),
   btnCrawlSite: document.getElementById('btnCrawlSite'),
   btnRefreshDom: document.getElementById('btnRefreshDom'),
-  btnDataToggle: document.getElementById('btnDataToggle'),
   btnCloseData: document.getElementById('btnCloseData'),
   btnImportPageText: document.getElementById('btnImportPageText'),
   btnImportSelection: document.getElementById('btnImportSelection'),
@@ -92,7 +91,6 @@ const els = {
   dataPreviewBody: document.getElementById('dataPreviewBody'),
   dataDrawer: document.getElementById('dataDrawer'),
   dataDrawerBody: document.getElementById('dataDrawerBody'),
-  btnIndexToggle: document.getElementById('btnIndexToggle'),
   btnCloseIndex: document.getElementById('btnCloseIndex'),
   indexDrawer: document.getElementById('indexDrawer'),
   indexFilterInput: document.getElementById('indexFilterInput'),
@@ -116,6 +114,7 @@ const els = {
   cfgGeminiKey: document.getElementById('cfgGeminiKey'),
   cfgGeminiModel: document.getElementById('cfgGeminiModel'),
   btnViewPrivacy: document.getElementById('btnViewPrivacy'),
+  aboutVersion: document.getElementById('aboutVersion'),
   btnTestConn: document.getElementById('btnTestConn'),
   btnSaveSettings: document.getElementById('btnSaveSettings'),
   settingsStatus: document.getElementById('settingsStatus'),
@@ -136,6 +135,11 @@ const els = {
   chkScholarLiterature: document.getElementById('chkScholarLiterature'),
   chkScholarOtherTools: document.getElementById('chkScholarOtherTools'),
   scholarToolsHint: document.getElementById('scholarToolsHint'),
+  imagePreviewStrip: document.getElementById('imagePreviewStrip'),
+  btnCaptureScreen: document.getElementById('btnCaptureScreen'),
+  btnUploadImage: document.getElementById('btnUploadImage'),
+  imageFileInput: document.getElementById('imageFileInput'),
+  btnStopGeneration: document.getElementById('btnStopGeneration'),
   userInput: document.getElementById('userInput'),
   btnSend: document.getElementById('btnSend'),
   btnClearChat: document.getElementById('btnClearChat'),
@@ -295,14 +299,77 @@ async function applyLanguage(pref, { persist = true, notifyOverlay = true } = {}
 }
 
 function setSendButtonState(busy, label = null) {
-  els.btnSend.disabled = Boolean(busy);
-  const icon = createSvgIcon(busy ? 'loader' : 'send', {
+  const isBusy = Boolean(busy);
+  els.btnSend.disabled = isBusy;
+  els.btnSend.classList.toggle('hidden', isBusy);
+  els.btnStopGeneration?.classList.toggle('hidden', !isBusy);
+  const icon = createSvgIcon(isBusy ? 'loader' : 'send', {
     size: 13,
-    className: busy ? 'svg-spin' : '',
+    className: isBusy ? 'svg-spin' : '',
   });
   const span = document.createElement('span');
   span.textContent = label || msg('btn_send');
   els.btnSend.replaceChildren(icon, span);
+}
+
+function renderImagePreviews() {
+  if (!els.imagePreviewStrip) return;
+  const imgs = state.attachedImages || [];
+  els.imagePreviewStrip.replaceChildren();
+  if (imgs.length === 0) {
+    els.imagePreviewStrip.classList.add('hidden');
+    return;
+  }
+  els.imagePreviewStrip.classList.remove('hidden');
+  imgs.forEach((item, idx) => {
+    const wrap = document.createElement('div');
+    wrap.className = 'image-preview-item';
+    const img = document.createElement('img');
+    img.src = item.dataUrl;
+    img.alt = item.name || `image-${idx + 1}`;
+    const rm = document.createElement('button');
+    rm.type = 'button';
+    rm.className = 'image-preview-remove';
+    rm.textContent = '×';
+    rm.addEventListener('click', () => {
+      state.attachedImages.splice(idx, 1);
+      renderImagePreviews();
+    });
+    wrap.append(img, rm);
+    els.imagePreviewStrip.appendChild(wrap);
+  });
+}
+
+async function captureVisibleTabImage() {
+  const res = await sendBg({ type: 'NAVIS_CAPTURE_VISIBLE_TAB' });
+  if (!res?.ok || !res.dataUrl) {
+    showBannerNotice(msg('notice_screenshot_failed', { err: res?.error || 'Unknown' }), 3500);
+    return false;
+  }
+  if (state.attachedImages.length >= 6) {
+    state.attachedImages.shift();
+  }
+  state.attachedImages.push({
+    name: `screenshot-${Date.now()}.png`,
+    dataUrl: res.dataUrl,
+  });
+  renderImagePreviews();
+  showBannerNotice(msg('notice_screenshot_added'), 2600);
+  return true;
+}
+
+function abortActiveStream() {
+  const port = state.activeStreamPort;
+  if (!port) return;
+  try {
+    port.postMessage({ type: 'NAVIS_ABORT_STREAM' });
+  } catch {
+    try {
+      port.disconnect();
+    } catch {
+      // ignore
+    }
+  }
 }
 
 function openSettingsView(open) {
@@ -344,9 +411,13 @@ function sendBgStream(msgPayload, { onStatus, onClearStatus, onChunk } = {}) {
     }
 
     let settled = false;
+    state.activeStreamPort = port;
     const finish = (fn, value) => {
       if (settled) return;
       settled = true;
+      if (state.activeStreamPort === port) {
+        state.activeStreamPort = null;
+      }
       try {
         port.disconnect();
       } catch {
@@ -365,6 +436,8 @@ function sendBgStream(msgPayload, { onStatus, onClearStatus, onChunk } = {}) {
         onChunk?.(ev.reasoning || '', ev.content || '');
       } else if (ev.type === 'done') {
         finish(resolve, ev);
+      } else if (ev.type === 'aborted') {
+        finish(resolve, { aborted: true });
       } else if (ev.type === 'error') {
         finish(reject, new Error(ev.error || msg('err_scholar_gen_failed')));
       }
@@ -396,11 +469,13 @@ function showBannerNotice(text, timeoutMs = 3000) {
 function suggestTabName() {
   const snap = state.snapshot;
   if (!snap) return 'Web Guide';
+  const title = String(snap.topTitle || '').replace(/\s+/g, ' ').trim();
+  if (title) return title.slice(0, 48);
   try {
     const u = new URL(snap.topUrl || '');
-    return u.host || snap.topTitle || 'Web Guide';
+    return u.host || 'Web Guide';
   } catch {
-    return (snap.topTitle || 'Web Guide').slice(0, 32);
+    return 'Web Guide';
   }
 }
 
@@ -1927,9 +2002,12 @@ function appendAssistantPlan(rawPlan, citedSources = [], reasoning = '') {
         navBtn.className = 'mini-btn mini-btn-primary';
         navBtn.textContent = msg('btn_jump_continue');
         navBtn.addEventListener('click', async () => {
-          await sendBg({ type: 'NAVIS_START_GUIDE', plan });
-          await sendBg({ type: 'NAVIS_GUIDE_ACTION', action: 'jump', index: idx });
-          await sendBg({ type: 'NAVIS_NAVIGATE_AND_GUIDE', url: step.target_url });
+          await sendBg({
+            type: 'NAVIS_NAVIGATE_AND_GUIDE',
+            url: step.target_url,
+            plan,
+            stepIndex: idx,
+          });
         });
         sBtns.appendChild(navBtn);
       }
@@ -2135,13 +2213,16 @@ async function handleSendQuery(overrideQuery = null) {
   }
   if (state.busy) return;
   const query = (overrideQuery ?? els.userInput.value).trim();
-  if (!query) return;
+  const attachedImages = [...(state.attachedImages || [])];
+  if (!query && attachedImages.length === 0) return;
 
   if (!overrideQuery) els.userInput.value = '';
+  state.attachedImages = [];
+  renderImagePreviews();
   state.busy = true;
   setSendButtonState(true, msg(isScholarBackend() ? 'btn_send_syncing' : 'btn_send_analyzing'));
 
-  appendUserMessage(query);
+  appendUserMessage(query || msg('quick_vision_label'));
   const streamCard = createStreamingAssistantCard(
     msg(isScholarBackend() ? 'stream_connecting_scholar' : 'stream_analyzing_page')
   );
@@ -2175,14 +2256,15 @@ async function handleSendQuery(overrideQuery = null) {
           type: 'NAVIS_SCHOLAR_SEND_IN_TAB_STREAM',
           settings: state.settings,
           tabId: state.selectedScholarTabId,
-          prompt: query,
-          displayText: query,
+          prompt: query || msg('quick_vision_prompt'),
+          displayText: query || msg('quick_vision_label'),
           webContext,
           useAcademicAgent: state.useLiteratureTools || state.useOtherTools,
           useLiteratureTools: state.useLiteratureTools,
           useOtherTools: state.useOtherTools,
           useExternalTools: false,
           language: state.resolvedLang,
+          images: attachedImages.map((img) => img.dataUrl),
         },
         {
           onStatus: (phase, detail) => streamCard.setStatus(phase, detail),
@@ -2190,6 +2272,13 @@ async function handleSendQuery(overrideQuery = null) {
           onChunk: (reasoning, content) => streamCard.appendChunk(reasoning, content),
         }
       );
+
+      if (streamRes?.aborted) {
+        streamCard.remove();
+        await loadScholarTab(state.selectedScholarTabId, { forceRender: true }).catch(() => {});
+        showBannerNotice(msg('notice_generation_stopped'), 2500);
+        return;
+      }
 
       if (!streamRes?.result) {
         throw new Error(msg('err_scholar_gen_failed'));
@@ -2235,12 +2324,13 @@ async function handleSendQuery(overrideQuery = null) {
     }
 
     const messages = buildGuideMessages({
-      userQuery: query,
+      userQuery: query || msg('quick_vision_prompt'),
       pageSnapshot: state.snapshot,
       siteIndex: state.siteIndex,
       history: state.history,
       activeGuide: state.guideState,
       language: state.resolvedLang,
+      images: attachedImages.map((img) => img.dataUrl),
     });
 
     const streamRes = await sendBgStream(
@@ -2255,6 +2345,20 @@ async function handleSendQuery(overrideQuery = null) {
         onChunk: (reasoning, content) => streamCard.appendChunk(reasoning, content),
       }
     );
+
+    if (streamRes?.aborted) {
+      const partial = streamCard.getAccumulated();
+      streamCard.remove();
+      if (partial.content || partial.reasoning) {
+        appendAssistantPlan(
+          { reply: partial.content, guide_steps: [], field_recommendations: [] },
+          [],
+          partial.reasoning
+        );
+      }
+      showBannerNotice(msg('notice_generation_stopped'), 2500);
+      return;
+    }
 
     const acc = streamCard.getAccumulated();
     const rawContent = streamRes?.content || acc.content;
@@ -2335,7 +2439,30 @@ els.btnViewPrivacy?.addEventListener('click', () => {
   showView('privacy');
 });
 
-els.btnRefreshDom.addEventListener('click', refreshSnapshot);
+els.btnRefreshDom.addEventListener('click', async () => {
+  els.btnRefreshDom.classList.add('is-refreshing');
+  els.btnRefreshDom.disabled = true;
+  try {
+    await refreshSnapshot();
+    const snap = state.snapshot;
+    if (snap) {
+      const menus = snap.menuItems?.length || 0;
+      const forms = snap.forms?.length || 0;
+      const data =
+        (snap.datasets?.length || 0) +
+        (snap.tables?.length || 0) +
+        (snap.accessions?.length || 0);
+      showBannerNotice(msg('notice_refresh_done', { menus, forms, data }), 2800);
+      els.btnRefreshDom.classList.add('is-refreshed');
+      setTimeout(() => els.btnRefreshDom.classList.remove('is-refreshed'), 1200);
+    } else {
+      showBannerNotice(msg('notice_refresh_empty'), 2800);
+    }
+  } finally {
+    els.btnRefreshDom.classList.remove('is-refreshing');
+    els.btnRefreshDom.disabled = false;
+  }
+});
 
 els.btnCrawlSite.addEventListener('click', async () => {
   if (!state.privacyAccepted) return;
@@ -2487,8 +2614,7 @@ els.btnImportSelection?.addEventListener('click', () => {
   });
 });
 
-els.btnIndexToggle.addEventListener('click', () => toggleDrawer('index'));
-els.btnCloseIndex.addEventListener('click', () => closeAllDrawers());
+els.btnCloseIndex?.addEventListener('click', () => closeAllDrawers());
 els.indexFilterInput.addEventListener('input', renderIndexList);
 
 els.btnSettingsToggle.addEventListener('click', () => openSettingsView(true));
@@ -2599,6 +2725,27 @@ els.btnGuideRelocate.addEventListener('click', async () => {
 });
 
 els.btnSend.addEventListener('click', () => handleSendQuery());
+els.btnStopGeneration?.addEventListener('click', () => abortActiveStream());
+els.btnCaptureScreen?.addEventListener('click', () => captureVisibleTabImage());
+els.btnUploadImage?.addEventListener('click', () => els.imageFileInput?.click());
+els.imageFileInput?.addEventListener('change', async (e) => {
+  const files = Array.from(e.target?.files || []);
+  for (const file of files) {
+    if (!file.type.startsWith('image/')) continue;
+    const dataUrl = await new Promise((resolve) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ''));
+      reader.onerror = () => resolve('');
+      reader.readAsDataURL(file);
+    });
+    if (dataUrl) {
+      if (state.attachedImages.length >= 6) state.attachedImages.shift();
+      state.attachedImages.push({ name: file.name, dataUrl });
+    }
+  }
+  if (els.imageFileInput) els.imageFileInput.value = '';
+  renderImagePreviews();
+});
 els.userInput.addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && !e.shiftKey) {
     e.preventDefault();
@@ -2638,7 +2785,11 @@ els.btnClearChat.addEventListener('click', async () => {
 });
 
 document.querySelectorAll('.prompt-chip').forEach((btn) => {
-  btn.addEventListener('click', () => {
+  btn.addEventListener('click', async () => {
+    if (btn.dataset.capture === '1') {
+      const captured = await captureVisibleTabImage();
+      if (!captured) return;
+    }
     handleSendQuery(btn.dataset.prompt || btn.textContent);
   });
 });
@@ -2673,6 +2824,14 @@ chrome.tabs.onUpdated.addListener((_tabId, changeInfo, tab) => {
 
 // Initial load: enforce Privacy Gate before any DOM inspection or backend traffic
 (async () => {
+  if (els.aboutVersion) {
+    try {
+      const ver = chrome.runtime.getManifest?.()?.version || '1.0.0';
+      els.aboutVersion.textContent = `v${ver}`;
+    } catch {
+      els.aboutVersion.textContent = 'v1.0.0';
+    }
+  }
   await loadSettings();
   if (!state.privacyAccepted) {
     state.privacyReturnView = 'chat';

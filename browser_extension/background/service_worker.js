@@ -28,6 +28,7 @@ import {
   saveScholarWebContext,
   sendScholarTabMessage,
   sendScholarTabMessageStream,
+  cancelScholarTabGeneration,
   testBackendConnection,
 } from '../shared/llm_client.js';
 
@@ -329,8 +330,23 @@ chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
 chrome.runtime.onConnect.addListener((port) => {
   if (port.name !== 'navis_stream') return;
   let disconnected = false;
+  let activeController = null;
+  let activeScholarInfo = null;
+
+  const abortActive = () => {
+    if (activeController && !activeController.signal.aborted) {
+      activeController.abort();
+    }
+    if (activeScholarInfo) {
+      const { settings, tabId } = activeScholarInfo;
+      activeScholarInfo = null;
+      cancelScholarTabGeneration(settings, tabId).catch(() => {});
+    }
+  };
+
   port.onDisconnect.addListener(() => {
     disconnected = true;
+    abortActive();
   });
 
   const safePost = (payload) => {
@@ -344,13 +360,20 @@ chrome.runtime.onConnect.addListener((port) => {
 
   port.onMessage.addListener(async (msg) => {
     if (!msg || typeof msg !== 'object') return;
+    if (msg.type === 'NAVIS_ABORT_STREAM') {
+      abortActive();
+      safePost({ type: 'aborted' });
+      return;
+    }
     try {
       if (msg.type === 'NAVIS_LLM_CHAT_STREAM') {
+        activeController = new AbortController();
+        activeScholarInfo = null;
         const settings = await getSavedSettings(msg.settings);
         const content = await requestChatCompletionStream(
           settings,
           msg.messages,
-          msg.options || {},
+          { ...(msg.options || {}), signal: activeController.signal },
           (chunk) => {
             if (chunk.type === 'status') {
               safePost({ type: 'status', phase: chunk.phase, detail: chunk.detail });
@@ -368,7 +391,9 @@ chrome.runtime.onConnect.addListener((port) => {
       }
 
       if (msg.type === 'NAVIS_SCHOLAR_SEND_IN_TAB_STREAM') {
+        activeController = new AbortController();
         const settings = await getSavedSettings(msg.settings);
+        activeScholarInfo = { settings, tabId: msg.tabId };
         const result = await sendScholarTabMessageStream(
           settings,
           msg.tabId,
@@ -381,6 +406,7 @@ chrome.runtime.onConnect.addListener((port) => {
             useOtherTools: msg.useOtherTools,
             useExternalTools: Boolean(msg.useExternalTools),
             language: msg.language,
+            images: Array.isArray(msg.images) ? msg.images : undefined,
           },
           (chunk) => {
             if (chunk.type === 'status') {
@@ -394,15 +420,25 @@ chrome.runtime.onConnect.addListener((port) => {
                 content: chunk.content || '',
               });
             }
-          }
+          },
+          fetch,
+          activeController.signal
         );
+        activeScholarInfo = null;
         safePost({ type: 'done', result });
         return;
       }
 
       safePost({ type: 'error', error: `Unknown stream message type: ${msg.type}` });
     } catch (err) {
-      safePost({ type: 'error', error: err?.message || String(err) });
+      if (err?.name === 'AbortError' || activeController?.signal?.aborted) {
+        safePost({ type: 'aborted' });
+      } else {
+        safePost({ type: 'error', error: err?.message || String(err) });
+      }
+    } finally {
+      activeController = null;
+      activeScholarInfo = null;
     }
   });
 });
@@ -434,6 +470,17 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         }
         const { index, snapshot } = await crawlAndCacheSite(tab.id, tab.url);
         sendResponse({ ok: true, siteIndex: index, snapshot });
+        return;
+      }
+
+      case 'NAVIS_CAPTURE_VISIBLE_TAB': {
+        const tab = await getActiveTab();
+        if (!tab?.id || tab.windowId == null) {
+          sendResponse({ ok: false, error: '未找到活动标签页' });
+          return;
+        }
+        const dataUrl = await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'png' });
+        sendResponse({ ok: true, dataUrl });
         return;
       }
 
@@ -496,11 +543,30 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
           sendResponse({ ok: false, error: '无效的导航目标' });
           return;
         }
-        const state = await getGuideState();
-        if (state?.active) {
-          const tracked = new Set(state.tabIds || []);
-          tracked.add(tab.id);
-          await saveGuideState({ ...state, tabIds: Array.from(tracked) });
+        await clearTabHighlights(tab.id);
+        if (msg.plan && Array.isArray(msg.plan.guide_steps)) {
+          const curIdx = Math.max(0, Number(msg.stepIndex ?? 0));
+          const nextIdx = curIdx + 1;
+          if (nextIdx < msg.plan.guide_steps.length) {
+            const baseState = startGuide(msg.plan, tab.id, msg.url);
+            const nextState = {
+              ...baseState,
+              currentIndex: nextIdx,
+              completedIndices: Array.from({ length: nextIdx }, (_, i) => i),
+              lastUrl: String(msg.url),
+            };
+            await saveGuideState(nextState);
+          } else {
+            const curState = await getGuideState();
+            await saveGuideState(stopGuide(curState));
+          }
+        } else {
+          const state = await getGuideState();
+          if (state?.active) {
+            const tracked = new Set(state.tabIds || []);
+            tracked.add(tab.id);
+            await saveGuideState({ ...state, tabIds: Array.from(tracked) });
+          }
         }
         await chrome.tabs.update(tab.id, { url: msg.url });
         sendResponse({ ok: true });

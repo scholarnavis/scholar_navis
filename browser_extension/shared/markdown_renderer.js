@@ -274,7 +274,9 @@ export function cleanSyncedText(rawText) {
   let txt = String(rawText || '');
   txt = txt.replace(/<think>[\s\S]*?<\/think>/gi, '');
   txt = txt.replace(/<thinking>[\s\S]*?<\/thinking>/gi, '');
-  txt = txt.replace(/\[mcp_process\][\s\S]*?\[\/mcp_process\]/gi, '');
+  txt = txt.replace(/<mcp_process\b[^>]*>[\s\S]*?<\/mcp_process>\n*/gi, '');
+  txt = txt.replace(/<mcp_process\b[^>]*>[\s\S]*$/gi, '');
+  txt = txt.replace(/\[mcp_process\][\s\S]*?\[\/mcp_process\]\n*/gi, '');
   txt = txt.replace(/<br\s*\/?>\s*<hr\b[\s\S]*$/i, '');
 
   // Protect fenced code blocks & inline code spans before stripping/converting synced HTML tags

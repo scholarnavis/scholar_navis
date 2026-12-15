@@ -50,6 +50,7 @@ class ChatSendFlowMixin:
         use_external_tools=None,
         deep_mode=None,
         extra_instruction="",
+        image_files=None,
     ):
         """Dispatch a synchronized turn initiated from the browser extension / HTTP API."""
         self._pending_bridge_turn = {
@@ -60,6 +61,8 @@ class ChatSendFlowMixin:
             "deep_mode": deep_mode,
             "extra_instruction": str(extra_instruction or ""),
         }
+        if isinstance(image_files, list) and image_files:
+            self.external_files = list(image_files)
         self.process_send(text, display_text=display_text)
 
     def process_send(self, text, display_text=None):

@@ -105,7 +105,7 @@ def normalize_gemini_model_name(model_name: str = "") -> str:
 #  Single-Source Generation Parameter Specification & Prompt Guide
 # --------------------------------------------------------------------------- #
 THINKING_LEVEL_OPTIONS: Tuple[Tuple[str, str], ...] = (
-    ("Auto (Model Default)", ""),
+    ("Auto (Model Default)", "auto"),
     ("Minimal", "minimal"),
     ("Low", "low"),
     ("Medium", "medium"),
@@ -242,7 +242,7 @@ def sanitize_generation_params(raw: Optional[Dict[str, Any]], *, include_gemini:
         return out
 
     t_level = str(raw.get("thinking_level") or "").strip().lower()
-    if t_level in {"minimal", "low", "medium", "high", "xhigh"}:
+    if t_level in {"auto", "minimal", "low", "medium", "high", "xhigh"}:
         out["thinking_level"] = t_level
 
     t_budget = parse_optional_nonneg_int(raw.get("thinking_budget"))
@@ -324,9 +324,10 @@ def describe_generation_params_for_prompt(
         "  * Image Input (Auto prefer main model / Supports images / No image input) & Dedicated Media Routing (Image Generation / Video Generation / optional Vision Fallback for text-only main models; e.g. Nano Banana for images, Veo / Gemini Omni for video).",
     ]
     if native_gemini:
+        t_level_disp = params.get("thinking_level") or "medium (default)"
         lines.extend([
             "- Gemini Native Parameters (shown in Settings ONLY when Google Gemini is selected):",
-            f"  * Thinking Level (Auto / minimal / low / medium / high — for Gemini 3+; auto-mapped on 2.5): currently {_fmt('thinking_level')}",
+            f"  * Thinking Level (Auto / minimal / low / medium / high — for Gemini 3+; auto-mapped on 2.5): currently {t_level_disp}",
             f"  * Thinking Budget (token count >= 0, empty=Auto, 0=disable thinking on 2.5 models): currently {_fmt('thinking_budget')}",
             f"  * Include Thoughts (Auto / Show thinking / Hide thinking): currently {_fmt('include_thoughts', 'Auto (Show when supported)')}",
             f"  * Top K (positive integer, empty=Auto): currently {_fmt('top_k')}",
@@ -1201,21 +1202,23 @@ class GeminiNativeAdapter:
 
         if t_budget is not None:
             tc_kwargs["thinking_budget"] = int(t_budget)
-        elif t_level:
-            if "2.5" in self.bare_model.lower():
-                level_to_budget = {
-                    "minimal": 1024,
-                    "low": 2048,
-                    "medium": 8192,
-                    "high": 24576,
-                    "xhigh": 32768,
-                }
-                tc_kwargs["thinking_budget"] = level_to_budget.get(t_level, 8192)
-            else:
-                enum_key = t_level.upper()
-                lvl = getattr(types.ThinkingLevel, enum_key, None)
-                if lvl is not None:
-                    tc_kwargs["thinking_level"] = lvl
+        else:
+            effective_level = "medium" if not t_level else t_level
+            if effective_level != "auto":
+                if "2.5" in self.bare_model.lower():
+                    level_to_budget = {
+                        "minimal": 1024,
+                        "low": 2048,
+                        "medium": 8192,
+                        "high": 24576,
+                        "xhigh": 32768,
+                    }
+                    tc_kwargs["thinking_budget"] = level_to_budget.get(effective_level, 8192)
+                else:
+                    enum_key = effective_level.upper()
+                    lvl = getattr(types.ThinkingLevel, enum_key, None)
+                    if lvl is not None:
+                        tc_kwargs["thinking_level"] = lvl
 
         return types.ThinkingConfig(**tc_kwargs) if tc_kwargs else None
 

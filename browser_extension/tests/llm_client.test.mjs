@@ -80,7 +80,7 @@ test('llm_client supports Scholar Navis local HTTP API with academic loop disabl
   assert.equal(conn.guiAttached, true);
   assert.equal(conn.activeTabId, 'tab-1');
   assert.equal(conn.activeProvider.id, 'p1');
-  assert.match(conn.message, /桌面 GUI 实时联动/);
+  assert.match(conn.message, /桌面软件实时联动/);
 
   const out = await requestChatCompletion(
     { backend: 'scholar_navis', scholarBaseUrl: 'http://127.0.0.1:48600', scholarProviderId: 'p1' },

@@ -8,7 +8,7 @@ import logging
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QCheckBox, QFormLayout, QHBoxLayout, QLineEdit,
-                               QLabel, QPushButton, QGroupBox, QVBoxLayout)
+                               QLabel, QPushButton, QGroupBox, QSizePolicy, QVBoxLayout)
 
 from src.core.i18n import AUTO, LANGUAGE_NATIVE_NAMES, tr
 from src.core.platform_env import is_windows
@@ -529,7 +529,10 @@ class EnvSectionMixin:
     # ---------- API Keys ----------
     def init_api_keys_section(self):
         group = QGroupBox(tr("Application Interface (API Keys)"))
-        layout = QFormLayout(group)
+        outer = QVBoxLayout(group)
+        outer.setSpacing(10)
+        layout = QFormLayout()
+        layout.setContentsMargins(0, 0, 0, 0)
         layout.setLabelAlignment(Qt.AlignRight)
 
         self.input_ncbi_email = QLineEdit()
@@ -571,6 +574,8 @@ class EnvSectionMixin:
         self.lbl_api_hint = QLabel()
         self.lbl_api_hint.setWordWrap(True)
         self.lbl_api_hint.setOpenExternalLinks(True)
+        self.lbl_api_hint.setAlignment(Qt.AlignLeft | Qt.AlignTop)
+        self.lbl_api_hint.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Minimum)
         ThemeManager().apply_class(self.lbl_api_hint, "hint")
         self._update_api_keys_html()
 
@@ -580,7 +585,9 @@ class EnvSectionMixin:
         layout.addRow(tr("S2 API Key:"), self.input_s2_api_key)
         layout.addRow(tr("S2 Rate Limit (req/s):"), self.input_s2_rate_limit)
         layout.addRow(tr("GitHub Token:"), self.input_github_token)
-        layout.addRow("", self.lbl_api_hint)
+
+        outer.addLayout(layout)
+        outer.addWidget(self.lbl_api_hint)
 
         self.layout.addWidget(group)
 

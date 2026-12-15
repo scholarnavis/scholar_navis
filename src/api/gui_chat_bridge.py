@@ -385,6 +385,7 @@ class GuiChatBridge:
         use_external_tools: Optional[bool] = None,
         deep_mode: Optional[bool] = None,
         extra_instruction: str = "",
+        image_files: Optional[List[Dict[str, Any]]] = None,
         with_stream: bool = False,
     ) -> Tuple[str, threading.Event, Optional[queue.Queue]]:
         if isinstance(page_context, dict) and page_context:
@@ -436,6 +437,7 @@ class GuiChatBridge:
                     use_external_tools=use_external_tools,
                     deep_mode=deep_mode,
                     extra_instruction=extra_instruction,
+                    image_files=image_files,
                 )
 
             _try_send(0)
@@ -455,6 +457,7 @@ class GuiChatBridge:
         use_external_tools: Optional[bool] = None,
         deep_mode: Optional[bool] = None,
         extra_instruction: str = "",
+        image_files: Optional[List[Dict[str, Any]]] = None,
     ) -> Tuple[str, threading.Event, queue.Queue]:
         turn_id, evt, stream_q = self._dispatch_turn_to_gui(
             tab_id,
@@ -466,6 +469,7 @@ class GuiChatBridge:
             use_external_tools=use_external_tools,
             deep_mode=deep_mode,
             extra_instruction=extra_instruction,
+            image_files=image_files,
             with_stream=True,
         )
         assert stream_q is not None
@@ -483,6 +487,7 @@ class GuiChatBridge:
         use_external_tools: Optional[bool] = None,
         deep_mode: Optional[bool] = None,
         extra_instruction: str = "",
+        image_files: Optional[List[Dict[str, Any]]] = None,
         timeout: float = 300.0,
     ) -> Dict[str, Any]:
         """Dispatch a turn inside a live GUI ChatConversation and await completion."""
@@ -496,6 +501,7 @@ class GuiChatBridge:
             use_external_tools=use_external_tools,
             deep_mode=deep_mode,
             extra_instruction=extra_instruction,
+            image_files=image_files,
             with_stream=False,
         )
         finished = evt.wait(timeout=timeout)
@@ -503,3 +509,20 @@ class GuiChatBridge:
         if not finished or result is None:
             return {"ok": False, "error": "Timed out waiting for Scholar Navis response."}
         return result
+
+    def cancel_generation_in_gui_tab(self, tab_id: str) -> bool:
+        """Request cancellation of an in-flight generation in a live GUI tab."""
+        if not self.is_gui_attached():
+            return False
+
+        def _cancel_on_main():
+            conv = self._find_conv(tab_id)
+            if conv is not None and hasattr(conv, "cancel_generation"):
+                conv.cancel_generation()
+                return True
+            return False
+
+        try:
+            return bool(self._run_main(_cancel_on_main))
+        except Exception:
+            return False
