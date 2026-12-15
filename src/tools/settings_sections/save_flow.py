@@ -172,7 +172,7 @@ class SaveFlowMixin:
         except ValueError:
             s2_rate_text = "1.0"
 
-        new_github_token = self.input_github_token.text().strip()
+        new_github_token = ""
 
         # 索引与取值一一对应（与 env_section 的 mode_map 同序）：system / off / custom。
         mode_idx = self.combo_proxy_mode.currentIndex()
@@ -242,7 +242,6 @@ class SaveFlowMixin:
             "openalex_api_key": new_openalex_key,
             "s2_api_key": new_s2_key,
             "s2_rate_limit": s2_rate_text,
-            "github_token": new_github_token,
             # 归一化后落盘：与出厂默认一致时存空串（跟随默认），见 prompt_rules。
             "system_prompt": self._collect_system_prompt(),
             **(self._collect_media_settings() if hasattr(self, "_collect_media_settings") else {}),
@@ -280,11 +279,6 @@ class SaveFlowMixin:
             os.environ["NCBI_API_EMAIL"] = new_email
         else:
             os.environ.pop("NCBI_API_EMAIL", None)
-
-        if new_github_token:
-            os.environ["GITHUB_TOKEN"] = new_github_token
-        else:
-            os.environ.pop("GITHUB_TOKEN", None)
 
         # 代理环境变量只由 setup_global_network_env 按当前模式统一应用
         # （system 模式**不能**先把变量 pop 掉：那正是它要用的系统代理）。

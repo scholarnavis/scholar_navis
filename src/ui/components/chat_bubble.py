@@ -831,6 +831,78 @@ class OverflowBlock(QScrollArea):
         self._edge_timer.stop()
 
 
+class CodeBlockWidget(QFrame):
+    """代码块容器：顶部语言标识 + 复制按钮（仅复制代码正文）+ 下方独立滚动区。"""
+
+    def __init__(self, max_height=None, parent=None):
+        super().__init__(parent)
+        self._block_kind = "code"
+        self.setObjectName("CodeBlockContainer")
+        self.setFrameShape(QFrame.NoFrame)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+
+        self.header = QWidget(self)
+        self.header.setObjectName("CodeBlockHeader")
+        header_layout = QHBoxLayout(self.header)
+        header_layout.setContentsMargins(10, 4, 8, 4)
+        header_layout.setSpacing(6)
+
+        self.lbl_lang = QLabel("text", self.header)
+        self.lbl_lang.setObjectName("CodeBlockLang")
+        header_layout.addWidget(self.lbl_lang)
+        header_layout.addStretch(1)
+
+        self.btn_copy = QPushButton(tr("Copy"), self.header)
+        self.btn_copy.setObjectName("CodeBlockCopyBtn")
+        self.btn_copy.setCursor(Qt.PointingHandCursor)
+        self.btn_copy.clicked.connect(self._copy_code_only)
+        header_layout.addWidget(self.btn_copy)
+
+        layout.addWidget(self.header)
+
+        self.scroll_area = OverflowBlock(
+            block_kind="code",
+            horizontal=True,
+            vertical=True,
+            max_height=max_height,
+            wrap=False,
+            parent=self,
+        )
+        layout.addWidget(self.scroll_area)
+
+        self._copy_reset_timer = QTimer(self)
+        self._copy_reset_timer.setSingleShot(True)
+        self._copy_reset_timer.setInterval(1500)
+        self._copy_reset_timer.timeout.connect(
+            lambda: self.btn_copy.setText(tr("Copy"))
+        )
+
+    @property
+    def browser(self):
+        return self.scroll_area.browser
+
+    def set_content(self, html: str):
+        m = re.search(r'<code\b[^>]*class=["\'][^"\']*\blanguage-([a-zA-Z0-9_+-]+)', str(html or ""), re.IGNORECASE)
+        lang = m.group(1).lower() if m else "text"
+        self.lbl_lang.setText(lang)
+        self.scroll_area.set_content(html)
+
+    def sync_layout(self):
+        self.scroll_area.sync_layout()
+
+    def _copy_code_only(self):
+        """仅复制代码块正文（不包含顶部语言名称）。"""
+        text = self.scroll_area.browser.toPlainText()
+        cb = QGuiApplication.clipboard()
+        if cb is not None:
+            cb.setText(text)
+        self.btn_copy.setText(tr("Copied"))
+        self._copy_reset_timer.start()
+
+
 class _ImageThumb(QLabel):
     """用户消息中的图片缩略图（点击/双击打开查看器，右键菜单支持保存）。"""
     sig_activated = Signal(str)
@@ -1886,8 +1958,36 @@ class ChatBubbleWidget(QWidget):
         """
         return overlay_scrollbar_qss(thickness=8, prefix=_BLOCK_SELECTOR)
 
-    def _style_block(self, block: "OverflowBlock"):
+    def _style_block(self, block):
         """给独立滚动块套上当前主题的滚动条、整块底纹与浏览器样式。"""
+        if isinstance(block, CodeBlockWidget):
+            tm = ThemeManager()
+            block.setStyleSheet(
+                f"QFrame#CodeBlockContainer {{"
+                f" background-color: {tm.color('code_bg')};"
+                f" border: 1px solid {tm.color('code_border')};"
+                f" border-radius: 6px; }}"
+                f"QWidget#CodeBlockHeader {{"
+                f" background-color: transparent;"
+                f" border-bottom: 1px solid {tm.color('code_border')}; }}"
+                f"QLabel#CodeBlockLang {{"
+                f" color: {tm.color('text_muted')};"
+                f" font-size: 11px; font-weight: {strong_weight_css()};"
+                f" background: transparent; border: none; }}"
+                f"QPushButton#CodeBlockCopyBtn {{"
+                f" background: transparent; border: none;"
+                f" color: {tm.color('text_muted')}; font-size: 11px;"
+                f" padding: 2px 6px; border-radius: 4px; }}"
+                f"QPushButton#CodeBlockCopyBtn:hover {{"
+                f" color: {tm.color('text_main')};"
+                f" background-color: {tm.color('btn_hover')}; }}"
+            )
+            block.scroll_area.setStyleSheet(
+                self._scrollbar_qss()
+                + f"\nQScrollArea#{_BLOCK_OBJECT_NAME} {{ background-color: transparent; border: none; }}"
+            )
+            block.browser.setStyleSheet(self._browser_qss())
+            return
         block.setStyleSheet(self._scrollbar_qss() + self._block_chrome_qss(block))
         block.browser.setStyleSheet(self._browser_qss())
 
@@ -2858,9 +2958,8 @@ class ChatBubbleWidget(QWidget):
             block = OverflowBlock(block_kind=kind, horizontal=True,
                                   vertical=False, wrap=False)
         elif kind == 'code':
-            # 代码块：上下太长与左右太宽都要可滚动。
-            block = OverflowBlock(block_kind=kind, horizontal=True,
-                                  vertical=True, max_height=_CODE_MAX_HEIGHT, wrap=False)
+            # 代码块：顶部语言标识 + 复制按钮 + 独立横纵滚动区。
+            block = CodeBlockWidget(max_height=_CODE_MAX_HEIGHT)
         else:  # quote
             # 引用块：上下太长与左右太宽都要可滚动。
             block = OverflowBlock(block_kind=kind, horizontal=True,

@@ -4,7 +4,7 @@
 
 Scholar Navis is a native PySide6 desktop research application—paired with an OpenAI-compatible local HTTP API and a Chrome/Edge MV3 companion browser extension—engineered for computational biology, bioinformatics, and molecular plant sciences.
 
-Rather than relying on ungrounded parametric memory, Scholar Navis combines an agentic execution loop (`plan → execute → observe`), authoritative biological and literature tool calls, verbatim evidence verification, sandboxed Python 3 & R analysis pipelines, and live browser-to-workspace data capture. Every analytical claim, citation, script output, and publication-grade figure stays transparent, reproducible, and traceable.
+Rather than relying on ungrounded parametric memory, Scholar Navis combines an agentic execution loop (`plan → execute → observe`), authoritative biological and literature tool calls, verbatim evidence verification, and live browser-to-workspace guidance & data understanding. Every analytical claim and citation stays transparent, reproducible, and traceable.
 
 ---
 
@@ -18,19 +18,18 @@ Rather than relying on ungrounded parametric memory, Scholar Navis combines an a
 ### 2. Authoritative Biological & Chemical Database Tools
 - **NCBI E-utilities** (`src/core/academic/ncbi.py`): Sequence FASTA retrieval, taxonomy lookup, and omics dataset search.
 - **13 integrated bio/chemical databases** (`src/core/academic/bio_databases.py`): **UniProt**, **AlphaFold**, **RCSB PDB**, **PubChem**, **ChEBI**, **ChEMBL**, **KEGG**, **QuickGO**, **STRING**, **g:Profiler**, **MyGene**, **JASPAR**, **Ensembl**, and **GBIF**.
-- **Web & extensible skills**: General web fetching/search (`src/core/academic/web_tools.py`), custom Python Skills with automatic OpenAI schema generation (`src/core/skill_manager.py`), and MCP client support (`src/core/mcp_manager.py`).
+- **Web tools**: General web fetching and search (`src/core/academic/web_tools.py`).
 
 ### 3. Deep Research Mode & Human-in-the-Loop Interactive Cards
 - **Task decomposition & synthesis**: Deep Research mode breaks complex comparative or review queries into parallel subtasks executed by isolated `AgentRuntime` instances and synthesizes grounded reports (`src/core/agent/decomposer.py`, `src/core/agent/synthesizer.py`).
-- **Interactive workflow cards**: Structured `AskUserCard`, `DeepPlanCard`, and `PlotPlanCard` widgets pause execution for clarification or parameter approval, and freeze their resolved state into conversation history and portable archives.
+- **Interactive workflow cards**: Structured `AskUserCard` and `DeepPlanCard` widgets pause execution for clarification or plan approval, and freeze their resolved state into conversation history and portable archives.
 
-### 4. Sandboxed Conversation Workspace, Python 3 Runner & Publication-Grade R Plotting
+### 4. Sandboxed Conversation Workspace & Code Blocks
 - **Two-zone conversation sandbox** (`src/core/workspace_files.py`):
-  - `scholar_workspace/outputs/<tab>/` — persistent user deliverables (reports, cleaned tables, figures) included in archive exports and never touched by garbage collection.
-  - `scholar_workspace/scratch/<tab>/` — intermediate drafts, notes, and browser-imported raw datasets (`inputs/`), automatically cleaned by TTL via `src/core/workspace_gc.py`.
+  - `scholar_workspace/outputs/<tab>/` — persistent user deliverables included in archive exports and never touched by garbage collection.
+  - `scholar_workspace/scratch/<tab>/` — intermediate drafts and browser-imported raw datasets (`inputs/`), automatically cleaned by TTL via `src/core/workspace_gc.py`.
   - Strict path-traversal and symlink-escape blocking on every read/write/import, backed by atomic writes (`src/core/safe_io.py`).
-- **Sandboxed Python 3 execution** (`src/core/python_sandbox.py`): Runs user/agent data cleaning, statistical summaries, and sequence preprocessing in an isolated subprocess (`ulimit` CPU/memory/file caps, private `TMPDIR`, UTC timezone, single-thread BLAS, headless Matplotlib), automatically indexing newly produced deliverables in `NAVIS_OUTPUT_DIR` with clickable `file://` links.
-- **Publication-grade R visualization** (`src/core/plot_engine.py`, `src/core/plot_styles.py`, `src/core/r_sandbox.py`): Generates declarative `ggplot2` charts in a `--vanilla` sandboxed R subprocess with curated journal styles, streaming SVG/PNG/PDF output, and an optional on-demand private conda-forge R runtime installer (`src/core/r_runtime.py`, `src/core/r_env.py`).
+- **Code blocks with language badge & one-click copy**: Fenced code blocks in chat bubbles display their language header and a Copy button that copies only the code body.
 
 ### 5. Multi-Provider LLM & Multimodal Support
 - **OpenAI-compatible & native Google Gemini SDK**: Supports OpenAI-compatible streaming/non-streaming APIs (`src/core/llm_impl.py`) as well as the native `google-genai` SDK (`src/core/gemini_impl.py`) with `thought_signature` round-tripping, Nano Banana / Imagen image generation, and Gemini Omni / Veo video generation.
@@ -40,13 +39,12 @@ Rather than relying on ungrounded parametric memory, Scholar Navis combines an a
 - **Two-way live sync**: The desktop app automatically starts an embedded local HTTP bridge (default `http://127.0.0.1:48600`, configurable in Settings) via `src/api/gui_chat_bridge.py`, and also supports headless `--api-server` mode sharing the exact same `ChatGenerationTask` pipeline.
 - **Research website guidance & data capture** ([`browser_extension/README.md`](browser_extension/README.md)):
   - Dynamically indexes site tools/menus, explains `<form>` and `<select>` parameters across pages and iframes, and guides users with a Shadow DOM spotlight overlay and one-click form filling.
-  - Sniffs downloadable dataset links, HTML tables, sequence blocks, and accession IDs (DOI, GEO, SRA, BioProject, Assembly, Ensembl, PMID); imports links (reusing authenticated browser cookies), CSV tables, sequences, selections, or full-page Markdown directly into `scratch/<tab>/inputs/`.
-  - Dispatches one-click **Analyze (Python)** or **Plot (R)** workflows and syncs `outputs/<tab>/` deliverables back to the side panel for inline text/image preview and local download.
+  - Sniffs downloadable dataset links, HTML tables, sequence blocks, and accession IDs (DOI, GEO, SRA, BioProject, Assembly, Ensembl, PMID); supports webpage data comprehension, screenshot vision analysis, and stop/abort generation.
 
-### 7. Sessions, Portable `.schat` Archives, RSS & WebDAV Backup
+### 7. Sessions, Portable `.schat` Archives & WebDAV Backup
 - **SQLite session snapshots**: Auto-saves multi-tab conversations and throttled in-flight streaming drafts (`src/core/chat_store.py`, `src/core/chat_session.py`), with built-in chat search, bookmarks, typography controls, and integrated PDF / Markdown / Mermaid / Code / Image viewers.
 - **Portable `.schat` archives**: Exports conversations with referenced workspace assets and remaps file paths transparently on import (`src/core/chat_archive.py`, `src/core/workspace_refs.py`).
-- **RSS & WebDAV backup**: Tracks journal RSS feeds (`src/tools/rss_tool.py`) and supports passphrase-protected config bundle export/import as well as WebDAV remote backup (`src/core/config_bundle.py`, `src/core/webdav_backup.py`).
+- **WebDAV backup**: Supports passphrase-protected config bundle export/import as well as WebDAV remote backup (`src/core/config_bundle.py`, `src/core/webdav_backup.py`).
 
 ---
 
@@ -68,12 +66,9 @@ flowchart TB
         GATE["Evidence Store, Gate & Reference Registry\n(evidence.py / evidence_gate.py / references.py)"]
     end
 
-    subgraph ToolPool["Tool Pool & Sandboxed Execution"]
+    subgraph ToolPool["Active Tool Pool"]
         LIT["Literature Search, Citation Graph\n& Full-Text PDF Bridge"]
         BIO["NCBI + 13 Bio/Chem Databases\n& Web Tools"]
-        PY["Sandboxed Python 3 Runner\n(python_sandbox.py)"]
-        RPLOT["Sandboxed R Plotting Engine\n(plot_engine.py / r_sandbox.py)"]
-        SKILL["Custom Skills & MCP Tools"]
     end
 
     subgraph Storage["Local Persistence & Sandboxed Workspace"]
@@ -91,9 +86,7 @@ flowchart TB
     AGENT <--> LLM
     AGENT --> ToolPool
     AGENT --> GATE
-    PY <--> WS
-    RPLOT --> WS
-    EXT <-->|"Import inputs/ & Preview outputs/"| WS
+    EXT <-->|"Web Context & Vision"| WS
     GUI <--> DB
     GUI <--> CFG
 ```
@@ -102,8 +95,8 @@ flowchart TB
 
 ## Privacy & Security Model
 
-- **Local-first storage & secret separation**: Conversation histories, workspace files, RSS caches, and settings remain strictly on your machine under the writable app root (`platform_env.app_root()`). Sensitive credentials (API keys, MCP tokens, WebDAV passwords) are separated from plaintext JSON configs by `src/core/secrets_store.py` with `0600` permissions and atomic writes (`src/core/safe_io.py`).
-- **Sandboxed execution boundaries**: Workspace file tools (`src/core/workspace_files.py`), Python execution (`src/core/python_sandbox.py`), and R plotting (`src/core/r_sandbox.py`) reject absolute paths, `..` traversal, and symlink escapes, and enforce CPU, memory, file-size, and wall-clock limits.
+- **Local-first storage & secret separation**: Conversation histories, workspace files, and settings remain strictly on your machine under the writable app root (`platform_env.app_root()`). Sensitive credentials (API keys, WebDAV passwords) are separated from plaintext JSON configs by `src/core/secrets_store.py` with `0600` permissions and atomic writes (`src/core/safe_io.py`).
+- **Sandboxed execution boundaries**: Workspace file tools (`src/core/workspace_files.py`) reject absolute paths, `..` traversal, and symlink escapes.
 - **User-controlled backends**: All LLM calls go directly to the providers you configure (including self-hosted local endpoints such as Ollama or vLLM); the companion browser extension requires explicit first-run privacy confirmation and only transmits data to your chosen backend.
 
 ---
@@ -134,11 +127,11 @@ Across multi-source biological curation tasks (averaging ~870 seconds manually),
 | Path | Purpose |
 | :--- | :--- |
 | `main.py` | Application entry point (Desktop GUI, `--api-server`, and frozen `--run-python-sandbox` dispatcher) |
-| `src/core/` | Core headless logic: LLM/Gemini clients, capability/token estimation, evidence/references, workspace & Python/R sandboxes, SQLite sessions, `.schat` archives, config & WebDAV backup |
-| `src/core/academic/` | LLM-callable academic tools: NCBI, multi-source literature & OA full text, 13 biological/chemical databases, web tools, R plotting |
+| `src/core/` | Core headless logic: LLM/Gemini clients, capability/token estimation, evidence/references, workspace files, SQLite sessions, `.schat` archives, config & WebDAV backup |
+| `src/core/academic/` | LLM-callable academic tools: NCBI, multi-source literature & OA full text, 13 biological/chemical databases, web tools |
 | `src/core/agent/` | Agent execution loop (`AgentRuntime`), tool pool assembly, intent planner, Deep Mode decomposer & synthesizer |
-| `src/task/` | Background `QThread` / subprocess task workers (`ChatGenerationTask`, backup/config/RSS/R-env tasks) |
-| `src/tools/` | Sidebar UI panels (Chat tabs & mixins, RSS, Settings sections, Logs, About) |
+| `src/task/` | Background `QThread` / subprocess task workers (`ChatGenerationTask`, backup/config tasks) |
+| `src/tools/` | Sidebar UI panels (Chat tabs & mixins, Settings sections, Logs, About) |
 | `src/ui/` | Main window shell, theme/typography system, interactive HITL cards, PDF/Markdown/Mermaid/Image/Code viewers |
 | `src/api/` | Local FastAPI OpenAI-compatible server & `GuiChatBridge` for live desktop ↔ browser sync |
 | `browser_extension/` | Chrome/Edge Manifest V3 Side Panel extension (site index, form guide, data/workspace capture & analysis) |
@@ -204,17 +197,6 @@ Alternatively, configure `programs.nix-ld.libraries` in `/etc/nixos/configuratio
 unzip scholar_navis_linux_*.zip && cd scholar_navis
 ./run.sh               # runs: uv sync --locked --no-dev && uv run --locked --no-dev main.py
 ```
-
-### R Runtime (Visualization)
-
-Charts are rendered by R (`ggplot2`) in an isolated subprocess. You can either use your system R installation:
-
-```bash
-sudo apt install -y r-base              # or: dnf install R / pacman -S r
-Rscript -e 'install.packages(c("ggplot2","dplyr","tidyr","scales","RColorBrewer"))'
-```
-
-or install a self-contained private conda-forge R runtime and plotting packages directly from **Settings → R Environment**.
 
 ### Browser Extension (Chrome / Edge)
 

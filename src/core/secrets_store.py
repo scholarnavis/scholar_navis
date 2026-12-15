@@ -41,7 +41,6 @@ SECRET_SETTING_KEYS = (
     "ncbi_api_key",
     "openalex_api_key",
     "s2_api_key",
-    "github_token",
     "hf_token",
     "api_server_key",
 )

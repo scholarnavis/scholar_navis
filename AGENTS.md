@@ -13,7 +13,7 @@
 
 ## 1. 项目概览
 
-Scholar Navis 是一个基于 PySide6 的本地化学术研究与文献工具桌面应用，面向计算生物学与分子植物科学。核心能力是本地 RAG、学术数据源工具调用（MCP / Skill）、证据链与引用核对、R 绘图，以及一个可脱离 GUI 运行的 OpenAI 兼容 HTTP API。
+Scholar Navis 是一个基于 PySide6 的本地化学术研究与文献工具桌面应用，面向计算生物学与分子植物科学。核心能力是本地/OA 与非 OA 文献检索、13+ 生物与化学数据库自然语言调用、证据链与引用核对，以及一个可脱离 GUI 运行的 OpenAI 兼容 HTTP API 与浏览器扩展双向联动。
 
 - Python 版本：3.12（`pyproject.toml` 限定 `>=3.12, <3.13`）
 - 依赖管理：uv，`required-version = ">=0.13.0"`
@@ -179,8 +179,8 @@ browser_extension/   Chrome/Edge MV3 科研网页操作引导扩展（Side Panel
 | `ncbi.py` | NCBI E-utilities 封装：序列、分类、组学数据、通用库检索 | `fetch_sequence_fasta`、`fetch_taxonomy_info`、`search_omics_datasets` |
 | `literature.py` | 多库文献检索、引用图谱、OA 全文获取 | `search_academic_literature`、`traverse_citation_graph`、`fetch_paper_fulltext` |
 | `bio_databases.py` | 13 个生物数据库查询：GBIF、KEGG、QuickGO、ChEMBL、UniProt、AlphaFold、PDB、PubChem/ChEBI、STRING、g:Profiler、MyGene、JASPAR、Ensembl | `query_uniprot_database`、`analyze_systems_network` 等 |
-| `web_tools.py` | 通用网络能力：网页正文、搜索、维基、GitHub | `fetch_webpage_content`、`search_web` |
-| `plotting.py` | 用 R 渲染出版级图表，接收声明式 spec | `plot_chart` |
+| `web_tools.py` | 通用网络能力：网页正文、搜索、维基 | `fetch_webpage_content`、`search_web` |
+| `plotting.py` | 保留底层 R 绘图模块（当前未在 `SkillManager` / `ToolPool` 注册） | `plot_chart` |
 | `__init__.py` | 统一 re-export 全部对外函数 | `__all__` |
 
 新增文献数据源的约定：在 `source` 字面量与 `wanted` 组装处登记，新增 `_parse_X()` 返回同构记录 dict，在 `_query_db` 加分派并共用 `global_rate_limiter`，异常自行吞掉返回空列表。若要暴露成独立工具，还需在 `__init__.py` 的 `__all__`、`academic_agent.py` 转发清单、`skill_manager.core_tools` 三处登记。
@@ -194,7 +194,7 @@ browser_extension/   Chrome/Edge MV3 科研网页操作引导扩展（Side Panel
 | 文件 | 作用 | 关键入口 |
 |---|---|---|
 | `runtime.py` | Agent 主循环，驱动多轮工具调用、分派、引用收集、流式出图、文生视频、上下文溢出降级。分派顺序为内置工具、本地 Skill、MCP；媒体生成走 `_media_llm(capability)`：主模型在 LiteLLM 元数据里支持该能力就用主模型（保证产物接回主对话），否则用设置里的多模态 provider，未配置再回落主模型；调用出错时 `_generate_media` 换多模态模型重试一次 | `AgentRuntime.run` |
-| `tool_pool.py` | 一次请求的工具池组装：学术工具 → 导入 Skill → MCP（`MCP_SERVER_TOOLS_ENABLED` 硬闸）→ 恒驻工具 → 绘图兜底。`ChatGenerationTask` 与开发者页 Tool Pool 自检共用，顺序即模型看到的顺序，调整它属于行为改动 | `build_tool_pool`、`ToolPool` |
+| `tool_pool.py` | 一次请求的工具池组装：学术工具（按合并后的核心分类筛选）→ 恒驻工具（`generate_image` / `generate_video` / `ask_user` / `suggest_follow_ups` / `cite_references` / `request_fulltext` / 工作区文件工具）。`ChatGenerationTask` 与开发者页 Tool Pool 自检共用，顺序即模型看到的顺序，调整它属于行为改动 | `build_tool_pool`、`ToolPool` |
 | `planner.py` | 意图分析与语义聚焦提示，不裁剪工具 | `IntentPlanner.plan` |
 | `decomposer.py` | 深度模式拆分子任务 | `TaskDecomposer.decompose` |
 | `synthesizer.py` | 深度模式合成多路子任务结果并包装引用 | `Synthesizer.synthesize` |
@@ -216,10 +216,10 @@ browser_extension/   Chrome/Edge MV3 科研网页操作引导扩展（Side Panel
 | `chat_tool.py` | 对话助手页容器，管理多标签页 |
 | `chat_conversation.py` | 单个会话页，组合 7 个 chat mixin |
 | `chat_input_widgets.py` | 输入区控件：附件 chip、拖放、自适应文本框 |
-| `rss_tool.py` | 文献订阅追踪 |
 | `settings_tool.py` | 全局设置外壳，组合 8 个 section mixin |
 | `log_tool.py` | 系统日志面板 |
-| `about_tool.py` | 关于与版本信息 |
+| `about_tool.py` | 关于与版本信息（含第三方许可对话框） |
+| `rss_tool.py` / `toolenv_tool.py` | 保留源码（已从主窗口侧边栏下线） |
 
 `chat_mixins/`：`send_flow.py` 派发查询并启动后台任务，`response_flow.py` 流式渲染与收尾，`bubbles.py` 气泡与滚动，`search.py` 会话内搜索，`bookmarks.py` 书签，`attachments.py` 附件与导出，`session.py` 自动保存与恢复。
 
@@ -240,7 +240,7 @@ browser_extension/   Chrome/Edge MV3 科研网页操作引导扩展（Side Panel
 
 `components/` 分组：
 
-- 聊天与消息渲染：`chat_bubble.py`（单条消息渲染与交互，含卡片标记抽取）、`text_formatter.py`（Markdown 到富文本的唯一渲染管线）、`chat_tabs.py`（对话标签栏，只发信号不认业务）、`card_registry.py`（卡片标记协议与快照恢复）、`pill_button.py`（追问建议）、`error_panel.py`（统一错误面板）
+- 聊天与消息渲染：`chat_bubble.py`（单条消息渲染与交互，含卡片标记抽取与 `CodeBlockWidget` 代码块语言头/仅复制正文）、`text_formatter.py`（Markdown 到富文本的唯一渲染管线）、`chat_tabs.py`（对话标签栏，只发信号不认业务）、`card_registry.py`（卡片标记协议与快照恢复）、`pill_button.py`（追问建议）、`error_panel.py`（统一错误面板）
 - 输入与选择：`combo.py`（`BaseComboBox`：`searchable=True` 让控件本身可编辑带光标；`popup_search=True` 只在弹层内放过滤框、控件保持不可编辑，两者互斥；`max_popup_height` 限制弹层高度；`flat=True` 给表格/工具栏内的下拉用，不画自边框底色。全仓下拉一律用它，不要再用原生 `QComboBox`。`showPopup` 统一为「贴控件下沿向下展开 + 从第一项开始 + 高度按**实际可见行数**（过滤后的行数）定，上限 `MAX_VISIBLE_ROWS`，超出走滚动条」，行数变化时（含弹层内搜索）同步重算高度：**`view` 与容器都要定高**（只压容器会把滚动条挤到容器外裁掉，表现是"项全在、不能滚"），高度按可见行**逐行累加**（优先 `visualRect` 的真实像素高，未布局才退回 `sizeHintForRow`，并留 2px 余量），要求可见项数不超上限时 `verticalScrollBar().maximum() == 0`，并给 view/viewport/弹层容器装 `eventFilter` 吞掉滚轮（只靠 `sb_max == 0` 不够，1px 余量也会让滚轮把内容顶出可视区），并在 `showPopup` 后的下一拍再校准一次（Qt 重排会覆盖首次设置）；滚动条只在装不下时出现，否则强制 `ScrollBarAlwaysOff`，不要画空转滚动条；同时把 Qt 自带的 `QComboBoxPrivateScroller`（弹层顶部/底部的上下三角箭头）压成零高并隐藏，它会挤占列表高度、点一下滚一屏——两项的列表不会被撑到十行高，Qt 的 `maxVisibleItems` 在自定义 view 下也压不住容器）、`kb_combo.py`、`model_selector.py`（`capability_summary_html` 渲染两行能力：输入一行、输出一行，`CAPABILITY_LABELS` 定顺序；对话界面传入回退模型名以标注"由谁负责"，设置页留空只陈述能力）、`param_editor.py`、`HoverRevealLineEdit.py`、`copy_button.py`、`search.py`
 - 对话框：`dialog.py` 兼容层、`dialogs/` 子包（`base.py` 基类：`resizable=True` 时内容进 `QScrollArea`，窗口可拖动缩放，初始高度由 `height=` 预算封顶（0 = 按内容，仍受屏高 85% 限制），内容超出交给滚动条；`add_button` 按 `sizeHint` 给按钮最小宽度，`common.py` 通用框、`about_dialogs.py`、`backup_dialogs.py`、`feed_dialogs.py`、`kb_project_dialogs.py`、`mcp_skill_dialogs.py`、`r_env_dialogs.py`、`chat_typography_dialog.py`）。`dialogs/__init__.py` 用 PEP 562 惰性再导出，避免启动期拉起重依赖
 - 文档查看：`pdf_viewer.py`、`text_viewer.py`、`document_search.py`、`mermaid_viewer.py`、`source_code_viewer.py`、`fulltext_request.py`、`image_viewer.py`、`file_dialogs.py`

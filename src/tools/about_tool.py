@@ -170,8 +170,7 @@ class AboutTool(BaseTool):
         layout.addWidget(self.lbl_copy)
 
         self.lbl_third_party = QLabel(tr(
-            "Third-party components are listed under Licenses, "
-            "including the optional R runtime and its plotting packages."))
+            "Third-party components and open-source licenses are listed under Licenses."))
         self.lbl_third_party.setAlignment(Qt.AlignCenter)
         self.lbl_third_party.setWordWrap(True)
         layout.addWidget(self.lbl_third_party)

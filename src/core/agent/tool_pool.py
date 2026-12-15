@@ -19,8 +19,6 @@ logger = logging.getLogger(__name__)
 ALWAYS_TOOL_KEYS = (
     "generate_image",
     "generate_video",
-    "modify_chart",
-    "propose_plot_plan",
     "ask_user",
     "suggest_follow_ups",
     "cite_references",
@@ -28,12 +26,9 @@ ALWAYS_TOOL_KEYS = (
     "write_workspace_file",
     "read_workspace_file",
     "list_workspace_files",
-    "run_workspace_python",
-    "check_installed_packages",
 )
 
-#: 默认能力工具：取自学术技能池，但不参与标签筛选（绘图不能因为没勾标签就消失）。
-DEFAULT_TOOL_KEYS = ("plot_chart",)
+DEFAULT_TOOL_KEYS = ()
 
 
 def _tool_name(schema: dict) -> str:

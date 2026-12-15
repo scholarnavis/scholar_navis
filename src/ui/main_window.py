@@ -157,8 +157,6 @@ class MainWindow(QMainWindow):
         # 作为普通入口；需要人工建库时走高级入口/后续证据面板。
         self.tool_classes = [
             ("Chat Assistant", "src.tools.chat_tool", "ChatTool"),
-            ("Literature Tracker", "src.tools.rss_tool", "RSSTool"),
-            ("Tool Environment", "src.tools.toolenv_tool", "ToolEnvTool"),
             ("Global Settings", "src.tools.settings_tool", "SettingsTool"),
             ("System Logs", "src.tools.log_tool", "LogTool"),
             ("About", "src.tools.about_tool", "AboutTool")
@@ -545,9 +543,9 @@ class MainWindow(QMainWindow):
             self._jump_to_settings()
 
     def _jump_to_settings(self):
-        # Library Manager 下线后顺序为 Chat(0) / RSS(1) / Settings(2) / Logs(3) / About(4)
-        self.switch_tool(2)
-        self.sidebar.setCurrentRow(2)
+        # 顺序为 Chat(0) / Settings(1) / Logs(2) / About(3)
+        self.switch_tool(1)
+        self.sidebar.setCurrentRow(1)
 
     def check_first_run(self):
         if getattr(self, "_welcome_checked", False):

@@ -616,7 +616,6 @@ class DeveloperDialog(BaseDialog):
         # 每个按钮都保持"刚好放得下文字"的宽度；用网格而不是单行 QHBoxLayout，
         # 否则一行塞 4 个长标题时按钮会被压到文字宽度以下（文字被截断）。
         self.content_layout.addWidget(self._section_label("AI Tests (run in Chat panel)"))
-        self.btn_ai_plot = self._make_btn("AI: Plot (bubble)", lambda: self._ai_test("plot_bubble"))
         self.btn_ai_prov = self._make_btn("AI: Provenance", lambda: self._ai_test("provenance_chain"))
         self.btn_ai_lit = self._make_btn("AI: Literature (Breadth)", lambda: self._ai_test("literature_breadth"))
         self.btn_ai_img = self._make_btn("AI: Image Attachment", lambda: self._ai_test("image_attachment"))
@@ -630,21 +629,18 @@ class DeveloperDialog(BaseDialog):
                                          lambda: self._ai_test("document_attachment"))
         self.btn_ai_refnum = self._make_btn("AI: Reference Numbering (real search)",
                                             lambda: self._ai_test("reference_numbering"))
-        self.content_layout.addLayout(self._button_grid(
-            (self.btn_ai_plot, self.btn_ai_prov, self.btn_ai_lit, self.btn_ai_img), cols=4))
-        self.content_layout.addLayout(self._button_grid(
-            (self.btn_ai_ask, self.btn_ai_deep, self.btn_ai_doc, self.btn_ai_refnum),
-            cols=4))
-        # 第三行：付费墙取全文（真实模型 + 真实取全文窗口 + 人工下载 PDF，全链路）
         self.btn_ai_fulltext = self._make_btn("AI: Full Text Fetch (paywall)",
                                               lambda: self._ai_test("fulltext_fetch"))
-        self.content_layout.addLayout(self._button_grid((self.btn_ai_fulltext,), cols=4))
+        self.content_layout.addLayout(self._button_grid(
+            (self.btn_ai_prov, self.btn_ai_lit, self.btn_ai_img, self.btn_ai_ask), cols=4))
+        self.content_layout.addLayout(self._button_grid(
+            (self.btn_ai_deep, self.btn_ai_doc, self.btn_ai_refnum, self.btn_ai_fulltext),
+            cols=4))
 
         # --- Functional tests ---
         self.content_layout.addWidget(self._section_label("Functional Tests"))
-        # 7 个合并离线套件（Run All 并发执行：纯 Python / 子进程进线程池，UI 探针留主线程）
+        # 合并离线套件（Run All 并发执行：纯 Python / 子进程进线程池，UI 探针留主线程）
         self.btn_all = self._make_btn(RUNALL_BTN_IDLE, self._run_all)
-        self.btn_r_bio = self._make_btn(RBIO_BTN_IDLE, self._test_r_and_bioenv)
         self.btn_lit_refs = self._make_btn("Literature & Refs", self._test_literature_and_refs)
         self.btn_storage_cfg = self._make_btn("Storage & Config", self._test_storage_and_config)
         self.btn_tools_media = self._make_btn("Tools & Media", self._test_tools_and_media)
@@ -653,25 +649,22 @@ class DeveloperDialog(BaseDialog):
         self.btn_hitl = self._make_btn("HITL & Cards", self._test_hitl_and_cards)
         self.btn_chat_ui = self._make_btn("Chat UI & Restore", self._test_chat_ui_and_restore)
         # 独立专测 / 工具视图：含面板注入、联网检索、真实 LLM 路由、人工交付 PDF、
-        # 百兆前缀下载或模型表查看，故意保持独立、不进 Run All。
+        # 模型表查看与欢迎界面调试，故意保持独立、不进 Run All。
         self.btn_render = self._make_btn("Render Preview", self._test_render_preview)
         self.btn_citeclick = self._make_btn("Citation Click-Through", self._test_citation_click)
         self.btn_littrust = self._make_btn(LITTRUST_BTN_IDLE,
                                            self._test_literature_source_trust)
         self.btn_toolsel = self._make_btn(TOOLSEL_BTN_IDLE, self._test_tool_selection)
         self.btn_fulltext = self._make_btn("Full Text Fetch", self._test_fulltext_fetch)
-        self.btn_bioenv_install = self._make_btn("Bioenv Install (network)",
-                                                 self._test_bioenv_prefix)
         self.btn_litellm_cfg = self._make_btn("LiteLLM Model Config",
                                               self._show_litellm_model_config)
         self.btn_welcome_dlg = self._make_btn("Welcome Dialog",
                                               self._show_welcome_dialog)
         self.content_layout.addLayout(self._button_grid(
-            (self.btn_all, self.btn_r_bio, self.btn_lit_refs, self.btn_storage_cfg,
+            (self.btn_all, self.btn_lit_refs, self.btn_storage_cfg,
              self.btn_tools_media, self.btn_attach_reader, self.btn_hitl, self.btn_chat_ui,
              self.btn_render, self.btn_citeclick, self.btn_littrust, self.btn_toolsel,
-             self.btn_fulltext, self.btn_bioenv_install, self.btn_litellm_cfg,
-             self.btn_welcome_dlg),
+             self.btn_fulltext, self.btn_litellm_cfg, self.btn_welcome_dlg),
             cols=4))
 
         # --- Output area（专属源码/日志输出控件：固定最大高度 + 独立滚动条、
@@ -876,7 +869,7 @@ class DeveloperDialog(BaseDialog):
             return
         prefix = {"INFO": "[ ]", "OK": "[OK]", "FAIL": "[FAIL]", "WARN": "[!!]"}.get(level, "[ ]")
         self.txt_output.append(f"{prefix} {msg}")
-        _dev_log.debug("[%s] %s", level, msg)
+        _dev_log.debug("%s", msg)
 
     def _run_buffered(self, fn) -> list[tuple[str, str]]:
         """在工作线程中执行 ``fn()`` 并隔离捕获其 ``_log`` 输出。"""
@@ -2730,18 +2723,15 @@ class DeveloperDialog(BaseDialog):
 
         self.btn_all.setEnabled(False)
         self.btn_all.setText(RUNALL_BTN_RUNNING)
-        self.btn_r_bio.setEnabled(False)
 
         executor = ThreadPoolExecutor(max_workers=6)
-        f_r = executor.submit(self._run_buffered, self._test_r_engine)
-        f_bio = executor.submit(self._run_buffered, self._test_bioenv)
         f_lit = executor.submit(self._run_buffered, self._test_literature_and_refs)
         f_storage = executor.submit(self._run_buffered, self._test_storage_roundtrip)
         f_cfg = executor.submit(self._run_buffered, self._test_config_roundtrip)
         f_toolpool = executor.submit(self._run_buffered, self._test_tool_pool)
         f_attach_pure = executor.submit(self._run_buffered, self._test_attachments_pure)
         bg_tasks = [
-            f_r, f_bio, f_lit, f_storage, f_cfg, f_toolpool, f_attach_pure,
+            f_lit, f_storage, f_cfg, f_toolpool, f_attach_pure,
         ]
 
         # 与后台池同步执行的主线程 UI 探针（含创建 QWidget / QTextDocument 的排版自检）
@@ -2789,7 +2779,6 @@ class DeveloperDialog(BaseDialog):
     def _on_runall_finished(self):
         self.btn_all.setEnabled(True)
         self.btn_all.setText(RUNALL_BTN_IDLE)
-        self.btn_r_bio.setEnabled(True)
 
     def _test_r_and_bioenv(self):
         """合并套件：R Engine + Bioinformatics（并发后台执行）。"""
@@ -3008,12 +2997,6 @@ class DeveloperDialog(BaseDialog):
          "factors.", {"search_jaspar_motifs"}),
         ("Where has Arabidopsis thaliana been recorded in GBIF?",
          {"search_gbif_occurrences"}),
-        # 路由自检是单轮无历史的，题目必须自带数据；否则模型只能 ask_user
-        # 追问表格在哪，失败原因是用例设计而不是工具描述或工具池。
-        ("Turn this differential expression table into a volcano plot: "
-         "AT1G01010 log2FC=2.1 padj=0.001; AT1G65480 log2FC=-1.4 padj=0.01; "
-         "AT2G01234 log2FC=0.2 padj=0.8.",
-         {"plot_chart", "propose_plot_plan"}),
     )
 
     #: 内置工具池每请求的 token 上限。超过说明描述又长回去了。
@@ -3103,13 +3086,11 @@ class DeveloperDialog(BaseDialog):
         check(not gate_off.has("mcp__fake__ping"),
               "gateway closed keeps the MCP tool unroutable")
 
-        # 2. 恒驻工具与绘图默认能力：不随标签筛选消失
+        # 2. 恒驻工具：不随标签筛选消失
         missing = [key for key in ALWAYS_TOOL_KEYS if not full.has(key)]
         check(not missing,
               f"all {len(ALWAYS_TOOL_KEYS)} always-on tools present"
               if not missing else f"missing always-on tools: {missing}")
-        check(full.has("plot_chart"), "plot_chart exposed without tag selection")
-        check(filtered.has("plot_chart"), "plot_chart survives tag filtering")
         check(all(key in filtered.names for key in ALWAYS_TOOL_KEYS),
               "always-on tools survive tag filtering")
 

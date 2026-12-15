@@ -49,8 +49,6 @@ _CATEGORY_KEYWORDS: Dict[str, List[str]] = {
     "Interaction": ["interaction", "ppi", "enrichment", "network", "string", "gprofiler"],
     "Function": ["function", "pathway", "kegg", "go", "ontology"],
     "Systems Biology": ["systems", "multiomic", "network", "pathway"],
-    "ID Mapping": ["id mapping", "uniprot accession", "tair", "hgnc", "ensembl"],
-    "Code": ["github", "code", "repository", "pipeline"],
 }
 
 

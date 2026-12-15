@@ -40,7 +40,6 @@ class SkillManager:
         Register local native tools here.
         """
         self._register_academic_skills()
-        self._register_bioenv_skills()
 
         # System utility...
 
@@ -118,12 +117,11 @@ class SkillManager:
                 fetch_paper_fulltext,
                 search_omics_datasets, fetch_sequence_fasta, fetch_taxonomy_info,
                 search_gbif_occurrences, universal_ncbi_summary, fetch_webpage_content,
-                search_web, search_preprints, fetch_wikipedia_summary, search_github_repos,
+                search_web, search_preprints, fetch_wikipedia_summary,
                 query_kegg_database, fetch_go_annotations, search_chembl_target,
                 uniprot_id_mapping, query_uniprot_database, fetch_alphafold_structure,
                 query_pdb_structure, query_metabolite_database, analyze_systems_network,
                 query_plant_multiomics, search_jaspar_motifs, query_ensembl_database,
-                plot_chart
             )
 
             # Map functions with their exact descriptions from the original MCP decorators
@@ -132,29 +130,27 @@ class SkillManager:
                 traverse_citation_graph: "[Tags: Literature] List the papers a DOI cites (direction='references', backward) or the papers citing it (direction='citations', forward). 'direction' is required.",
                 fetch_open_access_pdf: "[Tags: Literature] Check whether a DOI has an open-access PDF and return its direct download link.",
                 fetch_paper_fulltext: "[Tags: Literature] Fetch the open-access full text of a DOI: Europe PMC XML, then a preprint PDF, then any open-access PDF. Call it before any claim about methods, sample sizes, statistics, thresholds or figure-level details. When no body is found, 'conclusion' is 'no_open_access_copy' (genuinely no free version) or 'incomplete_sources_failed' (a source failed, cause unknown, so never call it a paywall). An empty fetch already opens a PDF picker in the same turn; do not call request_fulltext to repeat that request. Keep max_chars at its default.",
-                search_omics_datasets: "[Tags: Transcriptomics, Genomics, Systems Biology] Search NCBI high-throughput datasets. Set db_type='sra' for raw sequencing runs or 'geo' for curated studies, microarrays and study summaries.",
+                search_omics_datasets: "[Tags: Genomics, Systems Biology] Search NCBI high-throughput datasets. Set db_type='sra' for raw sequencing runs or 'geo' for curated studies, microarrays and study summaries.",
                 fetch_sequence_fasta: "[Tags: Sequence] Download FASTA sequences. db_type must be 'nuccore' for DNA/RNA or 'protein' for amino acids; no other names are accepted. Large results are saved to the local workspace.",
                 fetch_taxonomy_info: "[Tags: Taxonomy] Search NCBI Taxonomy for the exact scientific name, TaxID and evolutionary lineage.",
-                search_gbif_occurrences: "[Tags: Taxonomy, Ecology] Search GBIF species occurrence records. 'scientific_name' must be a valid binomial or trinomial. Returns distribution metrics, observation counts and basic ecological context.",
+                search_gbif_occurrences: "[Tags: Taxonomy] Search GBIF species occurrence records. 'scientific_name' must be a valid binomial or trinomial. Returns distribution metrics, observation counts and basic ecological context.",
                 universal_ncbi_summary: "[Tags: Sequence, Genomics] Search any NCBI database that has no dedicated tool and return structured metadata. 'database' must be one of the declared lowercase literals, e.g. 'nuccore', 'assembly' or 'gene'.",
                 fetch_webpage_content: "[Tags: Web] Fetch and read the text content of a URL, handling proxies.",
                 search_web: "[Tags: Web] Search the web for general information, news or current events. Engines: 'duckduckgo' (default), 'google', 'bing', 'baidu'. Cite results with the app-assigned citation tokens; never write a reference list yourself.",
                 search_preprints: "[Tags: Literature] Search bioRxiv and medRxiv for recent life-science and medical preprints.",
                 fetch_wikipedia_summary: "[Tags: Web] Fetch the introductory summary of a concept from Wikipedia.",
-                search_github_repos: "[Tags: Code, Tools] Search GitHub for bioinformatics software, analysis pipelines or algorithm implementations. Results include license and maintenance metrics for judging reproducibility.",
                 query_kegg_database: "[Tags: Function, Systems Biology] Query KEGG. action='search_pathway' searches pathway maps by keyword and requires a 3-4 letter 'organism_code' (e.g. 'ath' for Arabidopsis, 'hsa' for human); action='get_record' fetches metadata for an exact KEGG id (e.g. 'K01803', 'map00010'). 'query' is the keyword for search_pathway and the identifier for get_record.",
                 fetch_go_annotations: "[Tags: Function, Systems Biology] Fetch GO annotations (molecular function, biological process, cellular component) for a UniProt accession from QuickGO. 'uniprot_id' must be a valid accession, e.g. 'P04637'.",
-                search_chembl_target: "[Tags: Phytochemistry, Metabolomics] Find pharmacological protein targets in ChEMBL and return their target ids and preferred names, e.g. 'Tubulin', 'EGFR'. It searches targets, not compounds.",
-                uniprot_id_mapping: "[Tags: ID Mapping] Map identifiers between databases via UniProt. Use exact UniProt database abbreviations for 'from_db' and 'to_db': 'UniProtKB_AC-ID', 'HGNC', 'TAIR', 'Ensembl_Plants', 'Ensembl', 'PDB', 'RefSeq_Protein'. 'Gene_Name' is valid only as a 'to_db'; to start from a gene symbol use a species-specific source such as 'HGNC' or 'TAIR'.",
+                search_chembl_target: "[Tags: Metabolomics] Find pharmacological protein targets in ChEMBL and return their target ids and preferred names, e.g. 'Tubulin', 'EGFR'. It searches targets, not compounds.",
+                uniprot_id_mapping: "[Tags: Proteomics] Map identifiers between databases via UniProt. Use exact UniProt database abbreviations for 'from_db' and 'to_db': 'UniProtKB_AC-ID', 'HGNC', 'TAIR', 'Ensembl_Plants', 'Ensembl', 'PDB', 'RefSeq_Protein'. 'Gene_Name' is valid only as a 'to_db'; to start from a gene symbol use a species-specific source such as 'HGNC' or 'TAIR'.",
                 query_uniprot_database: "[Tags: Proteomics, Structure] Search UniProt. The query syntax is strict: use (gene:AMS) AND (organism_name:\"Arabidopsis thaliana\") AND (reviewed:true); do not use organism:Arabidopsis thaliana, which returns HTTP 400. 'uniprotkb' is required to obtain sequence length, subcellular localization and cross-referenced NCBI Gene ids.",
                 fetch_alphafold_structure: "[Tags: Structure] Fetch predicted structure metadata and download links from AlphaFold, including proteins without experimental PDB records. 'uniprot_id' must be a valid accession, e.g. 'P04637'.",
                 query_pdb_structure: "[Tags: Structure] Query RCSB PDB. action='search' finds structures by protein name or keyword (e.g. 'CRY1', 'Hemoglobin') and does not need a DOI; action='details' returns metadata (molecular weight, primary citation, macromolecules, ligands, resolution) for an exact PDB id, e.g. '1U3C'.",
-                query_metabolite_database: "[Tags: Phytochemistry, Metabolomics] Fetch metabolite properties. action='pubchem' returns molecular weight, formula, SMILES and CID; action='chebi' returns ChEBI structural ontology and biological roles. Use the exact common or IUPAC name, e.g. 'Quercetin'.",
-                analyze_systems_network: "[Tags: Interaction, Systems Biology, Enrichment] Analyse protein interactions or functional enrichment. action='interactions' queries STRING and requires 'species_id' as an NCBI TaxID (3702 for Arabidopsis, 9606 for human); action='enrichment' queries g:Profiler GO/KEGG/Reactome and requires 'organism' as a g:Profiler code (e.g. 'athaliana', 'hsapiens'). 'identifiers' is a comma-separated list of gene symbols or ids.",
-                query_plant_multiomics: "[Tags: Transcriptomics, Genomics] Plant gene annotations and baseline expression. action='annotation' aggregates TAIR, Phytozome and Ensembl metadata via MyGene.info; action='expression' searches the EBI Expression Atlas. 'gene_id' must be a canonical id or symbol, e.g. 'AT1G01010', 'FLC'.",
-                search_jaspar_motifs: "[Tags: Regulatory Genomics] Search JASPAR transcription-factor binding motifs and return motif ids (e.g. 'MA0001.1') with sequence logos for promoter analysis. 'tax_group' must be one of the declared literal values.",
+                query_metabolite_database: "[Tags: Metabolomics] Fetch metabolite properties. action='pubchem' returns molecular weight, formula, SMILES and CID; action='chebi' returns ChEBI structural ontology and biological roles. Use the exact common or IUPAC name, e.g. 'Quercetin'.",
+                analyze_systems_network: "[Tags: Interaction, Systems Biology] Analyse protein interactions or functional enrichment. action='interactions' queries STRING and requires 'species_id' as an NCBI TaxID (3702 for Arabidopsis, 9606 for human); action='enrichment' queries g:Profiler GO/KEGG/Reactome and requires 'organism' as a g:Profiler code (e.g. 'athaliana', 'hsapiens'). 'identifiers' is a comma-separated list of gene symbols or ids.",
+                query_plant_multiomics: "[Tags: Genomics] Plant gene annotations and baseline expression. action='annotation' aggregates TAIR, Phytozome and Ensembl metadata via MyGene.info; action='expression' searches the EBI Expression Atlas. 'gene_id' must be a canonical id or symbol, e.g. 'AT1G01010', 'FLC'.",
+                search_jaspar_motifs: "[Tags: Genomics] Search JASPAR transcription-factor binding motifs and return motif ids (e.g. 'MA0001.1') with sequence logos for promoter analysis. 'tax_group' must be one of the declared literal values.",
                 query_ensembl_database: "[Tags: Genomics, Systems Biology] Query Ensembl. action='lookup' returns gene location, biotype and description; action='homology' returns orthologues across species. The default species is 'arabidopsis_thaliana'; other species need their lowercase underscore name (e.g. 'homo_sapiens'). 'symbol' must be a canonical gene symbol, e.g. 'FT'.",
-                plot_chart: "[Tags: Visualization] Render a publication-quality chart with R from a declarative spec; you do not write R code. Call it after a tool returns tabular data. Parameters: chart_type (one of 'scatter','bubble','line','area','volcano','bar','boxplot','violin','histogram','density','dotplot','heatmap','corrplot','pie','donut','ridge','alluvial','network'), data (the previous result list as a JSON string, unchanged), x, y, size, label, title, plus optional style / palette / theme overrides. Pass column names exactly as they appear in the data. Default figure style, override values and the enrichment dotplot layout are specified in the system prompt; follow the user when they ask for something else.",
             }
 
             for func_ptr, desc in core_tools.items():

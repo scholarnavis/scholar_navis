@@ -70,14 +70,6 @@ class EnvSectionMixin:
         self.btn_r_recheck = QPushButton(tr("Refresh"))
         self.btn_r_recheck.clicked.connect(lambda: self._refresh_r_status(force_refresh=True))
         action_layout.addWidget(self.btn_r_recheck)
-
-        self.btn_r_install = QPushButton(tr("Install missing packages"))
-        self.btn_r_install.clicked.connect(self._on_r_install_packages)
-        action_layout.addWidget(self.btn_r_install)
-
-        self.btn_r_runtime = QPushButton(tr("Download private R runtime"))
-        self.btn_r_runtime.clicked.connect(self._on_r_setup_runtime)
-        action_layout.addWidget(self.btn_r_runtime)
         action_layout.addStretch()
         layout.addLayout(action_layout)
 
@@ -208,16 +200,8 @@ class EnvSectionMixin:
         return "<br>".join(parts)
 
     def _update_r_actions(self, info):
-        """按真实状态启停动作按钮，避免给出"点了必然失败"的按钮。"""
-        if not hasattr(self, 'btn_r_install'):
-            return
-        missing = list(getattr(self, '_r_missing', []) or [])
-        has_r = bool(info.get("available"))
-        self.btn_r_install.setEnabled(has_r and bool(missing))
-        self.btn_r_install.setToolTip(
-            tr("Install the missing packages into the private library")
-            if has_r else tr("No usable R runtime was found"))
-        self.btn_r_runtime.setToolTip(tr("Download a self-contained R runtime"))
+        """已移除运行时下载与装包按钮，保留空实现兼容旧调用。"""
+        return
 
     def _on_r_install_packages(self):
         self._open_r_env_dialog("packages")
@@ -567,10 +551,6 @@ class EnvSectionMixin:
             val = 1.0
         self.input_s2_rate_limit.setText(str(val))
 
-        self.input_github_token = HoverRevealLineEdit()
-        self.input_github_token.setPlaceholderText(tr("GitHub Personal Access Token (Prevents rate limiting)"))
-        self.input_github_token.setText(self.config.user_settings.get("github_token", ""))
-
         self.lbl_api_hint = QLabel()
         self.lbl_api_hint.setWordWrap(True)
         self.lbl_api_hint.setOpenExternalLinks(True)
@@ -584,7 +564,6 @@ class EnvSectionMixin:
         layout.addRow(tr("OpenAlex Key:"), self.input_openalex_api_key)
         layout.addRow(tr("S2 API Key:"), self.input_s2_api_key)
         layout.addRow(tr("S2 Rate Limit (req/s):"), self.input_s2_rate_limit)
-        layout.addRow(tr("GitHub Token:"), self.input_github_token)
 
         outer.addLayout(layout)
         outer.addWidget(self.lbl_api_hint)
@@ -605,9 +584,7 @@ class EnvSectionMixin:
         "• <b>OpenAlex:</b> Works without a key, but <span style='color:{warning};'>the daily quota is low and 429 Too Many Requests is common</span>. A <b>free</b> API key (sign in with an email, no payment) raises the daily quota 10&times;; paid plans raise it further. "
         "<a href='https://openalex.org/settings/api-key' style='color:{accent}; text-decoration:none;'>[Get OpenAlex API Key]</a><br>"
         "• <b>Semantic Scholar:</b> An API Key severely prevents '429 Too Many Requests' errors during massive literature retrieval. "
-        "<a href='https://www.semanticscholar.org/product/api' style='color:{accent}; text-decoration:none;'>[Apply for S2 Key]</a><br>"
-        "• <b>GitHub Token:</b> Increases search limits from 10/min to 30/min. "
-        "<a href='https://github.com/settings/tokens?type=beta' style='color:{accent}; text-decoration:none;'>[Generate Token]</a>"
+        "<a href='https://www.semanticscholar.org/product/api' style='color:{accent}; text-decoration:none;'>[Apply for S2 Key]</a>"
         "</div>"
     )
 

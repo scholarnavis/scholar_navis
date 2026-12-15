@@ -1797,5 +1797,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "Reject and Exit": "拒绝并退出",
         "Accept & Go to Settings": "接受并前往设置",
         "Acknowledge & Go to Settings": "已知晓并前往设置",
+        "Third-party components and open-source licenses are listed under Licenses.":
+            "第三方组件与开源许可协议详见「许可证」界面。",
     },
 }

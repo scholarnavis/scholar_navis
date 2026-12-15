@@ -155,103 +155,11 @@ class LicenseDialog(BaseDialog):
         super().__init__(parent, title="Open Source Licenses", width=800)
         self.setMinimumHeight(600)
 
-        self.PYTORCH_FULL_TEXT =\
-        """
-From PyTorch:
-
-Copyright (c) 2016-     Facebook, Inc            (Adam Paszke)
-Copyright (c) 2014-     Facebook, Inc            (Soumith Chintala)
-Copyright (c) 2011-2014 Idiap Research Institute (Ronan Collobert)
-Copyright (c) 2012-2014 Deepmind Technologies    (Koray Kavukcuoglu)
-Copyright (c) 2011-2012 NEC Laboratories America (Koray Kavukcuoglu)
-Copyright (c) 2011-2013 NYU                      (Clement Farabet)
-Copyright (c) 2006-2010 NEC Laboratories America (Ronan Collobert, Leon Bottou, Iain Melvin, Jason Weston)
-Copyright (c) 2006      Idiap Research Institute (Samy Bengio)
-Copyright (c) 2001-2004 Idiap Research Institute (Ronan Collobert, Samy Bengio, Johnny Mariethoz)
-
-From Caffe2:
-
-Copyright (c) 2016-present, Facebook Inc. All rights reserved.
-
-All contributions by Facebook:
-Copyright (c) 2016 Facebook Inc.
-
-All contributions by Google:
-Copyright (c) 2015 Google Inc.
-All rights reserved.
-
-All contributions by Yangqing Jia:
-Copyright (c) 2015 Yangqing Jia
-All rights reserved.
-
-All contributions by Kakao Brain:
-Copyright 2019-2020 Kakao Brain
-
-All contributions by Cruise LLC:
-Copyright (c) 2022 Cruise LLC.
-All rights reserved.
-
-All contributions by Tri Dao:
-Copyright (c) 2024 Tri Dao.
-All rights reserved.
-
-All contributions by Arm:
-Copyright (c) 2021, 2023-2025 Arm Limited and/or its affiliates
-
-All contributions from Caffe:
-Copyright(c) 2013, 2014, 2015, the respective contributors
-All rights reserved.
-
-All other contributions:
-Copyright(c) 2015, 2016 the respective contributors
-All rights reserved.
-
-Caffe2 uses a copyright model similar to Caffe: each contributor holds
-copyright over their contributions to Caffe2. The project versioning records
-all such contribution and copyright details. If a contributor wants to further
-mark their specific copyright on a particular contribution, they should
-indicate their copyright solely in the commit message of the change when it is
-committed.
-
-All rights reserved.
-
-Redistribution and use in source and binary forms, with or without
-modification, are permitted provided that the following conditions are met:
-
-1. Redistributions of source code must retain the above copyright
-   notice, this list of conditions and the following disclaimer.
-
-2. Redistributions in binary form must reproduce the above copyright
-   notice, this list of conditions and the following disclaimer in the
-   documentation and/or other materials provided with the distribution.
-
-3. Neither the names of Facebook, Deepmind Technologies, NYU, NEC Laboratories America
-   and IDIAP Research Institute nor the names of its contributors may be
-   used to endorse or promote products derived from this software without
-   specific prior written permission.
-
-THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
-AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
-IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
-ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE
-LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
-CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
-SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
-INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
-CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
-ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
-POSSIBILITY OF SUCH DAMAGE.
-        """
-
         # 收录口径（不是"装了什么都列"）：
         #   1. pyproject.toml 里声明的直接依赖；
-        #   2. 会随发布产物一起分发的、提供实际功能的传递依赖（纯辅助的小包不单列）；
-        #   3. 运行期需用户在本机另行安装的外部运行时 —— R 及其绘图包（见 Purpose 列）。
+        #   2. 会随发布产物一起分发的、提供实际功能的传递依赖（纯辅助的小包不单列）。
         # 许可证字段取自各发行包自带的 METADATA（License-Expression → License →
-        # "License ::" Classifier 依次回退）；R 包取自 CRAN 官方 PACKAGES 索引。
-        # Python 侧复核命令：
-        #   python -c "import importlib.metadata as m;[print(d.metadata['Name'], \
-        #     d.metadata.get('License-Expression') or d.metadata.get('License')) for d in m.distributions()]"
+        # "License ::" Classifier 依次回退）。
         self.licenses = [
             # ---- 应用与界面 ----
             ("PySide6 / Shiboken6", "LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only",
@@ -260,127 +168,67 @@ POSSIBILITY OF SUCH DAMAGE.
              "Embedded browser used by the PDF and Mermaid viewers."),
             ("PyQtDarkTheme", "MIT", "Flat dark/light theme for PySide."),
             ("Darkdetect", "BSD-3-Clause", "OS appearance detection backing the theme."),
-            # ---- 数据与 AI 栈 ----
-            ("ChromaDB", "Apache-2.0", "Embedded vector database for the knowledge base."),
-            ("Tokenizers", "Apache-2.0", "Fast tokenizer implementations."),
-            ("HuggingFace Hub", "Apache-2.0", "Model and dataset download client."),
-            ("hf-xet", "Apache-2.0", "Efficient large-file storage for Hugging Face."),
-            ("ONNX", "Apache-2.0", "Open neural network exchange format."),
-            ("ONNX Runtime", "MIT", "Cross-platform AI model accelerator."),
-            ("NumPy", "BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0",
-             "Array computing foundation for the numeric stack."),
-            ("SciPy", "BSD-3-Clause", "Scientific computing primitives."),
-            ("scikit-learn", "BSD-3-Clause", "Clustering and dimensionality reduction."),
-            ("joblib", "BSD-3-Clause", "Lightweight pipelining for NumPy workloads."),
-            ("ml_dtypes", "Apache-2.0", "NumPy dtype extensions for ML frameworks."),
-            ("SymPy / mpmath", "BSD-3-Clause", "Symbolic mathematics support."),
+            # ---- 科学计算与 AI 模型栈 ----
+            ("BioPython", "Biopython License Agreement",
+             "Tools for biological computation and sequence handling."),
+            ("LiteLLM", "MIT", "Unified interface and metadata map for LLM providers."),
+            ("OpenAI SDK", "Apache-2.0", "Client library used by compatible LLM providers."),
+            ("Google GenAI SDK", "Apache-2.0", "Native Google Gemini & Imagen/Veo SDK."),
             ("tiktoken", "MIT", "BPE tokenizer used for context budgeting."),
-            ("regex", "Apache-2.0 AND CNRI-Python", "Alternative regular expression engine."),
-            ("TQDM", "MPL-2.0 AND MIT", "Progress bars for long-running tasks."),
+            ("Langdetect", "MIT", "Language detection library port."),
             ("Jinja2 / MarkupSafe", "BSD-3-Clause", "Templating used by model configs."),
-            ("fsspec / filelock", "BSD-3-Clause / MIT", "Filesystem abstraction and locking for model caches."),
             # ---- 文档处理 ----
             ("PyMuPDF / PyMuPDF4LLM", "AGPL-3.0 or Artifex Commercial",
              "High-performance PDF parsing and text extraction."),
             ("python-docx", "MIT", "Create and update Microsoft Word .docx files."),
             ("lxml", "BSD-3-Clause", "XML/HTML parsing backend."),
-            ("BeautifulSoup4 / SoupSieve", "MIT", "Screen-scraping and CSS selector engine."),
+            ("BeautifulSoup4 / SoupSieve", "MIT", "HTML parsing and CSS selector engine."),
             ("Markdown", "BSD-3-Clause", "Markdown to HTML rendering."),
             ("Pygments", "BSD-2-Clause", "Syntax highlighting for code blocks."),
-            # ---- 科学数据与检索 ----
-            ("BioPython", "Biopython License Agreement",
-             "Tools for biological computation and sequence handling."),
-            ("NetworkX", "BSD-3-Clause", "Study of complex networks and graphs."),
-            ("Langdetect", "MIT", "Language detection library port."),
-            ("LangChain Core / Text Splitters", "MIT", "Document chunking and LLM orchestration primitives."),
-            ("LangSmith", "MIT", "Tracing and evaluation client for LangChain."),
-            ("LiteLLM", "MIT", "Unified interface for various LLM providers."),
-            ("OpenAI SDK", "Apache-2.0", "Client library used by compatible LLM providers."),
+            # ---- 网络与本地 API 服务 ----
             ("Curl-cffi", "MIT", "TLS-impersonating HTTP client for WAF-protected sources."),
-            # ---- 网络与 API 服务 ----
             ("aiohttp", "Apache-2.0 AND MIT", "Async HTTP client/server for API and search backends."),
             ("HTTPX / HTTPCore", "BSD-3-Clause", "Sync/async HTTP client stack."),
-            ("HTTPX2 / HTTPCore2", "BSD-3-Clause", "Next-generation HTTP client used by LangSmith."),
             ("truststore", "MIT", "Native system trust store verification."),
             ("requests / urllib3", "Apache-2.0 / MIT", "HTTP client with connection pooling."),
             ("certifi", "MPL-2.0", "Curated CA bundle for TLS verification."),
             ("idna / charset-normalizer", "BSD-3-Clause / MIT", "IDNA and encoding handling for HTTP."),
             ("Chardet", "LGPL-2.1", "Universal character encoding detector."),
-            ("h11", "MIT", "HTTP/1.1 protocol implementation."),
-            ("socksio", "MIT", "SOCKS proxy support for the HTTP clients."),
             ("starlette / sse-starlette", "BSD-3-Clause", "ASGI framework and server-sent events transport."),
             ("FastAPI", "MIT", "Web framework for the local API server."),
-            ("Uvicorn / uvloop / httptools", "BSD-3-Clause / MIT", "High-performance ASGI server stack."),
-            ("websockets / WebSocket-client", "BSD-3-Clause / Apache-2.0", "WebSocket transports for MCP."),
-            ("watchfiles", "MIT", "Efficient filesystem change watching."),
+            ("Uvicorn", "BSD-3-Clause", "ASGI server for the local HTTP API."),
             ("anyio / sniffio", "MIT / MIT OR Apache-2.0", "Async I/O primitives shared by HTTP stacks."),
             ("multidict / yarl / frozenlist", "Apache-2.0",
              "Data structures backing the async HTTP stack."),
-            ("aiohappyeyeballs", "PSF-2.0", "Happy-eyeballs connection racing for aiohttp."),
             ("MCP SDK", "MIT", "Model Context Protocol Python SDK."),
             ("PyJWT", "MIT", "JSON Web Token encoding and validation."),
             ("Email-validator / dnspython", "Unlicense / ISC",
              "Email syntax and deliverability validation."),
             ("Disposable-email-domains", "MIT", "Blocklist of disposable email domains."),
             ("python-multipart", "Apache-2.0", "Multipart form parsing for uploads."),
-            ("pydantic / pydantic-core / pydantic-settings", "MIT",
-             "Data validation and settings management."),
-            ("Jiter", "MIT", "Fast JSON parsing for Pydantic."),
+            ("pydantic / pydantic-core", "MIT", "Data validation and settings management."),
             ("orjson", "MPL-2.0 AND (Apache-2.0 OR MIT)", "High-performance JSON serialization."),
             ("JSONSchema / referencing / rpds-py", "MIT",
              "Schema validation for tool definitions."),
-            ("JSONPatch / JSONPointer", "BSD-3-Clause", "JSON document diffing for MCP tool schemas."),
             ("PyYAML", "MIT", "YAML parsing for configuration files."),
-            ("PyPika", "Apache-2.0", "SQL query builder used by ChromaDB."),
-            ("kubernetes", "Apache-2.0", "Kubernetes client bundled with ChromaDB."),
-            ("PostHog", "MIT", "Product analytics client (disabled by default)."),
-            ("OpenTelemetry (API / SDK / OTLP)", "Apache-2.0",
-             "Tracing and metrics for the retrieval stack."),
-            ("gRPC / protobuf / flatbuffers", "Apache-2.0 / BSD-3-Clause",
-             "RPC and serialization used by ONNX Runtime and telemetry."),
-            ("mmh3 / xxhash", "MIT / BSD-3-Clause", "Fast non-cryptographic hashing for caches."),
-            ("zstandard / pybase64 / fastuuid", "BSD-3-Clause / BSD-2-Clause",
-             "Compression, encoding and ID helpers for ChromaDB."),
             ("Cryptography", "Apache-2.0 OR BSD-3-Clause",
              "Core cryptographic recipes and primitives."),
             ("cffi / pycparser", "MIT / BSD-3-Clause", "C foreign function interface for Cryptography."),
-            ("six / python-dateutil", "MIT / BSD-3-Clause OR Apache-2.0",
-             "Compatibility helpers and date parsing."),
-            ("packaging / setuptools / build", "Apache-2.0 OR BSD-2-Clause / MIT",
-             "Version handling and build-time packaging utilities."),
-            ("uuid_utils", "BSD-3-Clause", "Fast UUID generation."),
-            ("typing_extensions / typing-inspection", "PSF-2.0 / MIT",
+            ("packaging / setuptools", "Apache-2.0 OR BSD-2-Clause / MIT",
+             "Version handling and packaging utilities."),
+            ("typing_extensions", "PSF-2.0",
              "Backported typing features for supported interpreters."),
             # ---- 桌面与系统集成 ----
             ("Psutil", "BSD-3-Clause", "Cross-platform process and system utilities."),
             ("NVIDIA-ML-PY", "BSD-3-Clause", "Python bindings for the NVIDIA Management Library."),
-            ("bcrypt / SecretStorage / jeepney / keyring", "Apache-2.0 / BSD-3-Clause / MIT",
+            ("SecretStorage / jeepney / keyring", "BSD-3-Clause / MIT",
              "OS keychain integration and credential storage."),
-            ("Rich / Typer / Click", "MIT / BSD-3-Clause", "Terminal formatting and CLI parsing for bundled tools."),
             ("Mermaid.js", "MIT", "Diagram and flowchart rendering in the document viewer."),
             # ---- 构建与发布工具（不随运行时功能被调用）----
             ("PyInstaller", "GPL-2.0 with bootloader exception",
              "Build-time only: freezes the application into a standalone binary."),
             ("Boto3 / botocore", "Apache-2.0",
              "Build-time only: publishes release artifacts to Cloudflare R2."),
-            ("python-dotenv", "BSD-3-Clause", "Build-time only: loads local release credentials."),
-            ("altgraph / pyinstaller-hooks-contrib", "MIT / Apache-2.0",
-             "Build-time only: dependency graph and hooks for PyInstaller."),
-            # ---- 外部运行时（用户本机安装，不随产物分发）----
-            ("R (Rscript)", "GPL-2.0-or-later | GPL-3.0",
-             "External runtime: statistical engine that renders the publication figures."),
-            ("ggplot2", "MIT", "External R package: core plotting grammar."),
-            ("dplyr", "MIT", "External R package: data manipulation in generated scripts."),
-            ("tidyr", "MIT", "External R package: data reshaping for plots."),
-            ("scales", "MIT", "External R package: axis and colour scale helpers."),
-            ("viridis", "MIT", "External R package: perceptually uniform colour maps."),
-            ("patchwork", "MIT", "External R package: multi-panel figure composition."),
-            ("ragg", "MIT", "External R package: anti-aliased raster graphics device."),
-            ("RColorBrewer", "Apache-2.0", "External R package: colour palettes."),
-            ("pheatmap", "GPL-2", "External R package: clustered heatmaps."),
-            ("ggpubr", "GPL (>= 2)", "External R package: publication-ready plot annotations."),
-            ("ggrepel", "GPL-3", "External R package: non-overlapping text labels."),
-            ("cowplot", "GPL-2", "External R package: figure alignment and export helpers."),
         ]
 
         self.licenses.sort(key=lambda item: item[0].lower())
@@ -433,12 +281,10 @@ POSSIBILITY OF SUCH DAMAGE.
 
         lbl_note = QLabel(
             "Components with functional impact are listed; trivial transitive glue packages are "
-            "omitted. Rows marked \u201cExternal\u201d are not bundled \u2014 the plotting engine "
-            "detects a local R / Rscript installation. Rows marked \u201cBuild-time only\u201d "
-            "contribute no runtime code, except the PyInstaller bootloader embedded in the "
-            "frozen Windows build. Some wheels additionally ship native libraries "
-            "(e.g. SciPy bundles OpenBLAS and LAPACK). Licenses are as declared by each "
-            "project's own package metadata.")
+            "omitted. Rows marked \u201cBuild-time only\u201d contribute no runtime code, except the "
+            "PyInstaller bootloader embedded in frozen builds. Full license texts for frozen "
+            "distributions are collected in THIRD_PARTY_LICENSES / LICENSES. Licenses are as "
+            "declared by each project's own package metadata.")
         lbl_note.setWordWrap(True)
         lbl_note.setStyleSheet(f"color: {self.tm.color('text_muted')}; font-size: 11px;")
         lbl_note.setAlignment(Qt.AlignLeft)
@@ -451,16 +297,6 @@ POSSIBILITY OF SUCH DAMAGE.
 
         self.add_button("Close", self.accept, is_primary=True)
         self._apply_theme()
-
-    def _show_pytorch_license(self):
-        dlg = StandardDialog(
-            self,
-            title="PyTorch / Caffe2 License",
-            message=self.PYTORCH_FULL_TEXT
-        )
-
-        dlg.setFixedWidth(600)
-        dlg.exec()
 
     def _apply_theme(self):
         super()._apply_theme()

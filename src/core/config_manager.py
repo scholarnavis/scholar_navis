@@ -322,7 +322,6 @@ class ConfigManager:
             "openalex_api_key": "",
             "s2_api_key": "",
             "s2_rate_limit": "1.0",
-            "github_token": "",
             "quick_trans_markdown": True,
             "trans_source_lang": "Auto Detect",
             "trans_target_lang": "English",
@@ -675,7 +674,6 @@ class ConfigManager:
         os.environ["NCBI_API_KEY"] = self.user_settings.get("ncbi_api_key", "")
         os.environ["OPENALEX_API_KEY"] = self.user_settings.get("openalex_api_key", "")
         os.environ["S2_API_KEY"] = self.user_settings.get("s2_api_key", "")
-        os.environ["GITHUB_TOKEN"] = self.user_settings.get("github_token", "")
 
 
     def toggle_mcp_tag(self, tag: str, is_checked: bool):

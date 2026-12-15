@@ -7,12 +7,12 @@ import urllib.parse
 from typing import Literal
 
 from src.core.academic.base import (
-    logger, mcp_request, simple_retry, global_rate_limiter, github_token,
+    logger, mcp_request, simple_retry, global_rate_limiter,
 )
 
 __all__ = [
     "fetch_webpage_content", "search_web",
-    "fetch_wikipedia_summary", "search_github_repos",
+    "fetch_wikipedia_summary",
 ]
 
 
@@ -201,60 +201,5 @@ def fetch_wikipedia_summary(query: str, language: str = "en") -> str:
                 "url": f"https://{language}.wikipedia.org/wiki/{urllib.parse.quote(page.get('title', ''))}"
             }]
         }, ensure_ascii=False)
-    except Exception as e:
-        return json.dumps({"status": "error", "message": str(e)})
-
-
-@simple_retry(max_attempts=2, delay=1)
-def search_github_repos(query: str, max_results: int = 5) -> str:
-    """
-    Search GitHub for reproducible bioinformatics tools and pipelines.
-
-    Helps researchers discover open-source software, analysis pipelines, and
-    algorithm implementations for multi-omics data. Results include license,
-    last-updated time, and open-issues counts so users can judge maintenance
-    status and citability.
-    """
-    logger.info(f"Task: GitHub Repo Search | Query: '{query}' | max_results: {max_results}")
-
-    github_rph = 4900 if github_token else 50
-    global_rate_limiter.acquire("github", rph=github_rph)
-
-    try:
-        url = "https://api.github.com/search/repositories"
-        params = {"q": query, "sort": "stars", "order": "desc", "per_page": max_results}
-        headers = {"Accept": "application/vnd.github.v3+json",
-                   "Authorization": f"Bearer {github_token}" if github_token else ""}
-        res = mcp_request("GET", url, params=params, headers=headers, timeout=10)
-        res.raise_for_status()
-
-        results = []
-        for r in res.json().get("items", []) or []:
-            if not isinstance(r, dict):
-                continue
-            license_obj = r.get("license") or {}
-            license_name = license_obj.get("spdx_id", "") if isinstance(license_obj, dict) else ""
-            topics = r.get("topics", []) or []
-            results.append({
-                "name": r.get("full_name", ""),
-                "description": r.get("description", "No description"),
-                "url": r.get("html_url", ""),
-                "stars": r.get("stargazers_count", 0),
-                "language": r.get("language", "Unknown"),
-                "license": license_name or "Not specified",
-                "topics": topics if isinstance(topics, list) else [],
-                "open_issues": r.get("open_issues_count", 0),
-                "last_updated": (r.get("updated_at", "") or "")[:10],
-                "reproducibility_note": (
-                    "License present; suitable for citation." if license_name
-                    else "No license detected; verify before reuse."
-                ),
-            })
-
-        if not results:
-            return json.dumps({"status": "success", "results": [],
-                               "message": f"No repositories found for '{query}'."})
-
-        return json.dumps({"status": "success", "results": results}, ensure_ascii=False)
     except Exception as e:
         return json.dumps({"status": "error", "message": str(e)})

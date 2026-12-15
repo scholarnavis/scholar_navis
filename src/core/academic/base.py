@@ -25,7 +25,7 @@ from src.core.network_worker import setup_global_network_env, create_robust_sess
 __all__ = [
     "UdpJsonHandler", "logger", "ConfigManager", "BASE_DIR",
     "get_setting_or_env", "ncbi_email", "ncbi_api_key", "openalex_api_key",
-    "s2_api_key", "github_token", "is_ncbi_email_valid", "is_ncbi_enabled",
+    "s2_api_key", "is_ncbi_email_valid", "is_ncbi_enabled",
     "WORKSPACE_DIR", "mcp_request", "simple_retry",
     "global_rate_limiter", "GlobalRateLimiter", "create_robust_session",
     "Entrez",
@@ -81,7 +81,6 @@ ncbi_email = get_setting_or_env("ncbi_email", "NCBI_API_EMAIL")
 ncbi_api_key = get_setting_or_env("ncbi_api_key", "NCBI_API_KEY")
 openalex_api_key = get_setting_or_env("openalex_api_key", "OPENALEX_API_KEY")
 s2_api_key = get_setting_or_env("s2_api_key", "S2_API_KEY")
-github_token = get_setting_or_env("github_token", "GITHUB_TOKEN")
 
 _EMAIL_VALID_CACHE = None
 def is_ncbi_email_valid():
@@ -115,7 +114,6 @@ if ncbi_email: logger.info("Using NCBI Email.")
 if ncbi_api_key: logger.info("Using NCBI API Key.")
 if openalex_api_key: logger.info("Using OpenALEX API Key.")
 if s2_api_key: logger.info("Using S2 API Key.")
-if github_token: logger.info("Using GitHub Token.")
 
 
 WORKSPACE_DIR = os.path.join(BASE_DIR, 'tools',"mcp")

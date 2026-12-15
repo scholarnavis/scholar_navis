@@ -703,7 +703,7 @@ class ChatInputContainer(QFrame):
                     for t in match.group(1).split(","):
                         # R 可视化（Visualization）是默认内置能力、始终可用，不再作为
                         # 可勾选的独立技能出现在筛选列表里（是否画图由模型自行判断）。
-                        if t.strip().lower() == "visualization":
+                        if t.strip().lower() in ("visualization", "bioinformatics"):
                             continue
                         tags.add(f"[ACADEMIC] {t.strip().title()}")
 
@@ -750,11 +750,12 @@ class ChatInputContainer(QFrame):
 
             self.menu_container = MenuContainerWidget()
             self.menu_layout = QVBoxLayout(self.menu_container)
-            self.menu_layout.setContentsMargins(6, 6, 6, 6)
-            self.menu_layout.setSpacing(4)
+            self.menu_layout.setContentsMargins(8, 6, 8, 6)
+            self.menu_layout.setSpacing(2)
 
             for tag in available_tags:
-                chk = QCheckBox(f"  {tag}")
+                display_label = tag.replace("[ACADEMIC]", "", 1).strip() if tag.startswith("[ACADEMIC]") else tag
+                chk = QCheckBox(f"  {display_label}")
                 chk.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
                 chk.setChecked(tag not in deselected_tags)
                 chk.setCursor(Qt.PointingHandCursor)

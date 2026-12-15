@@ -199,7 +199,6 @@ class SettingsTool(EnvSectionMixin, McpSectionMixin, LlmSectionMixin,
         self.input_openalex_api_key.textChanged.connect(self._mark_unsaved)
         self.input_s2_api_key.textChanged.connect(self._mark_unsaved)
         self.input_s2_rate_limit.textChanged.connect(self._mark_unsaved)
-        self.input_github_token.textChanged.connect(self._mark_unsaved)
         self.combo_proxy_mode.currentIndexChanged.connect(self._mark_unsaved)
         self.input_proxy.textChanged.connect(self._mark_unsaved)
         self.chk_journal_proxy.toggled.connect(self._mark_unsaved)
@@ -412,7 +411,6 @@ class SettingsTool(EnvSectionMixin, McpSectionMixin, LlmSectionMixin,
         self.input_ncbi_api_key.setText(self.config.user_settings.get("ncbi_api_key", ""))
         self.input_openalex_api_key.setText(self.config.user_settings.get("openalex_api_key", ""))
         self.input_s2_api_key.setText(self.config.user_settings.get("s2_api_key", ""))
-        self.input_github_token.setText(self.config.user_settings.get("github_token", ""))
         self.input_s2_rate_limit.setText(str(self.config.user_settings.get("s2_rate_limit", 1.0)))
 
         self.combo_proxy_mode.setCurrentIndex(

@@ -1,7 +1,7 @@
 """Academic agent tool pool, split from the former academic_agent.py monolith."""
 from src.core.academic.base import (
     UdpJsonHandler, logger, get_setting_or_env,
-    ncbi_email, ncbi_api_key, openalex_api_key, s2_api_key, github_token,
+    ncbi_email, ncbi_api_key, openalex_api_key, s2_api_key,
     is_ncbi_email_valid, is_ncbi_enabled, WORKSPACE_DIR, mcp_request, simple_retry,
 )
 from src.core.academic.literature import (
@@ -20,13 +20,12 @@ from src.core.academic.bio_databases import (
     query_ensembl_database,
 )
 from src.core.academic.web_tools import (
-    fetch_webpage_content, search_web, fetch_wikipedia_summary, search_github_repos,
+    fetch_webpage_content, search_web, fetch_wikipedia_summary,
 )
-from src.core.academic.plotting import plot_chart
 
 __all__ = [
     "UdpJsonHandler", "logger", "get_setting_or_env",
-    "ncbi_email", "ncbi_api_key", "openalex_api_key", "s2_api_key", "github_token",
+    "ncbi_email", "ncbi_api_key", "openalex_api_key", "s2_api_key",
     "is_ncbi_email_valid", "is_ncbi_enabled", "WORKSPACE_DIR",
     "mcp_request", "simple_retry",
     "search_academic_literature", "traverse_citation_graph",
@@ -38,6 +37,5 @@ __all__ = [
     "fetch_alphafold_structure", "query_pdb_structure", "query_metabolite_database",
     "analyze_systems_network", "query_plant_multiomics", "search_jaspar_motifs",
     "query_ensembl_database",
-    "fetch_webpage_content", "search_web", "fetch_wikipedia_summary", "search_github_repos",
-    "plot_chart",
+    "fetch_webpage_content", "search_web", "fetch_wikipedia_summary",
 ]
