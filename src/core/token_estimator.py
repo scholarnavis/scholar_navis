@@ -479,21 +479,26 @@ def _clear_vision_static_cache() -> None:
 
 
 def _seed_model_map_path() -> str:
-    """PyInstaller 打包时随包携带的 LiteLLM 元数据种子。
+    """打包与源码共用的随包 LiteLLM 元数据种子路径。
 
-    冻结产物里可写数据在 exe 同级目录，而 --add-data 落在 ``_MEIPASS``；
-    两者不是同一个 scholar_workspace，所以单独查资源根目录。
+    优先查找冻结产物 ``scholar_workspace/``（打包时可抓最新表覆盖），再回落
+    仓库内随代码分发的 ``src/core/data/``（源码包与 PyInstaller 兜底）。
     """
     try:
         from src.core.platform_env import app_resource_root
-        root = os.path.join(app_resource_root(), "scholar_workspace")
+        res_root = app_resource_root()
+        search_roots = (
+            os.path.join(res_root, "scholar_workspace"),
+            os.path.join(res_root, "src", "core", "data"),
+        )
         # v2 是完整表（含生图/视频/视觉）；旧名的 v1 只含带窗口的条目，仅作兼容兜底。
-        for name in ("litellm_model_cost_v2.json", "litellm_model_cost.json"):
-            path = os.path.join(root, name)
-            if os.path.abspath(path) == os.path.abspath(_LITELLM_MODEL_MAP_CACHE):
-                continue
-            if os.path.isfile(path):
-                return path
+        for root in search_roots:
+            for name in ("litellm_model_cost_v2.json", "litellm_model_cost.json"):
+                path = os.path.join(root, name)
+                if os.path.abspath(path) == os.path.abspath(_LITELLM_MODEL_MAP_CACHE):
+                    continue
+                if os.path.isfile(path):
+                    return path
         return ""
     except Exception:
         return ""

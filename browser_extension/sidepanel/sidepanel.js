@@ -65,6 +65,7 @@ const els = {
   btnAcceptPrivacy: document.getElementById('btnAcceptPrivacy'),
   chatView: document.getElementById('chatView'),
   settingsView: document.getElementById('settingsView'),
+  aboutView: document.getElementById('aboutView'),
   pageDomain: document.getElementById('pageDomain'),
   chipMenus: document.getElementById('chipMenus'),
   chipForms: document.getElementById('chipForms'),
@@ -105,15 +106,16 @@ const els = {
   panelGemini: document.getElementById('panelGemini'),
   cfgScholarUrl: document.getElementById('cfgScholarUrl'),
   cfgScholarKey: document.getElementById('cfgScholarKey'),
-  cfgScholarProvider: document.getElementById('cfgScholarProvider'),
-  cfgScholarModel: document.getElementById('cfgScholarModel'),
   cfgOpenaiUrl: document.getElementById('cfgOpenaiUrl'),
   cfgOpenaiKey: document.getElementById('cfgOpenaiKey'),
   cfgOpenaiModel: document.getElementById('cfgOpenaiModel'),
   cfgGeminiUrl: document.getElementById('cfgGeminiUrl'),
   cfgGeminiKey: document.getElementById('cfgGeminiKey'),
   cfgGeminiModel: document.getElementById('cfgGeminiModel'),
+  btnOpenAbout: document.getElementById('btnOpenAbout'),
+  btnCloseAbout: document.getElementById('btnCloseAbout'),
   btnViewPrivacy: document.getElementById('btnViewPrivacy'),
+  btnViewPrivacyFromAbout: document.getElementById('btnViewPrivacyFromAbout'),
   aboutVersion: document.getElementById('aboutVersion'),
   btnTestConn: document.getElementById('btnTestConn'),
   btnSaveSettings: document.getElementById('btnSaveSettings'),
@@ -217,6 +219,7 @@ function showView(viewName) {
   els.privacyView?.classList.toggle('hidden', viewName !== 'privacy');
   els.chatView?.classList.toggle('hidden', viewName !== 'chat');
   els.settingsView?.classList.toggle('hidden', viewName !== 'settings');
+  els.aboutView?.classList.toggle('hidden', viewName !== 'about');
   if (els.btnPrivacyBack) {
     els.btnPrivacyBack.classList.toggle('hidden', !state.privacyAccepted);
   }
@@ -1418,8 +1421,8 @@ function readSettingsForm() {
     backend: els.cfgBackend.value,
     scholarBaseUrl: els.cfgScholarUrl.value.trim() || DEFAULT_LLM_SETTINGS.scholarBaseUrl,
     scholarApiKey: els.cfgScholarKey.value.trim(),
-    scholarProviderId: els.cfgScholarProvider.value,
-    scholarModel: els.cfgScholarModel.value.trim(),
+    scholarProviderId: '',
+    scholarModel: '',
     openaiBaseUrl: els.cfgOpenaiUrl.value.trim() || DEFAULT_LLM_SETTINGS.openaiBaseUrl,
     openaiApiKey: els.cfgOpenaiKey.value.trim(),
     openaiModel: els.cfgOpenaiModel.value.trim() || DEFAULT_LLM_SETTINGS.openaiModel,
@@ -1433,23 +1436,6 @@ function populateSettingsForm(cfg) {
   els.cfgBackend.value = cfg.backend || 'scholar_navis';
   els.cfgScholarUrl.value = cfg.scholarBaseUrl || DEFAULT_LLM_SETTINGS.scholarBaseUrl;
   els.cfgScholarKey.value = cfg.scholarApiKey || '';
-  els.cfgScholarModel.value = cfg.scholarModel || '';
-  if (cfg.scholarProviderId) {
-    const existing = Array.from(els.cfgScholarProvider.options).find(
-      (o) => o.value === cfg.scholarProviderId
-    );
-    if (!existing) {
-      const opt = document.createElement('option');
-      opt.value = cfg.scholarProviderId;
-      opt.textContent = cfg.scholarProviderId;
-      opt.selected = true;
-      els.cfgScholarProvider.appendChild(opt);
-    } else {
-      existing.selected = true;
-    }
-  } else {
-    els.cfgScholarProvider.value = '';
-  }
   els.cfgOpenaiUrl.value = cfg.openaiBaseUrl || DEFAULT_LLM_SETTINGS.openaiBaseUrl;
   els.cfgOpenaiKey.value = cfg.openaiApiKey || '';
   els.cfgOpenaiModel.value = cfg.openaiModel || DEFAULT_LLM_SETTINGS.openaiModel;
@@ -2434,8 +2420,18 @@ els.btnQuickLang?.addEventListener('click', () => {
 els.cfgLanguage?.addEventListener('change', () => {
   applyLanguage(els.cfgLanguage.value);
 });
+els.btnOpenAbout?.addEventListener('click', () => {
+  showView('about');
+});
+els.btnCloseAbout?.addEventListener('click', () => {
+  showView('settings');
+});
 els.btnViewPrivacy?.addEventListener('click', () => {
   state.privacyReturnView = 'settings';
+  showView('privacy');
+});
+els.btnViewPrivacyFromAbout?.addEventListener('click', () => {
+  state.privacyReturnView = 'about';
   showView('privacy');
 });
 
@@ -2642,26 +2638,7 @@ els.btnTestConn.addEventListener('click', async () => {
   els.settingsStatus.className = 'settings-status ok';
   els.settingsStatus.textContent = info.message;
 
-  if (info.backend === 'scholar_navis' && Array.isArray(info.providers)) {
-    els.cfgScholarProvider.replaceChildren();
-    const defOpt = document.createElement('option');
-    defOpt.value = '';
-    defOpt.textContent = msg('opt_default_provider');
-    els.cfgScholarProvider.appendChild(defOpt);
-
-    for (const p of info.providers) {
-      const opt = document.createElement('option');
-      opt.value = p.id;
-      opt.textContent = `${p.name}${p.is_active ? msg('provider_active_suffix') : ''}`;
-      els.cfgScholarProvider.appendChild(opt);
-    }
-    if (cfg.scholarProviderId) {
-      els.cfgScholarProvider.value = cfg.scholarProviderId;
-    }
-    if (info.activeProvider && !els.cfgScholarModel.value.trim()) {
-      els.cfgScholarModel.value = info.activeProvider.current_model || '';
-    }
-  } else if (Array.isArray(info.models) && info.models.length > 0) {
+  if (info.backend !== 'scholar_navis' && Array.isArray(info.models) && info.models.length > 0) {
     if (info.backend === 'openai' && !els.cfgOpenaiModel.value.trim()) {
       els.cfgOpenaiModel.value = info.models[0];
     } else if (info.backend === 'gemini' && !els.cfgGeminiModel.value.trim()) {

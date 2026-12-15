@@ -168,13 +168,6 @@ class LlmSectionMixin:
             "Leave empty to use the provider's default."))
         capacity_layout = QHBoxLayout()
         capacity_layout.setContentsMargins(0, 0, 0, 0)
-        self.btn_detect_context = QPushButton(tr("Detect"))
-        self.btn_detect_context.setCursor(Qt.PointingHandCursor)
-        self.btn_detect_context.setToolTip(tr(
-            "Ask the provider's /models metadata for the context window and max "
-            "output tokens; fall back to LiteLLM's table when the provider does "
-            "not expose them."))
-        self.btn_detect_context.clicked.connect(self._detect_model_limits)
         self.btn_refresh_models = QPushButton(tr("Update"))
         self.btn_refresh_models.setCursor(Qt.PointingHandCursor)
         self.btn_refresh_models.setToolTip(tr(
@@ -185,7 +178,6 @@ class LlmSectionMixin:
         capacity_layout.addWidget(self.input_llm_context_window, stretch=1)
         capacity_layout.addWidget(QLabel(tr("Max Output:")))
         capacity_layout.addWidget(self.input_llm_max_output, stretch=1)
-        capacity_layout.addWidget(self.btn_detect_context)
 
         model_layout = QHBoxLayout()
         # 模型列表动辄几百条：弹层内搜索 + 限高，避免铺满整屏。
@@ -496,8 +488,17 @@ class LlmSectionMixin:
         self.input_llm_name.setText(conf.get("name", ""))
         self.input_llm_url.setText(conf.get("base_url", ""))
         self.input_llm_key.setText(conf.get("api_key", ""))
-        self.input_llm_context_window.setText(str(conf.get("context_window") or ""))
-        self.input_llm_max_output.setText(str(conf.get("max_output_tokens") or ""))
+        ctx_val = conf.get("context_window") or 0
+        out_val = conf.get("max_output_tokens") or 0
+        if (not ctx_val or not out_val) and conf.get("model_name"):
+            from src.core.token_estimator import _static_context_window, litellm_max_output
+            m_name = str(conf.get("model_name") or "").strip()
+            if not ctx_val:
+                ctx_val = _static_context_window(m_name)
+            if not out_val:
+                out_val = litellm_max_output(m_name)
+        self.input_llm_context_window.setText(str(ctx_val) if ctx_val else "")
+        self.input_llm_max_output.setText(str(out_val) if out_val else "")
 
         is_gemini = self._is_current_llm_gemini(conf)
         gen_params = sanitize_generation_params(conf.get("generation_params"), include_gemini=True)
@@ -603,6 +604,11 @@ class LlmSectionMixin:
             self._update_model_meta_label()
             self._refresh_model_capabilities()
             self._refresh_media_caps_summary()
+            if count > 0 and hasattr(self, "_autofill_model_limits_from_litellm"):
+                cur_m = self._current_real_model_name()
+                if cur_m and (not self.input_llm_context_window.text().strip()
+                              or not self.input_llm_max_output.text().strip()):
+                    self._autofill_model_limits_from_litellm(cur_m)
 
         QTimer.singleShot(200, poll)
 

@@ -360,72 +360,10 @@ class MainWindow(QMainWindow):
                     pass
 
     def perform_startup_checks(self):
-        self.show_mandatory_disclaimer()
+        return self.check_first_run()
 
     def show_mandatory_disclaimer(self):
-        cfg = ConfigManager()
-        if not cfg.user_settings.get("agreement_accepted", False):
-            tm = ThemeManager()
-            dlg = BaseDialog(self, title="Terms of Service & AI Disclaimer", width=600)
-            # 强化弹窗置顶与模态
-            dlg.setWindowFlags(dlg.windowFlags() | Qt.WindowStaysOnTopHint)
-            dlg.footer_widget.setVisible(False)
-
-            disclaimer_html = f"""
-                            <div style="font-family: {tm.font_family()}; color: {tm.color('text_main')}; line-height: 1.6;">
-                                <h2 style="color: {tm.color('danger')}; text-align: center; margin-bottom: 20px;">
-                                    Important AI Usage Disclaimer
-                                </h2>
-
-                                <p><b>1. Accuracy & Hallucinations:</b><br>
-                                Scholar Navis utilizes Large Language Models. <b>AI-generated content may contain inaccuracies or hallucinations</b>, even with RAG and MCP tools.</p>
-
-                                <p><b>2. Mandatory Verification:</b><br>
-                                Users must manually verify all information via the <b>provided citations and source links</b>. Do not rely solely on AI summaries.</p>
-
-                                <p><b>3. Responsibility:</b><br>
-                                The developers are not liable for any research errors or academic misconduct resulting from the use of this software.</p>
-
-                                <hr style="border: 0; border-top: 1px solid {tm.color('border')}; margin: 20px 0;">
-
-                                <p style="text-align: center; font-weight: {strong_weight_css()}; color: {tm.color('accent')};">
-                                    Accepting these terms is required to use the software.
-                                </p>
-                            </div>
-                        """
-
-            lbl = QLabel(disclaimer_html)
-            lbl.setWordWrap(True)
-            lbl.setTextFormat(Qt.RichText)
-            lbl.setStyleSheet("background: transparent; border: none;")
-            dlg.content_layout.addWidget(lbl)
-
-            btn_box = QHBoxLayout()
-            btn_reject = QPushButton("Reject and Exit")
-            btn_accept = QPushButton("Accept and Continue")
-
-            # 样式美化
-            btn_accept.setStyleSheet(
-                f"background-color: {tm.color('accent')}; color: white; font-weight: {strong_weight_css()}; height: 36px;")
-            btn_reject.setStyleSheet(
-                f"background-color: {tm.color('btn_bg')}; color: {tm.color('text_muted')}; height: 36px;")
-
-            btn_box.addWidget(btn_reject)
-            btn_box.addWidget(btn_accept)
-            dlg.content_layout.addLayout(btn_box)
-
-            # 绑定逻辑
-            btn_accept.clicked.connect(dlg.accept)
-            btn_reject.clicked.connect(dlg.reject)
-
-            if dlg.exec():  # 用户点击接受
-                cfg.user_settings.update({"agreement_accepted": True})
-                cfg.save_settings()
-                return True
-            else:  # 用户拒绝或直接关闭窗口
-                QApplication.quit()
-                sys.exit(0)
-        return True
+        return self.check_first_run()
 
     def route_to_chat(self, context_text, prompt_text=""):
         chat_index = 0  # Library Manager 下线后 ChatTool 在侧边栏的索引是 0
@@ -612,80 +550,99 @@ class MainWindow(QMainWindow):
         self.sidebar.setCurrentRow(2)
 
     def check_first_run(self):
+        if getattr(self, "_welcome_checked", False):
+            return False
+        self._welcome_checked = True
         cfg = ConfigManager()
-        if cfg.user_settings.get("is_first_run", True):
+        needs_agreement = not cfg.user_settings.get("agreement_accepted", False)
+        is_first = bool(cfg.user_settings.get("is_first_run", True))
+        if needs_agreement or is_first:
             return self.show_welcome_dialog(mark_seen=True)
         return False
 
     def show_welcome_dialog(self, *, mark_seen: bool = False) -> bool:
         cfg = ConfigManager()
         tm = ThemeManager()
+        requires_agreement = mark_seen and not cfg.user_settings.get("agreement_accepted", False)
 
-        dlg = BaseDialog(self, title="Welcome to Scholar Navis", width=580)
+        dlg = BaseDialog(self, title=tr("Welcome to Scholar Navis"), width=620)
         dlg.setWindowFlags(dlg.windowFlags() | Qt.WindowStaysOnTopHint)
         dlg.footer_widget.setVisible(False)
 
         welcome_html = f"""
-                    <div style="font-family: {tm.font_family()}; font-size: 14px; color: {tm.color('text_main')}; line-height: 1.6;">
-                        <h2 style="color: {tm.color('title_blue')}; margin-top: 5px; margin-bottom: 12px; font-weight: {title_weight_css()}; letter-spacing: 0.5px;">
-                            Your AI-Powered Research Assistant
-                        </h2>
-                        <p style="margin-top: 0; color: {tm.color('text_main')};">
-                            Welcome! Scholar Navis is designed to streamline your literature review, data analysis, and academic writing processes.
-                        </p>
+            <div style="font-family: {tm.font_family()}; font-size: 13.5px; color: {tm.color('text_main')}; line-height: 1.55;">
+                <h2 style="color: {tm.color('title_blue')}; margin-top: 2px; margin-bottom: 8px; font-weight: {title_weight_css()}; letter-spacing: 0.4px;">
+                    {tr("Your AI-Powered Research Assistant")}
+                </h2>
+                <p style="margin-top: 0; color: {tm.color('text_main')};">
+                    {tr("Welcome! Scholar Navis is designed to streamline your literature review, data analysis, and academic writing processes.")}
+                </p>
 
-                        <div style="background-color: {tm.color('bg_input')}; border-left: 4px solid {tm.color('warning')}; padding: 12px 16px; margin: 15px 0; border-radius: 4px;">
-                            <b style="color: {tm.color('warning')}; font-size: 14px;">🌐 Global Network Connectivity</b><br>
-                            <span style="font-size: 13px; color: {tm.color('text_muted')}; display: inline-block; margin-top: 4px;">
-                            To fully utilize AI models, fetch literature, and track global preprints, please ensure your device has unrestricted access to the global internet for the best possible experience.
-                            </span>
-                        </div>
+                <div style="background-color: {tm.color('bg_input')}; border-left: 4px solid {tm.color('danger')}; padding: 10px 14px; margin: 10px 0; border-radius: 4px;">
+                    <b style="color: {tm.color('danger')}; font-size: 13.5px;">{tr("Important AI Usage Disclaimer")}</b><br>
+                    <span style="font-size: 12.5px; color: {tm.color('text_muted')}; display: inline-block; margin-top: 4px;">
+                    • <b>{tr("Accuracy & Hallucinations:")}</b> {tr("AI-generated content may contain inaccuracies or hallucinations, even with RAG and MCP tools.")}<br>
+                    • <b>{tr("Mandatory Verification:")}</b> {tr("Users must manually verify all information via the provided citations and source links.")}<br>
+                    • <b>{tr("Responsibility:")}</b> {tr("Developers are not liable for any research errors or academic misconduct resulting from the use of this software.")}
+                    </span>
+                </div>
 
-                        <div style="background-color: {tm.color('bg_input')}; border-left: 4px solid {tm.color('danger')}; padding: 12px 16px; margin: 15px 0; border-radius: 4px;">
-                            <b style="color: {tm.color('danger')}; font-size: 14px;">🛡️ Security Notice</b><br>
-                            <span style="font-size: 13px; color: {tm.color('text_muted')}; display: inline-block; margin-top: 4px;">
-                            To ensure the absolute security of your academic data and system integrity, please make sure you are using a version downloaded directly from our official website. We are not responsible for any security breaches caused by unauthorized third-party distributions.
-                            </span>
-                        </div>
+                <div style="background-color: {tm.color('bg_input')}; border-left: 4px solid {tm.color('warning')}; padding: 10px 14px; margin: 10px 0; border-radius: 4px;">
+                    <b style="color: {tm.color('warning')}; font-size: 13.5px;">{tr("Global Network Connectivity & Official Security")}</b><br>
+                    <span style="font-size: 12.5px; color: {tm.color('text_muted')}; display: inline-block; margin-top: 4px;">
+                    {tr("Ensure unrestricted internet access for AI models and literature APIs, and verify you downloaded Scholar Navis from the official source.")}
+                    </span>
+                </div>
 
-                        <div style="background-color: {tm.color('bg_input')}; border-left: 4px solid {tm.color('success')}; padding: 12px 16px; margin: 15px 0; border-radius: 4px;">
-                            <b style="color: {tm.color('success')}; font-size: 14px;">🔑 API Keys & Rate Limits</b><br>
-                            <span style="font-size: 13px; color: {tm.color('text_muted')}; display: inline-block; margin-top: 4px;">
-                            NCBI PubMed and Semantic Scholar tools can function without API keys, but will be subject to strict rate limits. We strongly recommend configuring your free API keys in the settings for optimal performance and to avoid request timeouts.
-                            </span>
-                        </div>
+                <div style="background-color: {tm.color('bg_input')}; border-left: 4px solid {tm.color('success')}; padding: 10px 14px; margin: 10px 0; border-radius: 4px;">
+                    <b style="color: {tm.color('success')}; font-size: 13.5px;">{tr("API Keys & Rate Limits")}</b><br>
+                    <span style="font-size: 12.5px; color: {tm.color('text_muted')}; display: inline-block; margin-top: 4px;">
+                    {tr("NCBI PubMed and Semantic Scholar tools work without API keys under strict rate limits. Configuring free API keys in Global Settings is strongly recommended.")}
+                    </span>
+                </div>
 
-                        <p style="font-size: 13px; color: {tm.color('text_muted')}; text-align: center; margin-top: 20px;">
-                            <i style="color: {tm.color('accent')};">Please proceed to <b>Global Settings</b> to configure your AI models, API keys, and network proxy.</i>
-                        </p>
-                    </div>
-                    """
+                <p style="font-size: 12.5px; color: {tm.color('accent')}; text-align: center; margin-top: 12px; font-weight: {strong_weight_css()};">
+                    {tr("Accepting these terms is required to use the software. Please proceed to Global Settings to configure your AI models and API keys.")}
+                </p>
+            </div>
+        """
 
         lbl_desc = QLabel(welcome_html)
         lbl_desc.setWordWrap(True)
         lbl_desc.setTextFormat(Qt.RichText)
         dlg.content_layout.addWidget(lbl_desc)
 
-        btn_save = QPushButton("Acknowledge & Go to Settings")
-        btn_save.setFixedSize(280, 42)
+        btn_reject = QPushButton(tr("Reject and Exit") if requires_agreement else tr("Close"))
+        btn_reject.setFixedHeight(38)
+        btn_reject.setCursor(Qt.PointingHandCursor)
+        btn_reject.setStyleSheet(
+            f"background-color: {tm.color('btn_bg')}; color: {tm.color('text_muted')}; border-radius: 6px; padding: 0 18px;"
+        )
+        btn_reject.clicked.connect(dlg.reject)
+
+        btn_save = QPushButton(tr("Accept & Go to Settings") if requires_agreement else tr("Acknowledge & Go to Settings"))
+        btn_save.setFixedHeight(38)
         btn_save.setCursor(Qt.PointingHandCursor)
         btn_save.setStyleSheet(f"""
-            QPushButton {{ 
-                background-color: {tm.color('accent')}; 
-                color: {tm.color('bg_main')}; 
-                border-radius: 6px; 
-                font-weight: {strong_weight_css()}; 
-                font-size: 14px; 
+            QPushButton {{
+                background-color: {tm.color('accent')};
+                color: {tm.color('bg_main')};
+                border-radius: 6px;
+                font-weight: {strong_weight_css()};
+                font-size: 13.5px;
+                padding: 0 22px;
                 border: none;
-            }} 
-            QPushButton:hover {{ 
-                background-color: {tm.color('accent_hover')}; 
+            }}
+            QPushButton:hover {{
+                background-color: {tm.color('accent_hover')};
             }}
         """)
         btn_save.clicked.connect(dlg.accept)
 
         btn_layout = QHBoxLayout()
         btn_layout.addStretch()
+        btn_layout.addWidget(btn_reject)
+        btn_layout.addSpacing(10)
         btn_layout.addWidget(btn_save)
         btn_layout.addStretch()
         dlg.content_layout.addLayout(btn_layout)
@@ -693,9 +650,13 @@ class MainWindow(QMainWindow):
         if dlg.exec():
             if mark_seen:
                 cfg.user_settings.update({
-                    "is_first_run": False
+                    "agreement_accepted": True,
+                    "is_first_run": False,
                 })
                 cfg.save_settings()
             self._jump_to_settings()
             return True
+        if requires_agreement:
+            QApplication.quit()
+            sys.exit(0)
         return False

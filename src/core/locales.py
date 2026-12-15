@@ -1771,5 +1771,31 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "Search in document (Enter to find next)...": "在文档中搜索（按回车查找下一个）…",
         "Prev": "上一个",
         "Next": "下一个",
+        # ---- Unified Welcome & Disclaimer Dialog ----
+        "Welcome to Scholar Navis": "欢迎使用 Scholar Navis",
+        "Your AI-Powered Research Assistant": "您的 AI 驱动学术研究助手",
+        "Welcome! Scholar Navis is designed to streamline your literature review, data analysis, and academic writing processes.":
+            "欢迎！Scholar Navis 致力于简化您的文献检索、数据分析与学术写作流程。",
+        "Important AI Usage Disclaimer": "重要 AI 使用免责声明",
+        "Accuracy & Hallucinations:": "准确性与幻觉风险：",
+        "AI-generated content may contain inaccuracies or hallucinations, even with RAG and MCP tools.":
+            "即使结合了 RAG 与 MCP 工具，AI 生成的内容仍可能存在不准确或幻觉。",
+        "Mandatory Verification:": "必须人工核验：",
+        "Users must manually verify all information via the provided citations and source links.":
+            "用户必须通过提供的引文与来源链接自行核验所有信息，切勿仅依赖 AI 摘要。",
+        "Responsibility:": "责任声明：",
+        "Developers are not liable for any research errors or academic misconduct resulting from the use of this software.":
+            "开发者不对因使用本软件而导致的任何研究失误或学术不端承担责任。",
+        "Global Network Connectivity & Official Security": "网络连通性与官方安全提示",
+        "Ensure unrestricted internet access for AI models and literature APIs, and verify you downloaded Scholar Navis from the official source.":
+            "请确保设备能够顺畅访问 AI 模型与学术检索接口，并确认您从官方渠道下载本软件以保障数据安全。",
+        "API Keys & Rate Limits": "API 密钥与速率限制",
+        "NCBI PubMed and Semantic Scholar tools work without API keys under strict rate limits. Configuring free API keys in Global Settings is strongly recommended.":
+            "NCBI PubMed 与 Semantic Scholar 在未填密钥时也可使用但受严格限流，强烈建议前往「全局设置」配置免费 API 密钥以获得最佳性能。",
+        "Accepting these terms is required to use the software. Please proceed to Global Settings to configure your AI models and API keys.":
+            "需接受上述条款方可使用本软件。请前往「全局设置」配置您的 AI 模型与 API 密钥。",
+        "Reject and Exit": "拒绝并退出",
+        "Accept & Go to Settings": "接受并前往设置",
+        "Acknowledge & Go to Settings": "已知晓并前往设置",
     },
 }

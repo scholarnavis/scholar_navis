@@ -540,22 +540,9 @@
                 data-i18n-placeholder="ph_scholar_key"
               />
             </label>
-            <label class="field-label">
-              <span data-i18n="label_provider">Provider</span>
-              <select id="cfgScholarProvider" class="input-control">
-                <option value="" data-i18n="opt_default_provider">默认激活配置源</option>
-              </select>
-            </label>
-            <label class="field-label">
-              <span data-i18n="label_model_name">模型名称</span>
-              <input
-                id="cfgScholarModel"
-                type="text"
-                class="input-control"
-                placeholder="留空或点击测试自动填入"
-                data-i18n-placeholder="ph_scholar_model"
-              />
-            </label>
+            <p class="settings-hint" data-i18n="scholar_model_auto_hint">
+              在连接 Scholar Navis 软件时，具体使用的 AI 服务与模型将自动由桌面软件当前对话中选择的模型决定。
+            </p>
           </div>
 
           <!-- OpenAI Config -->
@@ -595,27 +582,22 @@
             </label>
           </div>
 
-          <div class="settings-card about-card">
-            <div class="about-head">
-              <strong data-i18n="about_title">关于扩展</strong>
-              <span class="about-version-badge">
-                <span data-i18n="about_version_label">版本</span>
-                <span id="aboutVersion">v1.0.0</span>
-              </span>
-            </div>
-            <div class="about-name" data-i18n="about_app_name">Scholar Navis Web Guide</div>
-            <p class="about-desc" data-i18n="about_desc">
-              面向科研与生物信息学网站的 AI 引导与网页数据理解助手，支持桌面软件实时联动、网页结构解析、截屏识图与操作高亮引导。
-            </p>
-            <div class="settings-links">
-              <button id="btnViewPrivacy" class="text-btn btn-with-icon">
-                <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z" />
-                  <path d="m9 12 2 2 4-4" />
-                </svg>
-                <span data-i18n="btn_view_privacy">查看隐私与安全说明</span>
-              </button>
-            </div>
+          <div class="settings-links">
+            <button id="btnOpenAbout" class="text-btn btn-with-icon">
+              <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="10" />
+                <path d="M12 16v-4" />
+                <path d="M12 8h.01" />
+              </svg>
+              <span data-i18n="btn_open_about">关于与开源协议</span>
+            </button>
+            <button id="btnViewPrivacy" class="text-btn btn-with-icon">
+              <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z" />
+                <path d="m9 12 2 2 4-4" />
+              </svg>
+              <span data-i18n="btn_view_privacy">查看隐私与安全说明</span>
+            </button>
           </div>
 
           <div id="settingsStatus" class="settings-status"></div>
@@ -625,6 +607,63 @@
           <button id="btnTestConn" class="btn-secondary" data-i18n="btn_test_conn">测试连接并拉取模型</button>
           <button id="btnSaveSettings" class="btn-primary" data-i18n="btn_save_settings">保存设置</button>
         </footer>
+      </section>
+
+      <!-- ================================================================ -->
+      <!-- View 3: Dedicated About & Open-Source License Page               -->
+      <!-- ================================================================ -->
+      <section id="aboutView" class="view-pane settings-page hidden" aria-label="关于">
+        <header class="settings-header">
+          <button id="btnCloseAbout" class="back-btn" title="返回设置" data-i18n-title="btn_back_title">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="m12 19-7-7 7-7" />
+              <path d="M19 12H5" />
+            </svg>
+            <span data-i18n="btn_back">返回</span>
+          </button>
+          <div class="settings-title" data-i18n="about_page_title">关于 Scholar Navis Web Guide</div>
+        </header>
+
+        <div class="settings-body">
+          <div class="settings-card about-card">
+            <div class="about-head">
+              <div class="about-name" data-i18n="about_app_name">Scholar Navis Web Guide</div>
+              <span class="about-version-badge">
+                <span data-i18n="about_version_label">版本</span>
+                <span id="aboutVersion">v1.0.0</span>
+              </span>
+            </div>
+            <p class="about-desc" data-i18n="about_desc">
+              面向科研与生物信息学网站的 AI 引导与网页数据理解助手，支持桌面软件实时联动、网页结构解析、截屏识图与操作高亮引导。
+            </p>
+          </div>
+
+          <div class="settings-card about-card">
+            <div class="about-section-label" data-i18n="about_copyright_label">版权信息</div>
+            <div class="about-meta-value" data-i18n="about_copyright_text">Copyright (C) 2026 Scholar Navis Studio</div>
+            <div class="about-section-label" data-i18n="about_website_label">官方网站</div>
+            <a class="about-link" href="https://scholarnavis.com" target="_blank" rel="noopener noreferrer">https://scholarnavis.com</a>
+          </div>
+
+          <div class="settings-card about-card">
+            <div class="about-section-label" data-i18n="about_license_label">开源协议</div>
+            <div class="about-meta-value" data-i18n="about_license_text">GNU Affero General Public License v3.0 (AGPL-3.0)</div>
+            <p class="about-desc" data-i18n="about_license_detail">
+              本扩展是自由软件：您可以根据自由软件基金会发布的 GNU Affero 通用公共许可证第 3 版（AGPL-3.0）条款使用、学习、修改与再分发。修改后的衍生作品必须采用相同协议开源；若通过网络向用户提供服务，亦须提供对应的完整源代码。
+            </p>
+            <a class="about-link" href="https://www.gnu.org/licenses/agpl-3.0.html" target="_blank" rel="noopener noreferrer">https://www.gnu.org/licenses/agpl-3.0.html</a>
+          </div>
+
+          <div class="settings-links">
+            <button id="btnViewPrivacyFromAbout" class="text-btn btn-with-icon">
+              <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z" />
+                <path d="m9 12 2 2 4-4" />
+              </svg>
+              <span data-i18n="btn_view_privacy">查看隐私与安全说明</span>
+            </button>
+          </div>
+        </div>
       </section>
     </div>
 

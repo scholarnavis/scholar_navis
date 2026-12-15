@@ -290,6 +290,15 @@ class ModelSelectorWidget(QWidget):
                 pass
 
             idx_to_select = 0
+            base_url = str(cfg.get("base_url") or "").strip()
+            cfg_ctx = 0
+            try:
+                cfg_ctx = int(cfg.get("context_window") or 0)
+            except (TypeError, ValueError):
+                cfg_ctx = 0
+
+            from src.core.model_capabilities import get as get_recorded_caps
+
             for i, m_name in enumerate(models):
                 mode = models_config.get(m_name, {}).get("mode", "inherit")
                 display_name = m_name
@@ -304,10 +313,20 @@ class ModelSelectorWidget(QWidget):
                 else:
                     if tm: icon = tm.icon("api", "text_muted")
 
-                # 上下文大小只用 LiteLLM 的 model map；未知就显示“?”，不猜。
-                ctx = litellm_context_window(m_name)
+                # 上下文大小优先取用户设置/实测记录，再回落本地 LiteLLM 表；未知时不显示“?”占位。
+                ctx = 0
+                if cfg_ctx > 0 and m_name == default_model:
+                    ctx = cfg_ctx
+                if ctx <= 0:
+                    try:
+                        ctx = int(get_recorded_caps(base_url, m_name).get("context_window") or 0)
+                    except (TypeError, ValueError):
+                        ctx = 0
+                if ctx <= 0:
+                    ctx = litellm_context_window(m_name)
                 ctx_label = format_context_size(ctx)
-                display_name = f"{display_name} · {ctx_label or '?'}"
+                if ctx_label:
+                    display_name = f"{display_name} · {ctx_label}"
                 tooltip = (f"{display_name}\nContext window: {ctx:,} tokens (LiteLLM)"
                            if ctx > 0 else
                            f"{display_name}\nContext window: unknown (LiteLLM has no entry)")
