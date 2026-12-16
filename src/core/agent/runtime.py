@@ -3239,11 +3239,11 @@ class AgentRuntime:
             }, ensure_ascii=False)
 
         ok, brief_json = self._brief_from_pdf(path, payload, doi)
-        is_pdf_path = str(path or "").lower().endswith(".pdf")
+        can_link_path = str(path or "").lower().endswith(fulltext_store.SUPPORTED_FULLTEXT_EXTS)
         if ok and doi and self.fulltext_link_exempt:
-            self.log_fn("INFO", "Developer self-test: the delivered PDF is NOT linked to "
+            self.log_fn("INFO", "Developer self-test: the delivered full text is NOT linked to "
                                 f"{doi}; the next run has to ask again.")
-        elif ok and doi and is_pdf_path:
+        elif ok and doi and can_link_path:
             # 记下"这篇 = 这份文件"：下次同一篇直接用，不必再让用户下载。
             # 登记用的标题优先取参考文献注册表里的**原题**：模型给的 title 可能是译名，
             # 而出版社 PDF 只有英文，标题词对不上时登记会失败——那样下一篇还得再问一次

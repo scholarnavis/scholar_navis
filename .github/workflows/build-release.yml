@@ -272,6 +272,13 @@ jobs:
           cat release-body.md
           echo "::endgroup::"
 
+      - name: Package Chrome/Edge browser extension
+        run: |
+          set -euo pipefail
+          EXT_VER=$(python3 -c 'import json; print(json.load(open("browser_extension/manifest.json", encoding="utf-8"))["version"].strip())')
+          python3 build_support/pack_extension.py --out "release-assets/scholar_navis_web_guide_v${EXT_VER}.zip"
+          ls -lh release-assets
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:

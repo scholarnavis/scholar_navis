@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Scholar Navis Web Guide",
-  "version": "1.0.0",
-  "description": "面向生物信息学与科研网站的 AI 引导与数据采集助手：全站工具索引、表单解析、高亮引导，并支持一键导入数据至 Scholar Navis 进行 Python/R 分析与结果回传。",
+  "version": "1.1.0",
+  "description": "面向生物信息学与科研网站的 AI 引导与采集助手：全站工具索引、表单解析高亮、登录态采数与非OA全文一键回填，联动 Scholar Navis Python 分析与绘图。",
   "icons": {
     "16": "icons/icon16.png",
     "48": "icons/icon48.png",

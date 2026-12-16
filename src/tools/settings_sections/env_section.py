@@ -657,14 +657,77 @@ class EnvSectionMixin:
         self.lbl_api_server_hint.setWordWrap(True)
         ThemeManager().apply_class(self.lbl_api_server_hint, "hint")
 
+        mcp_row = QHBoxLayout()
+        mcp_row.setSpacing(8)
+        self.btn_copy_mcp_stdio = QPushButton(tr("Copy Stdio Config"))
+        self.btn_copy_mcp_stdio.setCursor(Qt.PointingHandCursor)
+        self.btn_copy_mcp_stdio.setToolTip(
+            tr("Copy zero-Qt stdio MCP JSON config for Claude Code / Cursor / Antigravity")
+        )
+        self.btn_copy_mcp_stdio.clicked.connect(lambda: self._on_copy_mcp_config("stdio"))
+
+        self.btn_copy_mcp_http = QPushButton(tr("Copy HTTP Config"))
+        self.btn_copy_mcp_http.setCursor(Qt.PointingHandCursor)
+        self.btn_copy_mcp_http.setToolTip(
+            tr("Copy Streamable HTTP (/mcp) JSON config using the host, port, and key above")
+        )
+        self.btn_copy_mcp_http.clicked.connect(lambda: self._on_copy_mcp_config("http"))
+
+        mcp_row.addWidget(self.btn_copy_mcp_stdio)
+        mcp_row.addWidget(self.btn_copy_mcp_http)
+        mcp_row.addStretch(1)
+
+        self.lbl_mcp_copy_status = QLabel(
+            tr(
+                "Expose 25+ bio/literature tools, linked non-OA PDFs, browser workspace & "
+                "verbatim evidence gate to external AI agents via MCP."
+            )
+        )
+        self.lbl_mcp_copy_status.setWordWrap(True)
+        ThemeManager().apply_class(self.lbl_mcp_copy_status, "hint")
+
         layout.addRow("", self.chk_api_auto_start)
         layout.addRow(tr("Host Address:"), self.input_api_host)
         layout.addRow(tr("Server Port:"), port_row)
         layout.addRow("", self.lbl_api_port_status)
         layout.addRow(tr("Access Key:"), self.input_api_key)
+        layout.addRow(tr("MCP Server:"), mcp_row)
+        layout.addRow("", self.lbl_mcp_copy_status)
         layout.addRow("", self.lbl_api_server_hint)
 
         self.layout.addWidget(group)
+
+    def _on_copy_mcp_config(self, transport: str = "stdio"):
+        from PySide6.QtWidgets import QApplication
+        from src.api.api_server import DEFAULT_API_PORT
+        from src.api.mcp_server import build_client_configs
+
+        tm = ThemeManager()
+        host = (self.input_api_host.text().strip() or "127.0.0.1") if hasattr(self, "input_api_host") else "127.0.0.1"
+        raw_port = self.input_api_port.text().strip() if hasattr(self, "input_api_port") else ""
+        try:
+            port_val = int(raw_port)
+        except ValueError:
+            port_val = DEFAULT_API_PORT
+        api_key = self.input_api_key.text().strip() if hasattr(self, "input_api_key") else ""
+
+        configs = build_client_configs(host=host, port=port_val, api_key=api_key)
+        is_http = str(transport).strip().lower() == "http"
+        payload = configs["http_json"] if is_http else configs["stdio_json"]
+
+        clipboard = QApplication.clipboard()
+        if clipboard is not None:
+            clipboard.setText(payload)
+
+        if is_http:
+            msg = tr("Copied Streamable HTTP MCP config ({url}) to clipboard.").format(
+                url=configs["http_url"]
+            )
+        else:
+            msg = tr("Copied Stdio MCP config (--mcp-server) to clipboard.")
+
+        self.lbl_mcp_copy_status.setStyleSheet(f"color: {tm.color('success')}; font-size: 12px;")
+        self.lbl_mcp_copy_status.setText(msg)
 
     def _on_check_api_port(self):
         from src.api.api_server import check_port_availability

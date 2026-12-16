@@ -221,6 +221,66 @@ class TestScholarNavisMCPServer(unittest.TestCase):
             self.assertEqual(batch_data[0]["id"], 11)
             self.assertEqual(batch_data[1]["id"], 12)
 
+    def test_build_client_configs_and_markdown_fulltext_store_linking(self):
+        # 1. Source vs frozen MCP client config generation
+        src_cfg = mcp_server.build_client_configs(
+            host="0.0.0.0",
+            port=48600,
+            api_key="my-secret",
+            frozen=False,
+            project_dir="/workspace/scholar_navis",
+        )
+        self.assertEqual(src_cfg["http_url"], "http://127.0.0.1:48600/mcp")
+        self.assertEqual(src_cfg["stdio"]["mcpServers"]["scholar-navis"]["command"], "uv")
+        self.assertIn("--mcp-server", src_cfg["stdio"]["mcpServers"]["scholar-navis"]["args"])
+        self.assertEqual(
+            src_cfg["http"]["mcpServers"]["scholar-navis-http"]["headers"]["Authorization"],
+            "Bearer my-secret",
+        )
+
+        frozen_cfg = mcp_server.build_client_configs(
+            host="127.0.0.1",
+            port=48605,
+            api_key="",
+            frozen=True,
+            executable="/opt/ScholarNavis/ScholarNavis",
+        )
+        self.assertEqual(
+            frozen_cfg["stdio"]["mcpServers"]["scholar-navis"],
+            {"command": "/opt/ScholarNavis/ScholarNavis", "args": ["--mcp-server"]},
+        )
+        self.assertNotIn("headers", frozen_cfg["http"]["mcpServers"]["scholar-navis-http"])
+
+        # 2. Authenticated Markdown full text links & verifies via fulltext_store + MCP reader
+        doi = "10.1038/s41477-026-00999-z"
+        title = "Rice Heat Tolerance Gene Network"
+        md_path = os.path.join(self._tmp.name, "rice_heat.md")
+        with open(md_path, "w", encoding="utf-8") as f:
+            f.write(
+                f"# {title}\nDOI: {doi}\n\n"
+                "Methods: Oryza sativa plants were subjected to 42 C heat stress for 48 hours "
+                "across 15 biological replicates. Quantitative proteomics revealed a 5.4-fold "
+                "accumulation of OsHSP101 in heat-tolerant lines compared with wild-type controls."
+            )
+        links_file = os.path.join(self._tmp.name, "fulltext_links.json")
+        with mock.patch.object(fulltext_store, "links_path", return_value=links_file):
+            self.assertTrue(fulltext_store.link(doi, md_path, title))
+            self.assertEqual(fulltext_store.resolve(doi, title), os.path.abspath(md_path))
+
+            raw_read, is_err = mcp_server.call_mcp_tool("navis_read_local_fulltext", {"doi": doi, "title": title})
+            self.assertFalse(is_err, raw_read)
+            self.assertIn("OsHSP101", json.loads(raw_read)["text"])
+
+            # Tampering content to a different paper must auto-unlink on next resolve
+            with open(md_path, "w", encoding="utf-8") as f:
+                f.write(
+                    "# Completely Unrelated Astrophysics Paper\n"
+                    "Observations of distant galaxy clusters using radio interferometry "
+                    "measured dark matter halo mass distributions over 400 megaparsecs."
+                )
+            os.utime(md_path, (os.path.getatime(md_path), os.path.getmtime(md_path) + 5))
+            self.assertEqual(fulltext_store.resolve(doi, title), "")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1799,5 +1799,19 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "Acknowledge & Go to Settings": "已知晓并前往设置",
         "Third-party components and open-source licenses are listed under Licenses.":
             "第三方组件与开源许可协议详见「许可证」界面。",
+        # ---- Standard MCP Server One-Click Config Copy ----
+        "MCP Server:": "MCP 服务配置：",
+        "Copy Stdio Config": "复制 Stdio 配置",
+        "Copy HTTP Config": "复制 HTTP 配置",
+        "Copy zero-Qt stdio MCP JSON config for Claude Code / Cursor / Antigravity":
+            "复制适用于 Claude Code / Cursor / Antigravity 的零 Qt stdio MCP 配置 JSON",
+        "Copy Streamable HTTP (/mcp) JSON config using the host, port, and key above":
+            "使用上方主机、端口与访问密钥复制 Streamable HTTP (/mcp) 配置 JSON",
+        "Expose 25+ bio/literature tools, linked non-OA PDFs, browser workspace & verbatim evidence gate to external AI agents via MCP.":
+            "通过标准 MCP 协议向外部 AI Agent 开放 25+ 生信/文献工具、本地非 OA 全文、浏览器工作区与逐字证据门禁。",
+        "Copied Streamable HTTP MCP config ({url}) to clipboard.":
+            "已复制 Streamable HTTP MCP 配置（{url}）到剪贴板。",
+        "Copied Stdio MCP config (--mcp-server) to clipboard.":
+            "已复制 Stdio MCP 配置（--mcp-server）到剪贴板。",
     },
 }

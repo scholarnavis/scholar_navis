@@ -90,10 +90,20 @@ def _tool_read_local_fulltext(args: Dict[str, Any]) -> Dict[str, Any]:
         return {
             "status": "not_found",
             "doi": fulltext_store.normalize_doi(doi),
-            "message": "No verified local PDF is linked to this DOI in Scholar Navis.",
+            "message": "No verified local full text (PDF/Markdown) is linked to this DOI in Scholar Navis.",
         }
 
-    pages, meta = pdf_text.extract_pdf(path)
+    if path.lower().endswith((".md", ".txt", ".markdown")):
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            raw_text = f.read().strip()
+        chunk_size = 3500
+        pages = [
+            (idx + 1, raw_text[pos:pos + chunk_size])
+            for idx, pos in enumerate(range(0, len(raw_text), chunk_size))
+        ]
+        meta = {"title": title}
+    else:
+        pages, meta = pdf_text.extract_pdf(path)
     selected = [
         (pno, text)
         for pno, text in (pages or [])
@@ -611,10 +621,69 @@ def run_stdio_server(
             out_stream.flush()
 
 
+def build_client_configs(
+    *,
+    host: str = "127.0.0.1",
+    port: int = 48600,
+    api_key: str = "",
+    frozen: Optional[bool] = None,
+    executable: Optional[str] = None,
+    project_dir: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Build ready-to-paste MCP client JSON snippets for Claude Code / Cursor / Antigravity.
+
+    Single source of truth shared by Global Settings one-click copy and developer self-checks.
+    """
+    is_frozen = bool(getattr(sys, "frozen", False)) if frozen is None else bool(frozen)
+    exe_path = str(executable or sys.executable)
+    if project_dir is None:
+        proj_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+    else:
+        proj_root = str(project_dir)
+
+    if is_frozen:
+        stdio_entry: Dict[str, Any] = {
+            "command": exe_path,
+            "args": ["--mcp-server"],
+        }
+    else:
+        stdio_entry = {
+            "command": "uv",
+            "args": ["run", "--directory", proj_root, "main.py", "--mcp-server"],
+        }
+
+    clean_host = str(host or "127.0.0.1").strip() or "127.0.0.1"
+    if clean_host in ("0.0.0.0", "::", "[::]"):
+        clean_host = "127.0.0.1"
+    try:
+        clean_port = int(port)
+        if not (1 <= clean_port <= 65535):
+            clean_port = 48600
+    except (TypeError, ValueError):
+        clean_port = 48600
+
+    http_url = f"http://{clean_host}:{clean_port}/mcp"
+    http_entry: Dict[str, Any] = {"url": http_url}
+    clean_key = str(api_key or "").strip()
+    if clean_key:
+        http_entry["headers"] = {"Authorization": f"Bearer {clean_key}"}
+
+    stdio_obj = {"mcpServers": {"scholar-navis": stdio_entry}}
+    http_obj = {"mcpServers": {"scholar-navis-http": http_entry}}
+    return {
+        "http_url": http_url,
+        "stdio": stdio_obj,
+        "http": http_obj,
+        "stdio_json": json.dumps(stdio_obj, indent=2, ensure_ascii=False),
+        "http_json": json.dumps(http_obj, indent=2, ensure_ascii=False),
+    }
+
+
 __all__ = [
     "DEFAULT_PROTOCOL_VERSION",
     "SERVER_INSTRUCTIONS",
     "SUPPORTED_PROTOCOL_VERSIONS",
+    "build_client_configs",
     "call_mcp_tool",
     "handle_jsonrpc_message",
     "handle_jsonrpc_payload",

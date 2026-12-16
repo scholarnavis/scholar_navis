@@ -259,6 +259,23 @@ class TestBrowserFulltextBridgeAndToolFocus(unittest.TestCase):
         self.assertTrue(any("Tool pool OK." in msg for _lvl, msg in logs))
         self.assertTrue(any("Bridge & MCP Server OK." in msg for _lvl, msg in logs))
 
+    def test_extension_v1_1_manifest_and_store_zip_packer(self):
+        from pathlib import Path
+        import zipfile
+        from build_support import pack_extension
+
+        manifest = pack_extension.validate_manifest(pack_extension.EXT_DIR)
+        self.assertEqual(manifest["version"], "1.1.0")
+        self.assertNotIn("Python/R", manifest["description"])
+
+        out_zip = Path(self._tmp.name) / "ext_test.zip"
+        built_path, entries = pack_extension.pack_extension(pack_extension.EXT_DIR, out_zip)
+        self.assertTrue(built_path.is_file())
+        self.assertIn("manifest.json", entries)
+        self.assertFalse(any(e.startswith("tests/") or e == "README.md" for e in entries))
+        with zipfile.ZipFile(built_path) as zf:
+            self.assertIn("sidepanel/sidepanel.js", zf.namelist())
+
 
 if __name__ == "__main__":
     unittest.main()

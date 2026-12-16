@@ -1980,6 +1980,12 @@ body {
 
 .fulltext-banner-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 6px;
   margin-top: 7px;
+}
+
+.fulltext-banner.drag-over {
+  outline: 2px dashed var(--primary);
+  outline-offset: -3px;
 }

@@ -952,6 +952,29 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         return;
       }
 
+      case 'NAVIS_FULLTEXT_SUBMIT_FILE': {
+        const settings = await getSavedSettings(msg.settings);
+        const targetTabId = String(msg.tabId || '').trim();
+        if (!targetTabId) {
+          sendResponse({ ok: false, error: '缺少目标对话标签页 ID' });
+          return;
+        }
+        if (!msg.contentBase64) {
+          sendResponse({ ok: false, error: '缺少 PDF 文件内容' });
+          return;
+        }
+        const submitted = await submitScholarFulltext(settings, targetTabId, {
+          requestId: msg.requestId || null,
+          doi: msg.doi || '',
+          title: msg.title || '',
+          sourceUrl: msg.sourceUrl || '',
+          filename: msg.filename || 'paper.pdf',
+          contentBase64: msg.contentBase64,
+        });
+        sendResponse({ ok: true, ...submitted });
+        return;
+      }
+
       case 'NAVIS_FULLTEXT_SUBMIT_CURRENT': {
         const tab = await getActiveTab();
         if (!tab?.id || !/^https?:/i.test(tab.url || '')) {

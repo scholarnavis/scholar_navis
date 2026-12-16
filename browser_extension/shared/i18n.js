@@ -146,13 +146,15 @@ export const TRANSLATIONS = {
 
     // Non-OA Full-Text Bridge Banner
     ft_banner_badge: '非 OA 全文待补全 · {n} 篇',
-    ft_banner_hint: '请在已登录校园网/机构权限的标签页打开该论文，点击「一键提交当前页」即可在当前对话轮次无缝续跑。',
+    ft_banner_hint: '请在已登录校园网/机构权限的标签页打开该论文，点击「一键提交当前页」或直接选择/拖入已下载的 PDF，即可在当前对话轮次无缝续跑。',
     btn_ft_open_page: '打开论文页',
     btn_ft_submit_page: '一键提交当前页',
+    btn_ft_upload_pdf: '上传 PDF',
     btn_ft_submitting: '采集中...',
     btn_ft_skip: '跳过',
     ft_submitted_notice: '已将{format}回填至桌面端并唤醒同轮续跑：{title}',
     ft_skipped_notice: '已跳过该篇非 OA 全文，模型将基于现有证据继续作答。',
+    err_ft_invalid_pdf: '所选文件不是有效的 PDF（缺少 %PDF- 文件头或体积超过 50 MB）',
     err_ft_submit_failed: '回填非 OA 全文失败: {err}',
 
     // Welcome card
@@ -414,13 +416,15 @@ export const TRANSLATIONS = {
 
     // Non-OA Full-Text Bridge Banner
     ft_banner_badge: 'Non-OA Full Text Needed · {n}',
-    ft_banner_hint: 'Open the paper in this authenticated browser (campus VPN / institutional access), then click Submit Current Page to resume the paused turn.',
+    ft_banner_hint: 'Open the paper in this authenticated browser (campus VPN / institutional access), then click Submit Current Page or pick/drop a downloaded PDF to resume the paused turn.',
     btn_ft_open_page: 'Open Paper',
     btn_ft_submit_page: 'Submit Current Page',
+    btn_ft_upload_pdf: 'Upload PDF',
     btn_ft_submitting: 'Submitting...',
     btn_ft_skip: 'Skip',
     ft_submitted_notice: 'Delivered {format} to Scholar Navis and resumed the turn: {title}',
     ft_skipped_notice: 'Skipped full-text request; the model will continue using available evidence.',
+    err_ft_invalid_pdf: 'Selected file is not a valid PDF (missing %PDF- header or larger than 50 MB).',
     err_ft_submit_failed: 'Failed to submit full text: {err}',
 
     // Welcome card

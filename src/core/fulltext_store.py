@@ -29,6 +29,7 @@ from src.core import safe_io
 logger = logging.getLogger("Core.FulltextStore")
 
 __all__ = [
+    "SUPPORTED_FULLTEXT_EXTS",
     "normalize_doi",
     "links_path",
     "resolve",
@@ -37,6 +38,12 @@ __all__ = [
     "all_links",
     "clear",
 ]
+
+#: 支持持久化关联到本地的全文文件格式（本地 PDF 与浏览器采集的认证态全文 Markdown/TXT）。
+SUPPORTED_FULLTEXT_EXTS = (".pdf", ".md", ".txt", ".markdown")
+#: 文本类全文（.md/.txt）内容校验时读取的头部字符上限与最小有效正文长度。
+_TEXT_PROBE_CHARS = 12_000
+_MIN_TEXT_BODY_CHARS = 200
 
 #: 校验标题词时使用的最短词长与命中比例（与取全文窗口的宽松口径一致）。
 _TOKEN_MIN_LEN = 4
@@ -124,19 +131,32 @@ def _stat(path: str) -> Tuple[int, int]:
 
 def _content_matches(path: str, doi: str, title: str) -> bool:
     """文件的正文是否确实属于这篇论文（DOI 命中即可；否则看标题词）。"""
-    try:
-        from src.core.pdf_text import probe_pdf
+    low = str(path or "").lower()
+    if low.endswith((".md", ".txt", ".markdown")):
+        try:
+            with open(path, "r", encoding="utf-8", errors="replace") as f:
+                raw_text = f.read(_TEXT_PROBE_CHARS)
+        except OSError as e:
+            logger.info("Linked full-text file cannot be read (%s): %s", os.path.basename(path), e)
+            return False
+        if len(raw_text.strip()) < _MIN_TEXT_BODY_CHARS:
+            return False
+        found_doi = ""
+        head_text = raw_text
+    else:
+        try:
+            from src.core.pdf_text import probe_pdf
 
-        found_doi, head_text = probe_pdf(path, pages=_PROBE_PAGES)
-    except Exception as e:          # 解析失败：当作"不是可用正文"，解除关联
-        logger.info("Linked PDF cannot be parsed (%s): %s", os.path.basename(path), e)
-        return False
+            found_doi, head_text = probe_pdf(path, pages=_PROBE_PAGES)
+        except Exception as e:          # 解析失败：当作"不是可用正文"，解除关联
+            logger.info("Linked PDF cannot be parsed (%s): %s", os.path.basename(path), e)
+            return False
 
     target = _alnum(normalize_doi(doi))
     if target:
         if target in _alnum(found_doi) or target in _alnum(head_text):
             return True
-    # 扫描版 PDF 常抽不出 DOI：退一步看标题词，命中过半也算对得上。
+    # 扫描版 PDF 或纯正文缺 DOI 时：退一步看标题词，命中过半也算对得上。
     tokens = [t for t in re.findall(rf"[A-Za-z]{{{_TOKEN_MIN_LEN},}}", str(title or "").lower())]
     if tokens:
         haystack = _alnum(head_text)
@@ -149,7 +169,7 @@ def _verify(path: str, doi: str, title: str) -> bool:
     """文件存在且内容对得上。"""
     if not os.path.isfile(path):
         return False
-    if not path.lower().endswith(".pdf"):
+    if not path.lower().endswith(SUPPORTED_FULLTEXT_EXTS):
         return False
     return _content_matches(path, doi, title)
 

@@ -104,6 +104,8 @@ const els = {
   fulltextPaperMeta: document.getElementById('fulltextPaperMeta'),
   btnFulltextOpenPage: document.getElementById('btnFulltextOpenPage'),
   btnFulltextSubmit: document.getElementById('btnFulltextSubmit'),
+  btnFulltextPickPdf: document.getElementById('btnFulltextPickPdf'),
+  fulltextPdfInput: document.getElementById('fulltextPdfInput'),
   btnFulltextSkip: document.getElementById('btnFulltextSkip'),
   btnSettingsToggle: document.getElementById('btnSettingsToggle'),
   btnCloseSettings: document.getElementById('btnCloseSettings'),
@@ -1433,6 +1435,9 @@ function renderFulltextBanner() {
       state.submittingFulltext ? 'btn_ft_submitting' : 'btn_ft_submit_page'
     );
   }
+  if (els.btnFulltextPickPdf) {
+    els.btnFulltextPickPdf.disabled = state.submittingFulltext;
+  }
 }
 
 async function pollPendingFulltext() {
@@ -1487,6 +1492,71 @@ async function handleSubmitCurrentPageFulltext() {
       msg('ft_submitted_notice', {
         format: fmtLabel,
         title: item.title || item.doi || item.request_id,
+      })
+    );
+    await pollPendingFulltext();
+  } catch (err) {
+    showFriendlyActionError('err_ft_submit_failed', err?.message || String(err));
+  } finally {
+    state.submittingFulltext = false;
+    renderFulltextBanner();
+  }
+}
+
+function arrayBufferToBase64(buffer) {
+  const bytes = new Uint8Array(buffer);
+  const chunkSize = 0x8000;
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
+}
+
+async function handleSubmitLocalPdfFile(file) {
+  const item = getActivePendingFulltextItem();
+  if (!item || !file || state.submittingFulltext) return;
+  if (file.size <= 0 || file.size > 50 * 1024 * 1024) {
+    showFriendlyActionError('err_ft_submit_failed', msg('err_ft_invalid_pdf'));
+    return;
+  }
+  state.submittingFulltext = true;
+  renderFulltextBanner();
+  try {
+    const buf = await file.arrayBuffer();
+    const head = new Uint8Array(buf.slice(0, 16));
+    let off = 0;
+    while (off < head.length && head[off] <= 0x20) off += 1;
+    const isPdf =
+      head.length >= off + 5 &&
+      head[off] === 0x25 &&
+      head[off + 1] === 0x50 &&
+      head[off + 2] === 0x44 &&
+      head[off + 3] === 0x46 &&
+      head[off + 4] === 0x2d;
+    if (!isPdf) {
+      showFriendlyActionError('err_ft_submit_failed', msg('err_ft_invalid_pdf'));
+      return;
+    }
+    const contentBase64 = arrayBufferToBase64(buf);
+    const res = await sendBg({
+      type: 'NAVIS_FULLTEXT_SUBMIT_FILE',
+      settings: state.settings,
+      tabId: item.conversation_id,
+      requestId: item.request_id,
+      doi: item.doi || '',
+      title: item.title || '',
+      filename: file.name || 'paper.pdf',
+      contentBase64,
+    });
+    if (!res?.ok) {
+      showFriendlyActionError('err_ft_submit_failed', res?.error || 'unknown error');
+      return;
+    }
+    appendSystemNotice(
+      msg('ft_submitted_notice', {
+        format: 'PDF',
+        title: item.title || item.doi || file.name,
       })
     );
     await pollPendingFulltext();
@@ -2845,6 +2915,27 @@ els.btnFulltextOpenPage?.addEventListener('click', async () => {
   await sendBg({ type: 'NAVIS_OPEN_URL', url: targetUrl });
 });
 els.btnFulltextSubmit?.addEventListener('click', () => handleSubmitCurrentPageFulltext());
+els.btnFulltextPickPdf?.addEventListener('click', () => els.fulltextPdfInput?.click());
+els.fulltextPdfInput?.addEventListener('change', async (e) => {
+  const file = e.target?.files?.[0];
+  if (els.fulltextPdfInput) els.fulltextPdfInput.value = '';
+  if (file) await handleSubmitLocalPdfFile(file);
+});
+if (els.fulltextBanner) {
+  els.fulltextBanner.addEventListener('dragover', (e) => {
+    e.preventDefault();
+    els.fulltextBanner.classList.add('drag-over');
+  });
+  els.fulltextBanner.addEventListener('dragleave', () => {
+    els.fulltextBanner.classList.remove('drag-over');
+  });
+  els.fulltextBanner.addEventListener('drop', async (e) => {
+    e.preventDefault();
+    els.fulltextBanner.classList.remove('drag-over');
+    const file = e.dataTransfer?.files?.[0];
+    if (file) await handleSubmitLocalPdfFile(file);
+  });
+}
 els.btnFulltextSkip?.addEventListener('click', () => handleSkipPendingFulltext());
 els.btnStopGeneration?.addEventListener('click', () => abortActiveStream());
 els.btnCaptureScreen?.addEventListener('click', () => captureVisibleTabImage());

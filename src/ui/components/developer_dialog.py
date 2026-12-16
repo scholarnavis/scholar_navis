@@ -3524,6 +3524,15 @@ class DeveloperDialog(BaseDialog):
             frames = [json.loads(ln) for ln in out_buf.getvalue().splitlines() if ln.strip()]
             check(len(frames) == 1 and frames[0].get("id") == 10 and frames[0].get("result") == {},
                   "MCP stdio JSON-RPC framing & notification silence OK")
+
+            # Verify one-click client config builder (stdio + HTTP)
+            cfg_bundle = mcp_server.build_client_configs(host="0.0.0.0", port=48600, api_key="k1")
+            check(
+                cfg_bundle.get("http_url") == "http://127.0.0.1:48600/mcp"
+                and "--mcp-server" in cfg_bundle.get("stdio_json", "")
+                and "Bearer k1" in cfg_bundle.get("http_json", ""),
+                "MCP one-click client config generator (stdio + HTTP) OK",
+            )
         except Exception as e:
             check(False, f"MCP Server self-test raised: {type(e).__name__}: {e}")
 
