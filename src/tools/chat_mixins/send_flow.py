@@ -221,7 +221,7 @@ class ChatSendFlowMixin:
         self._pending_bridge_turn = None
         self._active_bridge_turn = bridge_opts if isinstance(bridge_opts, dict) else None
 
-        main_config = self.model_selector.get_current_config()
+        main_config = self.get_active_model_config()
         if not main_config:
             # 先拦住，而不是先建一个注定空的白气泡：没有 provider 时任务必然
             # 立刻以空正文结束，用户看到的就是"点了重新生成立刻 No response"。
@@ -622,9 +622,25 @@ class ChatSendFlowMixin:
         self.logger.info("Deep plan skipped -> answering directly without decomposition.")
         self.process_send(f"[DEEP_PLAN_SKIPPED]\n{original_query}", display_text=original_query)
 
-    def cancel_generation(self):
-        if not self.input_container.btn_stop.isEnabled():
+    def cancel_generation(self, *, force: bool = False, silent: bool = False):
+        # 外部桥接（浏览器扩展点击「终止对话」）传入 force=True, silent=True：
+        # 允许在按钮尚未就绪或已处于“正在停止”过渡态时再次兜底清理，并禁止阻塞模态弹窗，
+        # 防止主线程卡在后台 .exec() 导致 is_generating 长期为 True。
+        if not force and not self.input_container.btn_stop.isEnabled():
             return
+        self._silent_cancel = bool(silent)
+
+        # 若当前轮次正挂起等待非 OA 全文补全或工作区外只读授权，取消时必须同步唤醒并解除阻塞。
+        try:
+            from src.core import external_read_bridge, fulltext_bridge
+            fulltext_bridge.cancel_conversation(
+                self._tab_id(), message="generation cancelled by user"
+            )
+            external_read_bridge.cancel_conversation(
+                self._tab_id(), message="generation cancelled by user"
+            )
+        except Exception:
+            pass
 
         # Human-in-the-loop 等待作答阶段的强制终止：任务早已结束，
         # 此处仅解除等待锁定并恢复常规对话状态，不弹取消确认框。
@@ -635,6 +651,7 @@ class ChatSendFlowMixin:
             self.input_container.btn_send.setVisible(True)
             # 解除等待即本轮被用户终止：与其余出口一样重算"重新发起"入口
             self._sync_regenerate_available()
+            self._notify_bridge_turn_finished(status="cancelled")
             self.logger.info("Waiting state dismissed by user; normal chat restored.")
             ToastManager().show(tr("Waiting dismissed. You can chat normally now."), "info")
             return
@@ -646,11 +663,28 @@ class ChatSendFlowMixin:
             self._render_timer.stop()
             self._is_rendering_dirty = False
 
-        if getattr(self, 'chat_task_mgr', None):
-            self.chat_task_mgr.cancel_task()
+        task_mgr = getattr(self, 'chat_task_mgr', None)
+        had_active_task = bool(
+            task_mgr is not None
+            and (
+                getattr(task_mgr, 'worker', None) is not None
+                or (
+                    hasattr(task_mgr, '_delay_start_timer')
+                    and task_mgr._delay_start_timer.isActive()
+                )
+            )
+        )
+        if task_mgr is not None:
+            task_mgr.cancel_task()
 
         if self.current_ai_bubble:
             self.current_ai_bubble.set_loading(False)
+
+        # 若后台任务对象已不存在（例如尚未入队或线程已退但收尾信号未触达）而气泡仍残留，
+        # 必须主动收尾并清零 current_ai_bubble，否则同步桥接会一直上报 is_generating=True。
+        if not had_active_task and self.current_ai_bubble is not None:
+            self.on_chat_finished(is_cancelled=True)
+            return
 
         self.logger.info("AI generation cancellation requested by user. Task manager is gracefully terminating.")
         # 取消同样属于收尾动作：停在用户当前阅读位置，不强制拉到底部

@@ -128,11 +128,9 @@ class ChatAttachmentsMixin:
             QMenu::item:selected {{ background-color: {tm.color('accent')}; color: #fff; }}
         """)
 
-        act_kb = menu.addAction(tm.icon("folder", "text_main"), tr("Select from Knowledge Base"))
         act_local = menu.addAction(tm.icon("upload", "text_main"), tr("Upload Local File"))
         act_clip = menu.addAction(tm.icon("copy", "text_main"), tr("Paste Image from Clipboard"))
 
-        act_kb.triggered.connect(self.attach_from_kb)
         act_local.triggered.connect(self.attach_from_local)
         act_clip.triggered.connect(self.attach_from_clipboard)
 
@@ -438,6 +436,34 @@ class ChatAttachmentsMixin:
             ToastManager().show(tr("There are currently no chat records to export."), "warning")
             return
 
+        from src.core import chat_session
+        from src.core.chat_archive import collect_tabs_workspace_files
+        from src.ui.components.archive_options_dialog import ArchiveWorkspaceOptionsDialog
+
+        single_tab = {
+            "id": self._tab_id(),
+            "name": self._current_conversation_name(),
+            "messages": self.history,
+        }
+        web_ctx = chat_session.load_tab_payload(self._tab_id(), "web_guide_context")
+        if isinstance(web_ctx, dict) and web_ctx:
+            single_tab["web_guide_context"] = web_ctx
+        export_tabs = [single_tab]
+        _, ws_summary = collect_tabs_workspace_files(export_tabs)
+        opt_dlg = ArchiveWorkspaceOptionsDialog(
+            self.widget,
+            mode="export",
+            title=tr("Export Current Conversation"),
+            description=tr("Export 1 conversation with {n} message(s) as a .schat archive.").format(
+                n=len(self.history)
+            ),
+            workspace_summary=ws_summary,
+            default_include=True,
+        )
+        if not opt_dlg.exec():
+            return
+        include_ws = opt_dlg.include_workspace_files
+
         path, _ = save_file_name(
             self.widget, tr("Export Current Conversation"),
             "Scholar_Navis_Conversation.schat",
@@ -448,10 +474,7 @@ class ChatAttachmentsMixin:
         if not path.lower().endswith(".schat"):
             path = os.path.splitext(path)[0] + ".schat"
 
-        self._start_export(path, tabs=[{
-            "name": self._current_conversation_name(),
-            "messages": self.history,
-        }])
+        self._start_export(path, tabs=export_tabs, include_workspace_files=include_ws)
 
     def export_all_conversations(self):
         """导出全部对话到一个归档文件（内容与"逐个导出"等价、可再导入）。
@@ -467,6 +490,26 @@ class ChatAttachmentsMixin:
             self.logger.warning("Attempted to export all conversations while every tab is empty.")
             return
 
+        from src.core.chat_archive import collect_tabs_workspace_files
+        from src.ui.components.archive_options_dialog import ArchiveWorkspaceOptionsDialog
+
+        total_msgs = sum(len(t.get("messages") or []) for t in tabs)
+        _, ws_summary = collect_tabs_workspace_files(tabs)
+        opt_dlg = ArchiveWorkspaceOptionsDialog(
+            self.widget,
+            mode="export",
+            title=tr("Export All Conversations"),
+            description=tr("Export {tabs} conversation(s) with {n} message(s) as a .schat archive.").format(
+                tabs=len(tabs),
+                n=total_msgs,
+            ),
+            workspace_summary=ws_summary,
+            default_include=True,
+        )
+        if not opt_dlg.exec():
+            return
+        include_ws = opt_dlg.include_workspace_files
+
         path, _ = save_file_name(
             self.widget, tr("Export All Conversations"),
             "Scholar_Navis_All_Conversations.schat",
@@ -476,7 +519,7 @@ class ChatAttachmentsMixin:
         if not path.lower().endswith(".schat"):
             path = os.path.splitext(path)[0] + ".schat"
 
-        self._start_export(path, tabs=tabs)
+        self._start_export(path, tabs=tabs, include_workspace_files=include_ws)
 
     def _current_conversation_name(self):
         """当前标签页的显示名（用于归档里的对话名）。"""
@@ -487,7 +530,7 @@ class ChatAttachmentsMixin:
         return None
 
 
-    def _start_export(self, path, tabs=None):
+    def _start_export(self, path, tabs=None, *, include_workspace_files: bool = True):
         """启动后台导出任务并挂上进度弹窗（当前对话 / 全部对话共用同一条链路）。
 
         :param tabs: 传入时按"多对话归档"导出；``None`` 表示导出当前对话的
@@ -513,11 +556,20 @@ class ChatAttachmentsMixin:
         self.export_task_mgr.sig_result.connect(self._on_export_result)
 
         from src.task.chat_tasks import ExportChatTask
+        from src.core import chat_session
         from src.core.chat_archive import normalize_tabs
-        export_tabs = tabs if tabs is not None else [{
-            "name": self._current_conversation_name(),
-            "messages": self.history,
-        }]
+        if tabs is not None:
+            export_tabs = tabs
+        else:
+            single_tab = {
+                "id": self._tab_id(),
+                "name": self._current_conversation_name(),
+                "messages": self.history,
+            }
+            web_ctx = chat_session.load_tab_payload(self._tab_id(), "web_guide_context")
+            if isinstance(web_ctx, dict) and web_ctx:
+                single_tab["web_guide_context"] = web_ctx
+            export_tabs = [single_tab]
         # 在 UI 线程先做一次 JSON 化快照：后台任务不再直接读正在被编辑/流式追加
         # 的 history 字典，避免跨线程读写同一对象。
         export_tabs = normalize_tabs(export_tabs)
@@ -527,6 +579,7 @@ class ChatAttachmentsMixin:
             mode=TaskMode.THREAD,
             path=path,
             tabs=export_tabs,
+            include_workspace_files=include_workspace_files,
         )
 
     def _on_export_state_changed(self, state, msg):
@@ -539,16 +592,19 @@ class ChatAttachmentsMixin:
             detail = tr("Saved to {name}").format(name=os.path.basename(result.get('path', '')))
             stats = result.get("stats") or {}
             embedded = int(stats.get("attachments") or 0)
+            ws_count = int(stats.get("workspace_files") or 0)
             placeholders = int(stats.get("placeholders") or 0)
             if embedded:
                 detail += "\n" + tr("{n} file(s) embedded into the archive.").format(n=embedded)
+            if ws_count:
+                detail += "\n" + tr("{n} workspace file(s) packed into the archive.").format(n=ws_count)
             if placeholders:
                 detail += "\n" + tr("{n} file(s) kept as name placeholders (too large or unavailable).").format(
                     n=placeholders)
             self.export_pd.show_finish_state(True, tr("Export Complete"), detail)
             ToastManager().show(tr("Conversation exported."), "success")
-            self.logger.info("Conversation archive written: %s (assets=%s, placeholders=%s)",
-                             result.get("path"), embedded, placeholders)
+            self.logger.info("Conversation archive written: %s (assets=%s, workspace_files=%s, placeholders=%s)",
+                             result.get("path"), embedded, ws_count, placeholders)
         else:
             self.export_pd.show_finish_state(
                 False, tr("Export Failed"),
@@ -559,11 +615,12 @@ class ChatAttachmentsMixin:
     def import_chat_history(self):
         """选择并导入对话归档（``.schat`` / ``.sqlite3`` / ``.db`` / ``.json``）。
 
-        归档可含一个或多个对话：单对话归档替换当前对话，多对话归档则新建对应
-        数量的标签页（见 :meth:`ChatTool.import_tabs`）。旧版 ZIP / 纯 JSON 归档
-        仍可导入。PDF/MD/TXT 已移除。
+        先快速预检归档元信息（对话数、消息数与工作区文件汇总），让用户确认并决定
+        是否同时导入工作区文件后再正式解包。
         """
+        from src.core.chat_archive import inspect_archive
         from src.task.chat_tasks import ImportChatHistoryTask
+        from src.ui.components.archive_options_dialog import ArchiveWorkspaceOptionsDialog
         from src.ui.components.dialog import ProgressDialog
 
         # 空历史也允许导入（直接填充），因此不做前置判空
@@ -573,21 +630,68 @@ class ChatAttachmentsMixin:
         if not path:
             return
 
+        include_ws = True
+        pre_confirmed = False
+        try:
+            preview = inspect_archive(path)
+            tab_cnt = int(preview.get("tab_count") or 0)
+            msg_cnt = int(preview.get("message_count") or 0)
+            ws_summary = preview.get("workspace_summary") or {}
+            if msg_cnt <= 0:
+                ToastManager().show(tr("No chat messages were found in the file."), "warning")
+                return
+            if tab_cnt > 1:
+                desc = tr(
+                    "Found {tabs} conversation(s) with {n} message(s).\n"
+                    "They will be opened as new conversations. Continue?"
+                ).format(tabs=tab_cnt, n=msg_cnt)
+            else:
+                desc = tr(
+                    "Found {n} message(s).\n"
+                    "This will replace the current conversation. Continue?"
+                ).format(n=msg_cnt)
+            opt_dlg = ArchiveWorkspaceOptionsDialog(
+                self.widget,
+                mode="import",
+                title=tr("Import Conversations"),
+                description=desc,
+                workspace_summary=ws_summary,
+                default_include=True,
+            )
+            if not opt_dlg.exec():
+                return
+            include_ws = opt_dlg.include_workspace_files
+            pre_confirmed = True
+        except Exception as e:
+            self.logger.warning("Archive pre-inspection failed (%s); falling back to full parse.", e)
+
         pd = ProgressDialog(self.widget, tr("Importing Conversations"),
                             tr("Reading conversation archive and extracting files..."))
         pd.show()
 
         self.import_task_mgr = TaskManager()
         self.import_task_mgr.sig_result.connect(
-            lambda res: self._on_import_history_result(res, path, pd))
+            lambda res: self._on_import_history_result(
+                res, path, pd, pre_confirmed=pre_confirmed, include_workspace_files=include_ws
+            )
+        )
         self.import_task_mgr.start_task(
             ImportChatHistoryTask,
             task_id="import_chat_history",
             mode=TaskMode.THREAD,
             path=path,
+            include_workspace_files=include_ws,
         )
 
-    def _on_import_history_result(self, result, path, pd):
+    def _on_import_history_result(
+        self,
+        result,
+        path,
+        pd,
+        *,
+        pre_confirmed: bool = False,
+        include_workspace_files: bool = True,
+    ):
         if not result or not result.get("success"):
             msg = result.get("msg", "Unknown error") if result else "Unknown error"
             pd.show_finish_state(False, tr("Import Failed"), msg)
@@ -612,36 +716,68 @@ class ChatAttachmentsMixin:
 
         from src.ui.components.dialog import StandardDialog
         if len(tabs) > 1:
-            self._import_into_new_tabs(tabs, path, pd, note, placeholders)
+            self._import_into_new_tabs(
+                tabs, path, pd, note, placeholders,
+                pre_confirmed=pre_confirmed,
+                include_workspace_files=include_workspace_files,
+            )
             return
 
         messages = tabs[0]["messages"]
-        # 确认是否用导入内容替换当前对话上下文
-        dlg = StandardDialog(
-            self.widget,
-            tr("Import Conversations"),
-            tr("Found {n} message(s).\n{note}\n\n"
-               "This will replace the current conversation. Continue?").format(
-                n=len(messages), note=note),
-            show_cancel=True,
-        )
-        if not dlg.exec():
-            pd.close_safe()
-            return
+        if not pre_confirmed:
+            # 兜底确认（仅当预检未执行时）
+            dlg = StandardDialog(
+                self.widget,
+                tr("Import Conversations"),
+                tr("Found {n} message(s).\n{note}\n\n"
+                   "This will replace the current conversation. Continue?").format(
+                    n=len(messages), note=note),
+                show_cancel=True,
+            )
+            if not dlg.exec():
+                pd.close_safe()
+                return
 
         # 归档里带了有意义的对话名时，一并恢复到当前标签页；默认名不覆盖
         # 用户现有的命名（否则一次导入会把自定义名字冲掉）。
-        from src.core.chat_archive import DEFAULT_TAB_NAME
+        from src.core.chat_archive import (
+            DEFAULT_TAB_NAME,
+            remap_attachment_paths,
+            restore_tab_workspace_files,
+        )
         imported_name = str(tabs[0].get("name") or "")
         container = getattr(self, "tabs_container", None)
         rename = getattr(container, "rename_tab", None)
         if imported_name and imported_name != DEFAULT_TAB_NAME and callable(rename):
             rename(self._tab_id(), imported_name)
-        # 标签也随归档恢复：导入进来的是一段对话，它的标签同样属于这段内容。
+
+        effective_tab_name = self._current_conversation_name() or imported_name or DEFAULT_TAB_NAME
+        restored_ws = 0
+        if include_workspace_files and tabs[0].get("workspace_files_entries"):
+            restored_ws, ws_remap = restore_tab_workspace_files(
+                tabs[0],
+                tab_name=str(effective_tab_name),
+                conversation_id=self._tab_id(),
+            )
+            if ws_remap:
+                remap_attachment_paths(messages, ws_remap)
+        else:
+            tabs[0].pop("workspace_files_entries", None)
+
+        # 标签与浏览器网页引导上下文（含固定/跟随模式绑定）也随归档一并恢复。
         imported_tags = [t for t in (tabs[0].get("tags") or []) if isinstance(t, str)]
         if imported_tags:
             from src.core import chat_session
             chat_session.save_tab_tags(self._tab_id(), imported_tags)
+        imported_web_ctx = tabs[0].get("web_guide_context")
+        if isinstance(imported_web_ctx, dict) and imported_web_ctx:
+            from src.core import chat_session
+            chat_session.save_tab_payload(self._tab_id(), "web_guide_context", imported_web_ctx)
+            try:
+                from src.api.gui_chat_bridge import GuiChatBridge
+                GuiChatBridge.instance().bump_tab_version(self._tab_id())
+            except Exception:
+                pass
 
         # 重建阶段（逐条渲染气泡）比解析慢得多，且全程在 UI 线程：这里改用异步
         # 分片推进（见 _apply_imported_history），进度对话框在这期间才能继续滚动
@@ -652,12 +788,14 @@ class ChatAttachmentsMixin:
             if success:
                 detail = tr("Imported {n} message(s) from:\n{name}").format(
                     n=len(messages), name=os.path.basename(path))
+                if restored_ws:
+                    detail += "\n" + tr("{n} workspace file(s) restored.").format(n=restored_ws)
                 if placeholders:
                     detail += "\n" + tr("{n} file(s) were not embedded; their names are kept.").format(
                         n=placeholders)
                 pd.show_finish_state(True, tr("Import Complete"), detail)
-                self.logger.info("Imported %d message(s) from %s (placeholders=%d)",
-                                 len(messages), path, placeholders)
+                self.logger.info("Imported %d message(s) from %s (workspace_files=%d, placeholders=%d)",
+                                 len(messages), path, restored_ws, placeholders)
             else:
                 pd.show_finish_state(False, tr("Import Error"),
                                      tr("Some messages could not be rendered."))
@@ -671,22 +809,33 @@ class ChatAttachmentsMixin:
             pd.show_finish_state(False, tr("Import Error"),
                                  tr("Failed to render chat history:\n{err}").format(err=e))
 
-    def _import_into_new_tabs(self, tabs, path, pd, note, placeholders=0):
+    def _import_into_new_tabs(
+        self,
+        tabs,
+        path,
+        pd,
+        note,
+        placeholders=0,
+        *,
+        pre_confirmed: bool = False,
+        include_workspace_files: bool = True,
+    ):
         """多对话归档：确认后交给容器新建标签页（不覆盖任何现有对话）。"""
         from src.ui.components.dialog import StandardDialog
 
         total = sum(len(t["messages"]) for t in tabs)
-        dlg = StandardDialog(
-            self.widget,
-            tr("Import Conversations"),
-            tr("Found {tabs} conversation(s) with {n} message(s).\n{note}\n\n"
-               "They will be opened as new conversations. Continue?").format(
-                tabs=len(tabs), n=total, note=note),
-            show_cancel=True,
-        )
-        if not dlg.exec():
-            pd.close_safe()
-            return
+        if not pre_confirmed:
+            dlg = StandardDialog(
+                self.widget,
+                tr("Import Conversations"),
+                tr("Found {tabs} conversation(s) with {n} message(s).\n{note}\n\n"
+                   "They will be opened as new conversations. Continue?").format(
+                    tabs=len(tabs), n=total, note=note),
+                show_cancel=True,
+            )
+            if not dlg.exec():
+                pd.close_safe()
+                return
 
         container = getattr(self, 'tabs_container', None)
         if container is None:
@@ -697,7 +846,9 @@ class ChatAttachmentsMixin:
 
         pd.update_progress(-1, tr("Opening {tabs} conversation(s)...").format(tabs=len(tabs)))
         try:
-            created = container.import_tabs(tabs)
+            created = container.import_tabs(
+                tabs, include_workspace_files=include_workspace_files
+            )
         except Exception as e:
             self.logger.exception("Failed to open imported conversations as tabs.")
             pd.show_finish_state(False, tr("Import Error"),
@@ -708,14 +859,17 @@ class ChatAttachmentsMixin:
             pd.show_finish_state(False, tr("Import Failed"),
                                  tr("No chat messages were found in the file."))
             return
+        restored_ws = int(getattr(container, "_last_import_workspace_restored", 0) or 0)
         detail = tr("Imported {tabs} conversation(s), {n} message(s) from:\n{name}").format(
             tabs=created, n=total, name=os.path.basename(path))
+        if restored_ws:
+            detail += "\n" + tr("{n} workspace file(s) restored.").format(n=restored_ws)
         if placeholders:
             detail += "\n" + tr("{n} file(s) were not embedded; their names are kept.").format(
                 n=placeholders)
         pd.show_finish_state(True, tr("Import Complete"), detail)
-        self.logger.info("Imported %d conversation(s), %d message(s) from %s.",
-                         created, total, path)
+        self.logger.info("Imported %d conversation(s), %d message(s) from %s (workspace_files=%d).",
+                         created, total, path, restored_ws)
 
     def _restore_message_remote_images(self, bubble, msg):
         """把历史里记录的"远程图片 -> 本地缓存"映射注入气泡，供正文渲染使用。"""

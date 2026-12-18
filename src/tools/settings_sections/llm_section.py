@@ -44,8 +44,8 @@ _MEDIA_ROLE_SPECS = (
         "model_prefix": "image_gen_model_name",
         "preset_attr": "combo_image_gen_preset",
         "model_attr": "combo_image_gen_model",
-        "follow_label": "Follow main model",
-        "follow_placeholder": "(follows main model)",
+        "follow_label": "Follow main model provider",
+        "follow_model_label": "Follow main model",
     },
     {
         "role": "video_gen",
@@ -53,8 +53,8 @@ _MEDIA_ROLE_SPECS = (
         "model_prefix": "video_gen_model_name",
         "preset_attr": "combo_video_gen_preset",
         "model_attr": "combo_video_gen_model",
-        "follow_label": "Follow main model",
-        "follow_placeholder": "(follows main model)",
+        "follow_label": "Follow main model provider",
+        "follow_model_label": "Follow main model",
     },
     {
         "role": "vision",
@@ -62,8 +62,8 @@ _MEDIA_ROLE_SPECS = (
         "model_prefix": "vision_model_name",
         "preset_attr": "combo_vision_preset",
         "model_attr": "combo_vision_model",
-        "follow_label": "None (use main model)",
-        "follow_placeholder": "(only for text-only main)",
+        "follow_label": "Follow main model provider",
+        "follow_model_label": "Follow main model",
     },
 )
 
@@ -220,7 +220,7 @@ class LlmSectionMixin:
         layout.addRow(tr("Model Metadata:"), meta_layout)
 
         layout.addRow(QFrame(frameShape=QFrame.HLine, frameShadow=QFrame.Sunken))
-        layout.addRow(tr("Model Name:"), model_layout)
+        layout.addRow(tr("Main Model:"), model_layout)
 
         # 当前模型的能力矩阵（LiteLLM 元数据口径）：支持与不支持都写出来。
         self.lbl_model_caps = QLabel("")
@@ -261,6 +261,46 @@ class LlmSectionMixin:
         gen_param_layout.addWidget(QLabel(tr("Top P:")))
         gen_param_layout.addWidget(self.input_llm_top_p, stretch=1)
         layout.addRow(tr("Generation Params:"), gen_param_layout)
+
+        # 全局跨 Provider 媒体路由（紧跟生成参数下方）：
+        # 左列选择服务商（或“跟随主模型服务商”），右列选择具体模型（或“跟随主模型”）。
+        self._pending_media_models = {}
+        media_tooltips = {
+            "image_gen": tr(
+                "Optional dedicated provider & model for AI image generation (e.g., gemini-nano-banana-3, "
+                "imagen-4, dall-e-3). Choose 'Follow main model provider' / 'Follow main model' to inherit."),
+            "video_gen": tr(
+                "Optional dedicated provider & model for AI video generation (e.g., veo-3.0, "
+                "gemini-omni-1.2-flash). Choose 'Follow main model provider' / 'Follow main model' to inherit."),
+            "vision": tr(
+                "Optional fallback provider & model used ONLY when the active main model cannot read "
+                "images (e.g., a text-only model). Leave as 'Follow main model provider' / 'Follow main model' unless needed."),
+        }
+        row_labels = {
+            "image_gen": tr("Image Generation:"),
+            "video_gen": tr("Video Generation:"),
+            "vision": tr("Vision Fallback:"),
+        }
+        for spec in _MEDIA_ROLE_SPECS:
+            preset_combo = BaseComboBox()
+            preset_combo.setToolTip(media_tooltips[spec["role"]])
+            model_combo = BaseComboBox(popup_search=True, max_popup_height=320)
+            model_combo.setToolTip(media_tooltips[spec["role"]])
+            setattr(self, spec["preset_attr"], preset_combo)
+            setattr(self, spec["model_attr"], model_combo)
+
+            row_box = QHBoxLayout()
+            row_box.setContentsMargins(0, 0, 0, 0)
+            row_box.addWidget(preset_combo, stretch=1)
+            row_box.addWidget(model_combo, stretch=1)
+            layout.addRow(row_labels[spec["role"]], row_box)
+
+        self.lbl_media_caps = QLabel("")
+        self.lbl_media_caps.setTextFormat(Qt.RichText)
+        self.lbl_media_caps.setWordWrap(True)
+        self.lbl_media_caps.setStyleSheet("font-size: 11px;")
+        self.lbl_media_caps.setVisible(False)
+        layout.addRow("", self.lbl_media_caps)
 
         # Gemini 原生专属参数面板：仅当选中 Google Gemini 原生端点时显示。
         self.gemini_params_widget = QWidget()
@@ -363,49 +403,6 @@ class LlmSectionMixin:
         self.gemini_params_widget.setVisible(False)
         layout.addRow(self.gemini_params_widget)
 
-        # 全局跨 Provider 媒体路由（独立于当前编辑的 Provider 预设）：
-        # 生图、生视频默认跟随主模型；识图回退仅作纯文本主模型的补充。
-        layout.addRow(QFrame(frameShape=QFrame.HLine, frameShadow=QFrame.Sunken))
-
-        self._pending_media_models = {}
-        media_tooltips = {
-            "image_gen": tr(
-                "Optional dedicated model for AI image generation (e.g., gemini-nano-banana-3, "
-                "imagen-4, dall-e-3). 'Follow main model' uses the active main model."),
-            "video_gen": tr(
-                "Optional dedicated model for AI video generation (e.g., veo-3.0, "
-                "gemini-omni-1.2-flash). 'Follow main model' uses the active main model."),
-            "vision": tr(
-                "Optional fallback model used ONLY when the active main model cannot read "
-                "images (e.g., a text-only model). Most modern main models read images "
-                "natively, so leave this as 'None' unless needed."),
-        }
-        row_labels = {
-            "image_gen": tr("Image Generation:"),
-            "video_gen": tr("Video Generation:"),
-            "vision": tr("Vision Fallback:"),
-        }
-        for spec in _MEDIA_ROLE_SPECS:
-            preset_combo = BaseComboBox()
-            preset_combo.setToolTip(media_tooltips[spec["role"]])
-            model_combo = BaseComboBox(popup_search=True, max_popup_height=320)
-            model_combo.setEnabled(False)
-            setattr(self, spec["preset_attr"], preset_combo)
-            setattr(self, spec["model_attr"], model_combo)
-
-            row_box = QHBoxLayout()
-            row_box.setContentsMargins(0, 0, 0, 0)
-            row_box.addWidget(preset_combo, stretch=1)
-            row_box.addWidget(model_combo, stretch=1)
-            layout.addRow(row_labels[spec["role"]], row_box)
-
-        self.lbl_media_caps = QLabel("")
-        self.lbl_media_caps.setTextFormat(Qt.RichText)
-        self.lbl_media_caps.setWordWrap(True)
-        self.lbl_media_caps.setStyleSheet("font-size: 11px;")
-        self.lbl_media_caps.setVisible(False)
-        layout.addRow("", self.lbl_media_caps)
-
         self.layout.addWidget(group)
 
         self.combo_llm_preset.currentIndexChanged.connect(self._on_llm_preset_changed)
@@ -415,7 +412,9 @@ class LlmSectionMixin:
         self.input_llm_url.textChanged.connect(lambda _t: self._update_gemini_params_visibility())
         self.input_llm_key.textChanged.connect(self._sync_llm_data_debounced)
         self.input_llm_context_window.textChanged.connect(self._sync_llm_data_debounced)
+        self.input_llm_context_window.textChanged.connect(lambda _t: self._refresh_model_capabilities())
         self.input_llm_max_output.textChanged.connect(self._sync_llm_data_debounced)
+        self.input_llm_max_output.textChanged.connect(lambda _t: self._refresh_model_capabilities())
 
         self.input_llm_temperature.textChanged.connect(self._sync_llm_data_debounced)
         self.input_llm_top_p.textChanged.connect(self._sync_llm_data_debounced)
@@ -569,6 +568,8 @@ class LlmSectionMixin:
         self.input_llm_url.setVisible(not is_native)
 
         self._refresh_model_combo(conf)
+        if hasattr(self, "combo_image_gen_preset"):
+            self._refresh_media_presets()
 
     # ---------- Data sync ----------
     def _refresh_litellm_models(self):
@@ -798,10 +799,13 @@ class LlmSectionMixin:
 
     # ---------- Multimodal / Image Gen / Video Gen ----------
     def _seed_pending_media_models(self):
-        """从已保存设置初始化各角色按 provider 记忆的模型名（未保存前不改 user_settings）。"""
+        """从已保存设置初始化各角色按 provider（含 "" = 跟随主模型服务商）记忆的模型名。"""
         pending = {}
         settings = getattr(self.config, "user_settings", None) or {}
         for spec in _MEDIA_ROLE_SPECS:
+            follow_val = str(settings.get(spec["model_prefix"]) or "").strip()
+            if follow_val:
+                pending[(spec["model_prefix"], "")] = follow_val
             prefix = f"{spec['model_prefix']}_"
             for key, val in settings.items():
                 if isinstance(key, str) and key.startswith(prefix):
@@ -830,20 +834,21 @@ class LlmSectionMixin:
         preset_combo.blockSignals(False)
 
     def _refresh_media_models(self, spec: dict):
-        """按所选 provider 回填模型下拉（仅更新控件，不提前改写 user_settings）。"""
+        """按所选服务商（为空时跟随主模型服务商）回填右侧模型下拉，首项恒为「跟随主模型」。"""
         preset_combo = getattr(self, spec["preset_attr"])
         model_combo = getattr(self, spec["model_attr"])
         pid = str(preset_combo.currentData() or "").strip()
-        conf = self._provider_conf_by_id(pid)
+        effective_pid = pid or self._get_active_llm_id()
+        conf = self._provider_conf_by_id(effective_pid)
 
         self._is_updating_vision_ui = True
         model_combo.blockSignals(True)
         model_combo.clear()
-        if conf is None:
-            model_combo.addItem(tr(spec["follow_placeholder"]), "")
-            model_combo.setEnabled(False)
-        else:
-            model_combo.setEnabled(True)
+        model_combo.setEnabled(True)
+        model_combo.addItem(tr(spec["follow_model_label"]), "")
+
+        models = []
+        if conf is not None:
             models = [str(m).strip() for m in (conf.get("fetched_models") or []) if str(m).strip()]
             for m in (conf.get("models_config") or {}):
                 clean_m = str(m).strip()
@@ -852,15 +857,23 @@ class LlmSectionMixin:
             current = str(conf.get("model_name") or "").strip()
             if current and current not in models:
                 models.insert(0, current)
-            pending = getattr(self, "_pending_media_models", None) or {}
-            chosen = str(pending.get((spec["model_prefix"], pid))
-                         or self.config.user_settings.get(f"{spec['model_prefix']}_{pid}")
-                         or current).strip()
-            for m in models:
-                model_combo.addItem(m, m)
-            idx = model_combo.findText(chosen)
-            if idx >= 0:
-                model_combo.setCurrentIndex(idx)
+
+        pending = getattr(self, "_pending_media_models", None) or {}
+        pending_key = (spec["model_prefix"], pid)
+        if pending_key in pending:
+            chosen = str(pending[pending_key] or "").strip()
+        elif pid:
+            chosen = str(self.config.user_settings.get(f"{spec['model_prefix']}_{pid}") or "").strip()
+        else:
+            chosen = str(self.config.user_settings.get(spec["model_prefix"]) or "").strip()
+
+        if chosen and chosen not in models:
+            models.insert(0, chosen)
+        for m in models:
+            model_combo.addItem(m, m)
+
+        idx = model_combo.findData(chosen) if chosen else 0
+        model_combo.setCurrentIndex(idx if idx >= 0 else 0)
         model_combo.blockSignals(False)
         self._is_updating_vision_ui = False
 
@@ -871,7 +884,6 @@ class LlmSectionMixin:
             return
         try:
             from src.core.token_estimator import media_capabilities
-            from src.ui.components.model_selector import CAPABILITY_LABELS
         except Exception:
             label.setText("")
             label.setVisible(False)
@@ -881,14 +893,18 @@ class LlmSectionMixin:
         muted = tm.color("text_muted")
         warn = tm.color("warning")
         lines = []
+        active_pid = self._get_active_llm_id()
         for spec in _MEDIA_ROLE_SPECS:
             preset_combo = getattr(self, spec["preset_attr"], None)
             model_combo = getattr(self, spec["model_attr"], None)
             if preset_combo is None or model_combo is None:
                 continue
             pid = str(preset_combo.currentData() or "").strip()
-            model = model_combo.currentText().strip()
-            if not pid or not model:
+            model = str(model_combo.currentData() or "").strip()
+            if not model and pid and pid != active_pid:
+                conf = self._provider_conf_by_id(pid)
+                model = str((conf or {}).get("model_name") or "").strip()
+            if not model:
                 continue
             safe_model = _html.escape(model)
             caps = media_capabilities(model)
@@ -985,12 +1001,10 @@ class LlmSectionMixin:
         preset_combo = getattr(self, spec["preset_attr"])
         model_combo = getattr(self, spec["model_attr"])
         pid = str(preset_combo.currentData() or "").strip()
-        if pid:
-            model = model_combo.currentText().strip()
-            if model:
-                if not hasattr(self, "_pending_media_models"):
-                    self._pending_media_models = {}
-                self._pending_media_models[(spec["model_prefix"], pid)] = model
+        model = str(model_combo.currentData() or "").strip()
+        if not hasattr(self, "_pending_media_models"):
+            self._pending_media_models = {}
+        self._pending_media_models[(spec["model_prefix"], pid)] = model
         self._refresh_media_caps_summary()
 
     def _collect_media_settings(self) -> dict:
@@ -999,19 +1013,21 @@ class LlmSectionMixin:
         valid_pids = {str(c.get("id") or "").strip() for c in self.llm_configs}
         pending = getattr(self, "_pending_media_models", None) or {}
         for (prefix, pid), model in pending.items():
-            if pid in valid_pids and model:
-                out[f"{prefix}_{pid}"] = model
+            if pid and pid in valid_pids:
+                out[f"{prefix}_{pid}"] = str(model or "").strip()
         for spec in _MEDIA_ROLE_SPECS:
             preset_combo = getattr(self, spec["preset_attr"], None)
             model_combo = getattr(self, spec["model_attr"], None)
             if preset_combo is None or model_combo is None:
                 continue
             pid = str(preset_combo.currentData() or "").strip()
+            model = str(model_combo.currentData() or "").strip()
             out[spec["id_key"]] = pid
             if pid and pid in valid_pids:
-                model = model_combo.currentText().strip()
-                if model:
-                    out[f"{spec['model_prefix']}_{pid}"] = model
+                out[f"{spec['model_prefix']}_{pid}"] = model
+                out[spec["model_prefix"]] = ""
+            else:
+                out[spec["model_prefix"]] = model
         return out
 
     # ---------- Provider CRUD ----------
@@ -1070,13 +1086,55 @@ class LlmSectionMixin:
         return self._extract_real_model_name(self.combo_llm_model.currentText().strip())
 
     def _refresh_model_capabilities(self):
-        """按当前模型在 LiteLLM 表里的条目刷新能力行（设置页只陈述能力本身）。"""
+        """按当前模型刷新主模型下方的容量（最大上下文/输入、最大输出）与媒体能力行。"""
         label = getattr(self, "lbl_model_caps", None)
         if label is None:
             return
-        from src.ui.components.model_selector import capability_summary_html
+        from src.core.token_estimator import _static_context_window, litellm_max_output
+        from src.ui.components.model_selector import capability_summary_html, format_context_size
+
         model = self._current_real_model_name()
-        label.setText(capability_summary_html(model) if model else "")
+        if not model:
+            label.setText("")
+            return
+
+        ctx = parse_optional_positive_int(
+            self.input_llm_context_window.text() if hasattr(self, "input_llm_context_window") else ""
+        )
+        if ctx <= 0:
+            ctx = _static_context_window(model)
+
+        max_out = parse_optional_positive_int(
+            self.input_llm_max_output.text() if hasattr(self, "input_llm_max_output") else ""
+        )
+        if max_out <= 0:
+            max_out = litellm_max_output(model)
+
+        tm = ThemeManager()
+        muted = tm.color("text_muted")
+        text_main = tm.color("text_main")
+        weight = strong_weight_css()
+
+        def _fmt_limit(val: int) -> str:
+            if val <= 0:
+                return f"<span style='color:{muted};'>{_html.escape(tr('Unknown'))}</span>"
+            short = format_context_size(val)
+            return (
+                f"<span style='color:{text_main}; font-weight:{weight};'>{_html.escape(short)}</span>"
+                f" <span style='color:{muted};'>({val:,} tokens)</span>"
+            )
+
+        ctx_lbl = tr("Max Context (Input):")
+        out_lbl = tr("Max Output:")
+        ctx_sep = "" if ctx_lbl.endswith("：") else " "
+        out_sep = "" if out_lbl.endswith("：") else " "
+        limits_line = (
+            f"<span style='color:{muted};'>{_html.escape(ctx_lbl)}</span>{ctx_sep}{_fmt_limit(ctx)}"
+            f" <span style='color:{muted};'>·</span> "
+            f"<span style='color:{muted};'>{_html.escape(out_lbl)}</span>{out_sep}{_fmt_limit(max_out)}"
+        )
+        caps_html = capability_summary_html(model)
+        label.setText(f"{limits_line}<br>{caps_html}")
 
     def _update_current_model_marker(self, real_name, mode):
         self.combo_llm_model.blockSignals(True)

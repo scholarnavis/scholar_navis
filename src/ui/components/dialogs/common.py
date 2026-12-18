@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (QLabel, QFrame, QHBoxLayout, QLineEdit, QProgress
 
 from src.ui.components.dialogs.base import BaseDialog
 from src.ui.components.toast import ToastManager
+from src.core.i18n import tr
 from src.core.theme_manager import strong_weight_css
 
 logger = logging.getLogger(__name__)
@@ -22,8 +23,8 @@ __all__ = [
 
 
 class StandardDialog(BaseDialog):
-    def __init__(self, parent=None, title="Notification", message="", show_cancel=False, width=420):
-        super().__init__(parent, title=title, width=width)
+    def __init__(self, parent=None, title=None, message="", show_cancel=False, width=420):
+        super().__init__(parent, title=title if title is not None else tr("Notification"), width=width)
 
         self.is_long_text = len(message) > 300 or message.count('\n') > 8
 
@@ -46,8 +47,8 @@ class StandardDialog(BaseDialog):
             self.content_layout.addWidget(self.msg_label)
 
         if show_cancel:
-            self.add_button("Cancel", self.reject)
-        self.add_button("OK", self.accept, is_primary=True)
+            self.add_button(tr("Cancel"), self.reject)
+        self.add_button(tr("OK"), self.accept, is_primary=True)
 
         self._apply_theme()
 
@@ -64,17 +65,19 @@ class StandardDialog(BaseDialog):
 class ProgressDialog(BaseDialog):
     sig_canceled = Signal()
 
-    def __init__(self, parent=None, title="Processing", message="Please wait...", telemetry_config=None):
-        super().__init__(parent, title=title, width=540)
+    def __init__(self, parent=None, title=None, message=None, telemetry_config=None):
+        resolved_title = title if title is not None else tr("Processing")
+        resolved_msg = message if message is not None else tr("Please wait...")
+        super().__init__(parent, title=resolved_title, width=540)
         self.setWindowModality(Qt.ApplicationModal)
 
         # 恢复系统原生标题栏/边框：不自定义 frameless 窗口。
         self.setWindowFlags(
             Qt.Dialog | Qt.CustomizeWindowHint | Qt.WindowTitleHint
             | Qt.WindowCloseButtonHint)
-        self.setWindowTitle(title)
+        self.setWindowTitle(resolved_title)
 
-        self.lbl_message = QLabel(message)
+        self.lbl_message = QLabel(resolved_msg)
         self.lbl_message.setWordWrap(True)
         self.content_layout.addWidget(self.lbl_message)
 
@@ -91,7 +94,7 @@ class ProgressDialog(BaseDialog):
         self.lbl_warn_icon = QLabel()
         self.lbl_warn_icon.setFixedSize(16, 16)
         self.lbl_warn_text = QLabel(
-            "Task is still in progress. Large models or network latency may take extra time, please wait...")
+            tr("Task is still in progress. Large models or network latency may take extra time, please wait..."))
         self.lbl_warn_text.setWordWrap(True)
         self.lbl_warn_text.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Minimum)
         self.lbl_warn_text.setMinimumHeight(32)
@@ -106,7 +109,7 @@ class ProgressDialog(BaseDialog):
 
         self.content_layout.addStretch()
 
-        self.btn_cancel = self.add_button("Cancel Task", self.on_cancel_clicked, is_danger=True)
+        self.btn_cancel = self.add_button(tr("Cancel Task"), self.on_cancel_clicked, is_danger=True)
 
         self._apply_theme()
         self.adjustSize()
@@ -233,7 +236,7 @@ class ProgressDialog(BaseDialog):
             btn.clicked.disconnect()
         except (RuntimeError, TypeError):
             pass
-        btn.setText("OK")
+        btn.setText(tr("OK"))
         btn.setEnabled(True)
         # 关键：取消流程会隐藏按钮，这里必须显式恢复可见，否则"确定"会消失
         btn.setVisible(True)
@@ -259,9 +262,14 @@ class ProgressDialog(BaseDialog):
         if blocking:
             self.exec()
 
-    def show_success_state(self, title="Success", message="Task completed successfully."):
+    def show_success_state(self, title=None, message=None):
         """就地提示成功，不阻塞调用方（调用点后续逻辑继续执行）。"""
-        self._enter_result_state(title, message, success=True, blocking=False)
+        self._enter_result_state(
+            title if title is not None else tr("Success"),
+            message if message is not None else tr("Task completed successfully."),
+            success=True,
+            blocking=False,
+        )
 
     def show_finish_state(self, success: bool, title: str, message: str):
         """就地提示最终结果，并阻塞到用户点击确认后再返回。"""
@@ -269,7 +277,7 @@ class ProgressDialog(BaseDialog):
 
     def on_cancel_clicked(self):
         # 1. 更新 UI 状态，隐藏取消按钮，提示用户等待
-        self.lbl_message.setText("Cancelling... waiting for background task to safely terminate.")
+        self.lbl_message.setText(tr("Cancelling... waiting for background task to safely terminate."))
         self.btn_cancel.setVisible(False)
         self.stalled_warning_widget.setVisible(False)
 
@@ -315,13 +323,15 @@ class ProgressDialog(BaseDialog):
 
 class UnsavedChangesDialog(BaseDialog):
     def __init__(self, parent):
-        super().__init__(parent, title="Unsaved Modifications", width=460)
+        super().__init__(parent, title=tr("Unsaved Modifications"), width=460)
         self.user_choice = "close"  # Default fallback action
 
         # Configure the message label
         msg_label = QLabel(
-            "You have unsaved configuration changes.\n"
-            "Please specify how you would like to proceed before navigating away:"
+            tr(
+                "You have unsaved configuration changes.\n"
+                "Please specify how you would like to proceed before navigating away:"
+            )
         )
         msg_label.setWordWrap(True)
         msg_label.setStyleSheet(
@@ -335,9 +345,9 @@ class UnsavedChangesDialog(BaseDialog):
             self.accept() if accept else self.reject()
 
         # Construct Footer Buttons
-        btn_close = self.add_button("Close", lambda: set_choice("close"))
-        btn_revert = self.add_button("Revert Changes", lambda: set_choice("revert"), is_danger=True)
-        btn_save = self.add_button("Save Settings", lambda: set_choice("save", True), is_primary=True)
+        btn_close = self.add_button(tr("Close"), lambda: set_choice("close"))
+        btn_revert = self.add_button(tr("Revert Changes"), lambda: set_choice("revert"), is_danger=True)
+        btn_save = self.add_button(tr("Save Settings"), lambda: set_choice("save", True), is_primary=True)
 
         btn_close.setFixedWidth(80)
         btn_revert.setFixedWidth(130)
@@ -346,26 +356,30 @@ class UnsavedChangesDialog(BaseDialog):
 
 class ExportPasswordDialog(BaseDialog):
     def __init__(self, parent):
-        super().__init__(parent, title="Export Security", width=420)
+        super().__init__(parent, title=tr("Export Security"), width=420)
         self.password = None
         self.is_cancelled = True
         self.regex = re.compile(r'^[a-zA-Z0-9@_\-+=!#$&^*]+$')
 
         lbl = QLabel(
-            "Set a password to encrypt the exported configuration.\nLeave completely blank for an unencrypted JSON export.")
+            tr(
+                "Set a password to encrypt the exported configuration.\n"
+                "Leave completely blank for an unencrypted JSON export."
+            )
+        )
         lbl.setWordWrap(True)
         lbl.setStyleSheet(
             f"color: {self.tm.color('text_main')}; font-size: 13px; border: none; background: transparent;")
 
         self.inp_pass = QLineEdit()
         self.inp_pass.setEchoMode(QLineEdit.Password)
-        self.inp_pass.setPlaceholderText("Min 6 chars (a-zA-Z0-9@_-+=!#$&^*)")
+        self.inp_pass.setPlaceholderText(tr("Min 6 chars (a-zA-Z0-9@_-+=!#$&^*)"))
 
         self.content_layout.addWidget(lbl)
         self.content_layout.addWidget(self.inp_pass)
 
-        btn_cancel = self.add_button("Cancel", self.reject)
-        btn_confirm = self.add_button("Confirm", self._validate, is_primary=True)
+        btn_cancel = self.add_button(tr("Cancel"), self.reject)
+        btn_confirm = self.add_button(tr("Confirm"), self._validate, is_primary=True)
         btn_cancel.setFixedWidth(100)
         btn_confirm.setFixedWidth(100)
 
@@ -377,7 +391,7 @@ class ExportPasswordDialog(BaseDialog):
             return
 
         if len(pwd) < 6 or not self.regex.match(pwd):
-            ToastManager().show("Invalid password! Min 6 chars. Allowed: a-zA-Z0-9@_-+=!#$&^*", "error")
+            ToastManager().show(tr("Invalid password! Min 6 chars. Allowed: a-zA-Z0-9@_-+=!#$&^*"), "error")
             return
 
         self.password = pwd
@@ -387,24 +401,24 @@ class ExportPasswordDialog(BaseDialog):
 
 class ImportPasswordDialog(BaseDialog):
     def __init__(self, parent):
-        super().__init__(parent, title="Encrypted Bundle Detected", width=420)
+        super().__init__(parent, title=tr("Encrypted Bundle Detected"), width=420)
         self.password = None
         self.is_cancelled = True
 
-        lbl = QLabel("This configuration is encrypted.\nPlease enter the password to unlock:")
+        lbl = QLabel(tr("This configuration is encrypted.\nPlease enter the password to unlock:"))
         lbl.setWordWrap(True)
         lbl.setStyleSheet(
             f"color: {self.tm.color('text_main')}; font-size: 13px; border: none; background: transparent;")
 
         self.inp_pass = QLineEdit()
         self.inp_pass.setEchoMode(QLineEdit.Password)
-        self.inp_pass.setPlaceholderText("Enter decryption password...")
+        self.inp_pass.setPlaceholderText(tr("Enter decryption password..."))
 
         self.content_layout.addWidget(lbl)
         self.content_layout.addWidget(self.inp_pass)
 
-        btn_cancel = self.add_button("Cancel", self.reject)
-        btn_confirm = self.add_button("Confirm", self._validate, is_primary=True)
+        btn_cancel = self.add_button(tr("Cancel"), self.reject)
+        btn_confirm = self.add_button(tr("Confirm"), self._validate, is_primary=True)
         btn_cancel.setFixedWidth(100)
         btn_confirm.setFixedWidth(100)
 
@@ -412,7 +426,7 @@ class ImportPasswordDialog(BaseDialog):
         pwd = self.inp_pass.text()
         if not pwd:
             from src.ui.components.toast import ToastManager
-            ToastManager().show("Password cannot be empty.", "error")
+            ToastManager().show(tr("Password cannot be empty."), "error")
             return
         self.password = pwd
         self.is_cancelled = False
@@ -421,13 +435,13 @@ class ImportPasswordDialog(BaseDialog):
 
 class AddModelDialog(BaseDialog):
     def __init__(self, parent=None):
-        super().__init__(parent, title="Add Custom Model", width=350)
+        super().__init__(parent, title=tr("Add Custom Model"), width=350)
         self.inp_name = QLineEdit()
-        self.inp_name.setPlaceholderText("Enter model ID/name...")
+        self.inp_name.setPlaceholderText(tr("Enter model ID/name..."))
         self.content_layout.addWidget(self.inp_name)
 
-        self.add_button("Cancel", self.reject)
-        self.add_button("Add", self.accept, is_primary=True)
+        self.add_button(tr("Cancel"), self.reject)
+        self.add_button(tr("Add"), self.accept, is_primary=True)
 
         self._apply_theme()
 

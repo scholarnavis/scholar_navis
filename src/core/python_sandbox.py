@@ -733,15 +733,19 @@ def run_workspace_python(
     else:
         status = "error"
 
+    output_dir_uri = workspace_files.file_uri_for(output_dir)
+    tab_folder = workspace_files.sanitize_tab_dir_name(tab_name, conversation_id=conversation_id)
     return {
         "status": status,
         "returncode": returncode,
         "runtime_mode": runtime["mode"],
         "python_version": runtime["version"],
-        "tab_folder": workspace_files.sanitize_tab_dir_name(tab_name, conversation_id=conversation_id),
+        "tab_folder": tab_folder,
         "cwd": scratch_dir,
         "input_dir": os.path.join(scratch_dir, "inputs"),
         "output_dir": output_dir,
+        "output_dir_uri": output_dir_uri,
+        "output_dir_markdown_link": f"[outputs/{tab_folder}/]({output_dir_uri})",
         "stdout": stdout,
         "stderr": stderr,
         "stdout_truncated": stdout_trunc,

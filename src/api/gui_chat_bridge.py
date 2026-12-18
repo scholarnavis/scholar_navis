@@ -512,13 +512,23 @@ class GuiChatBridge:
 
     def cancel_generation_in_gui_tab(self, tab_id: str) -> bool:
         """Request cancellation of an in-flight generation in a live GUI tab."""
+        try:
+            from src.core import fulltext_bridge
+            fulltext_bridge.cancel_conversation(tab_id, message="generation cancelled via API")
+        except Exception:
+            pass
+
         if not self.is_gui_attached():
             return False
 
         def _cancel_on_main():
             conv = self._find_conv(tab_id)
             if conv is not None and hasattr(conv, "cancel_generation"):
-                conv.cancel_generation()
+                try:
+                    conv.cancel_generation(force=True, silent=True)
+                except TypeError:
+                    conv.cancel_generation()
+                self.bump_tab_version(tab_id)
                 return True
             return False
 

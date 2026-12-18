@@ -26,6 +26,7 @@ from src.core.chat_typography import (PARAMS, SCOPE_LABELS, SCOPES,
                                       TypographyParam, config_key, defaults,
                                       read, serialize)
 from src.core.config_manager import ConfigManager
+from src.core.i18n import tr
 from src.core.signals import GlobalSignals
 from src.core.theme_manager import ThemeManager, strong_weight_css
 from src.ui.components.chat_bubble import ChatBubbleWidget
@@ -153,7 +154,7 @@ class ChatTypographyDialog(BaseDialog):
     PREVIEW_DEBOUNCE_MS = 120
 
     def __init__(self, parent=None):
-        super().__init__(parent, title=_TITLE, width=_PANEL_WIDTH)
+        super().__init__(parent, title=tr(_TITLE), width=_PANEL_WIDTH)
         self.config = ConfigManager()
 
         #: 面板打开时的基线（"是否已修改"的判定依据；Cancel 不写盘，天然回滚）
@@ -182,8 +183,8 @@ class ChatTypographyDialog(BaseDialog):
 
     # ------------------------------------------------------------- UI ---
     def _build_ui(self):
-        self._title_lbl = QLabel("Chat Typography")
-        self.lbl_modified = QLabel("● Unsaved changes")
+        self._title_lbl = QLabel(tr("Chat Typography"))
+        self.lbl_modified = QLabel(tr("● Unsaved changes"))
         self.lbl_modified.setVisible(False)
 
         title_row = QHBoxLayout()
@@ -193,37 +194,40 @@ class ChatTypographyDialog(BaseDialog):
         self.content_layout.addLayout(title_row)
 
         self._hint_lbl = QLabel(
-            "Control how LLM answers and your own messages are rendered. Changes "
-            "also apply to messages already on screen.\n"
-            "Line spacing is a percentage of the font size (100% = single spacing). "
-            "Headings (H1–H6) have no controls of their own: their size and spacing "
-            "offsets are derived automatically from these values.")
+            tr(
+                "Control how LLM answers and your own messages are rendered. Changes "
+                "also apply to messages already on screen.\n"
+                "Line spacing is a percentage of the font size (100% = single spacing). "
+                "Headings (H1–H6) have no controls of their own: their size and spacing "
+                "offsets are derived automatically from these values."
+            )
+        )
         self._hint_lbl.setWordWrap(True)
         self.content_layout.addWidget(self._hint_lbl)
 
         self.content_layout.addWidget(self._build_param_group())
         self.content_layout.addWidget(self._build_preview_group(), 1)
 
-        self.btn_reset = self.add_button(" Restore Defaults", self._on_restore_defaults)
+        self.btn_reset = self.add_button(f" {tr('Restore Defaults')}", self._on_restore_defaults)
         self.btn_reset.setFixedWidth(140)
-        self.add_button(" Cancel", self.reject)
-        self.add_button(" Apply", self._on_apply, is_primary=True)
+        self.add_button(tr("Cancel"), self.reject)
+        self.add_button(tr("Apply"), self._on_apply, is_primary=True)
 
     def _build_param_group(self) -> QGroupBox:
-        group = QGroupBox("Parameters")
+        group = QGroupBox(tr("Parameters"))
         self._param_grid = QGridLayout(group)
         grid = self._param_grid
         grid.setHorizontalSpacing(16)
         grid.setVerticalSpacing(8)
 
         for column, scope in enumerate(SCOPES, start=1):
-            head = QLabel(SCOPE_LABELS[scope])
+            head = QLabel(tr(SCOPE_LABELS[scope]))
             head.setAlignment(Qt.AlignCenter)
             self._scope_heads.append(head)
             grid.addWidget(head, 0, column)
 
         for row, param in enumerate(PARAMS, start=1):
-            label = QLabel(param.label)
+            label = QLabel(tr(param.label))
             label.setMinimumWidth(110)
             self._plain_labels.append(label)
             grid.addWidget(label, row, 0)
@@ -253,7 +257,7 @@ class ChatTypographyDialog(BaseDialog):
 
         按钮行、气泡样式、内外边距全部保持生产样貌——预览即聊天页。
         """
-        group = QGroupBox("Live preview")
+        group = QGroupBox(tr("Live preview"))
         outer = QVBoxLayout(group)
         outer.setContentsMargins(8, 6, 8, 8)
 
@@ -361,7 +365,8 @@ class ChatTypographyDialog(BaseDialog):
     def _sync_dirty_state(self):
         modified = self._is_modified()
         self.lbl_modified.setVisible(modified)
-        self.setWindowTitle(f"{_TITLE} *" if modified else _TITLE)
+        title = tr(_TITLE)
+        self.setWindowTitle(f"{title} *" if modified else title)
 
     def _on_param_changed(self, key: str, value: float):
         self._draft[key] = float(value)
@@ -406,13 +411,17 @@ class ChatTypographyDialog(BaseDialog):
         if self._close_confirmed or not self._is_modified():
             return True
 
-        prompt = BaseDialog(self, title="Unsaved Changes", width=440)
-        label = QLabel("You have unsaved chat typography changes.\n"
-                       "Close this panel and discard them?")
+        prompt = BaseDialog(self, title=tr("Unsaved Changes"), width=440)
+        label = QLabel(
+            tr(
+                "You have unsaved chat typography changes.\n"
+                "Close this panel and discard them?"
+            )
+        )
         label.setWordWrap(True)
         prompt.content_layout.addWidget(label)
-        prompt.add_button(" Keep Editing", prompt.reject)
-        prompt.add_button(" Discard Changes", prompt.accept, is_danger=True)
+        prompt.add_button(tr("Keep Editing"), prompt.reject)
+        prompt.add_button(tr("Discard Changes"), prompt.accept, is_danger=True)
         prompt._apply_theme()
 
         if prompt.exec() != QDialog.DialogCode.Accepted:

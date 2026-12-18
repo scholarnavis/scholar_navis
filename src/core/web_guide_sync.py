@@ -99,13 +99,45 @@ def merge_web_context_preserving_imports(
     incoming_ctx: Optional[Dict[str, Any]],
     existing_ctx: Optional[Dict[str, Any]],
 ) -> Dict[str, Any]:
-    """Merge an incoming browser web context while keeping workspace ``importedFiles``."""
+    """Merge an incoming browser web context while keeping ``importedFiles`` and locked ``tabBinding``."""
     base = dict(existing_ctx) if isinstance(existing_ctx, dict) else {}
     if not isinstance(incoming_ctx, dict) or not incoming_ctx:
         return base
     merged = dict(incoming_ctx)
     if "importedFiles" not in merged and isinstance(base.get("importedFiles"), list):
         merged["importedFiles"] = list(base["importedFiles"])
+
+    # Preserve per-conversation mode lock across syncs/restarts: once a conversation
+    # has locked tabBinding.mode ('pinned' or 'follow'), later updates keep that mode
+    # and may only refresh boundUrl/boundTitle when in pinned mode.
+    old_bind = base.get("tabBinding") if isinstance(base.get("tabBinding"), dict) else None
+    new_bind = merged.get("tabBinding") if isinstance(merged.get("tabBinding"), dict) else None
+    if old_bind and old_bind.get("locked"):
+        locked_mode = str(old_bind.get("mode") or "pinned").strip().lower()
+        if locked_mode not in ("pinned", "follow"):
+            locked_mode = "pinned"
+        preserved = {
+            "mode": locked_mode,
+            "locked": True,
+            "boundUrl": str(
+                (new_bind or {}).get("boundUrl")
+                or old_bind.get("boundUrl")
+                or merged.get("url")
+                or base.get("url")
+                or ""
+            ).strip() if locked_mode == "pinned" else "",
+            "boundTitle": str(
+                (new_bind or {}).get("boundTitle")
+                or old_bind.get("boundTitle")
+                or merged.get("title")
+                or base.get("title")
+                or ""
+            ).strip() if locked_mode == "pinned" else "",
+        }
+        merged["tabBinding"] = preserved
+    elif old_bind and not new_bind:
+        merged["tabBinding"] = dict(old_bind)
+
     return merged
 
 
@@ -229,7 +261,11 @@ def format_web_context_for_prompt(web_ctx: Optional[Dict[str, Any]]) -> str:
         "via `read_workspace_file` or process/analyze/visualize them via `run_workspace_python` (writing tables, "
         "processed data, and matplotlib/seaborn figures into `NAVIS_OUTPUT_DIR`) or enabled `bio_*` tools. "
         "If a download URL or dataset page requires login/cookies or returns 401/403 from desktop fetchers, "
-        "advise the user to click 'Import' / 'Capture Page' / 'Import Selection' in the browser extension's Data & Workspace drawer so the authenticated browser transfers it into `inputs/`. "
+        "advise the user to import it from the browser extension's data/workspace drawer (localized UI labels: "
+        "in Chinese use 「页面资源与工作区」抽屉中的「导入工作区」/「导入全部页」/「追加」/「采集正文」/「导入选中文本」; "
+        "in English use the 'Page Resources & Workspace' drawer's 'Import' / 'Import All Pages' / 'Append' / 'Capture Page' / 'Import Selection') "
+        "so the authenticated browser transfers it into `inputs/`. ALWAYS use UI labels matching the user's language—never mix English extension button names into Chinese text or vice versa. "
+        "When you write files into `outputs/` via `write_workspace_file` or `run_workspace_python`, include clickable Markdown hyperlinks (`markdown_link` / `folder_markdown_link`) so the user can open the file or output folder in one click. "
         "Only if the user asks for webpage navigation, menu locations, or form/<select> parameter guidance on this linked site, "
         "you may optionally append ONE fenced ```json block with `recommended_tool`, `field_recommendations`, and `guide_steps` "
         "at the very end so the browser extension renders interactive highlight/fill cards. "
@@ -256,11 +292,20 @@ def build_web_guide_instruction(
 
     lang_norm = str(language or "").strip().lower()
     if lang_norm == "en":
-        lang_rule = "Write `reply`, `summary`, `title`, `instruction`, and `reason` in clear English."
+        lang_rule = (
+            "Write `reply`, `summary`, `title`, `instruction`, and `reason` in clear English. "
+            "When referring to browser extension UI controls, use English names only "
+            "('Page Resources & Workspace' drawer, 'Import', 'Import All Pages', 'Append', 'Capture Page', 'Import Selection')."
+        )
     elif lang_norm == "zh":
-        lang_rule = "请使用清晰友好的简体中文撰写 `reply`、`summary`、`title`、`instruction` 和 `reason`。"
+        lang_rule = (
+            "请使用清晰友好的简体中文撰写 `reply`、`summary`、`title`、`instruction` 和 `reason`。"
+            "提及浏览器扩展界面按钮或抽屉时一律使用中文名称（如「页面资源与工作区」抽屉、「导入工作区」、「导入全部页」、「追加」、「采集正文」、「导入选中文本」），不要混入英文按钮名。"
+        )
     else:
-        lang_rule = "用清晰友好的中文（或随用户提问语种）撰写解答与操作说明。"
+        lang_rule = (
+            "用清晰友好的中文（或随用户提问语种）撰写解答与操作说明；提及扩展界面按钮或抽屉名称时，务必与正文语种保持一致，避免中英混杂。"
+        )
 
     select_rule = (
         "IMPORTANT FOR <select> DROPDOWNS: For `recommended_label` and `value_label`, ALWAYS provide the exact "

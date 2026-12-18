@@ -88,6 +88,183 @@ class TestWorkspaceSandbox(unittest.TestCase):
                 found = workspace_refs.artifacts_in_text(text)
                 self.assertEqual(found, [os.path.abspath(out_res["local_path"])])
 
+    def test_csv_append_import_deduplicates_header_for_paginated_tables(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.object(workspace_files, "BASE_DIR", tmp):
+                page1 = b"Species,GeneID,Trait\nRice,Os01g01,fertility\nRice,Os02g02,yield\n"
+                page2 = b"Species,GeneID,Trait\nMaize,Zm01,grain number\n"
+
+                res1 = workspace_files.import_file(
+                    "page_table_1.csv", page1, scope="scratch", mode="overwrite", tab_name="gwas"
+                )
+                self.assertEqual(res1["line_count"], 3)
+
+                res2 = workspace_files.import_file(
+                    "page_table_1.csv", page2, scope="scratch", mode="append", tab_name="gwas"
+                )
+                self.assertEqual(res2["mode"], "append")
+                self.assertEqual(res2["line_count"], 4)
+
+                with open(res2["local_path"], "r", encoding="utf-8") as f:
+                    lines = [ln.strip() for ln in f.read().splitlines() if ln.strip()]
+                self.assertEqual(
+                    lines,
+                    [
+                        "Species,GeneID,Trait",
+                        "Rice,Os01g01,fertility",
+                        "Rice,Os02g02,yield",
+                        "Maize,Zm01,grain number",
+                    ],
+                )
+
+    def test_resolve_open_target_enforces_sandbox_and_allows_output_folder(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            outside = os.path.join(tmp, "outside.txt")
+            with open(outside, "w", encoding="utf-8") as f:
+                f.write("nope")
+
+            with patch.object(workspace_files, "BASE_DIR", tmp):
+                written = workspace_files.write_file(
+                    "result.csv", "a,b\n1,2\n", scope="output", tab_name="tabA"
+                )
+                self.assertIn("folder_uri", written)
+                self.assertIn("folder_markdown_link", written)
+
+                # Folder target (empty relative_path)
+                folder_path, is_dir = workspace_files.resolve_open_target(
+                    "output", "", tab_name="tabA"
+                )
+                self.assertTrue(is_dir)
+                self.assertTrue(os.path.isdir(folder_path))
+
+                # File target by relative_path (including optional outputs/ prefix)
+                file_path, is_dir_file = workspace_files.resolve_open_target(
+                    "output", "outputs/result.csv", tab_name="tabA"
+                )
+                self.assertFalse(is_dir_file)
+                self.assertEqual(os.path.abspath(file_path), os.path.abspath(written["local_path"]))
+
+                # File target by file:// URI inside workspace
+                uri_path, _ = workspace_files.resolve_open_target(
+                    file_uri=written["file_uri"]
+                )
+                self.assertEqual(os.path.abspath(uri_path), os.path.abspath(written["local_path"]))
+
+                # Reject file:// URI outside workspace
+                outside_uri = workspace_files.file_uri_for(outside)
+                with self.assertRaises(workspace_files.SandboxViolationError):
+                    workspace_files.resolve_open_target(file_uri=outside_uri)
+
+    def test_agent_runtime_outputs_footer_and_web_guide_localized_ui_labels(self):
+        from src.core.agent.runtime import AgentRuntime
+        from src.core.web_guide_sync import build_web_guide_instruction
+
+        rt = AgentRuntime.__new__(AgentRuntime)
+        rt.current_query = "请整理趋同基因表并保存到输出目录"
+        rt._turn_workspace_outputs = [
+            {
+                "relative_path": "convergent.csv",
+                "file_uri": "file:///tmp/scholar_workspace/outputs/t/convergent.csv",
+                "folder_uri": "file:///tmp/scholar_workspace/outputs/t",
+                "tab_folder": "t",
+            }
+        ]
+        footer_zh = rt._build_workspace_outputs_footer("已完成分析。")
+        self.assertIn("[convergent.csv](file:///tmp/scholar_workspace/outputs/t/convergent.csv)", footer_zh)
+        self.assertIn("[打开输出目录](file:///tmp/scholar_workspace/outputs/t)", footer_zh)
+
+        rt.current_query = "Export convergent genes to CSV"
+        footer_en = rt._build_workspace_outputs_footer("Done.")
+        self.assertIn("[Open Output Folder](file:///tmp/scholar_workspace/outputs/t)", footer_en)
+
+        # Localized extension UI instructions
+        zh_inst = build_web_guide_instruction(use_tools=True, language="zh")
+        en_inst = build_web_guide_instruction(use_tools=True, language="en")
+        self.assertIn("页面资源与工作区", zh_inst)
+        self.assertIn("导入全部页", zh_inst)
+        self.assertIn("Page Resources & Workspace", en_inst)
+        self.assertIn("Import All Pages", en_inst)
+
+    def test_zero_token_direct_file_display_for_markdown_and_code(self):
+        import json
+        from src.core.agent.runtime import AgentRuntime
+        from src.core.agent.tool_pool import build_tool_pool
+
+        pool = build_tool_pool(
+            None, None, use_academic=False, academic_tags=[], use_external=False, external_names=[]
+        )
+        self.assertTrue(pool.has("display_workspace_file"))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.object(workspace_files, "BASE_DIR", tmp):
+                rt = AgentRuntime.__new__(AgentRuntime)
+                rt.conversation_id = "e" * 32
+                rt.tab_name = "DirectDisplayTab"
+                rt._turn_workspace_outputs = []
+                rt._turn_displayed_blocks = []
+                rt._record_provenance = lambda *a, **k: None
+                rt.current_query = "写一份 Markdown 报告并在对话中展示"
+
+                emitted = []
+
+                # 1) write_workspace_file(..., display_in_chat=True) injects Markdown straight to UI
+                md_body = "# 趋同基因分析报告\n\n| 基因 | 性状 |\n|---|---|\n| Os01g01 | 结实率 |\n"
+                raw_res = rt._handle_write_workspace_file(
+                    {
+                        "relative_path": "report.md",
+                        "content": md_body,
+                        "scope": "output",
+                        "display_in_chat": True,
+                    },
+                    emit_token=emitted.append,
+                )
+                res = json.loads(raw_res)
+                self.assertEqual(res["status"], "success")
+                self.assertTrue(res["displayed_in_chat"])
+                # Tool return to LLM must NOT echo the Markdown body back into context
+                self.assertNotIn("趋同基因分析报告", raw_res)
+                self.assertIn("Do NOT repeat", res["note"])
+                # Emitted directly to user chat bubble
+                joined = "".join(emitted)
+                self.assertIn("# 趋同基因分析报告", joined)
+                self.assertIn("[report.md](file://", joined)
+
+                # 2) display_workspace_file reads an existing file from disk with zero LLM body echo
+                workspace_files.write_file(
+                    "py_summary.md",
+                    "## Python Output\n\n- Total genes: 160\n",
+                    scope="output",
+                    tab_name="DirectDisplayTab",
+                )
+                emitted2 = []
+                raw_disp = rt._handle_display_workspace_file(
+                    {"relative_path": "py_summary.md", "scope": "output"},
+                    emit_token=emitted2.append,
+                )
+                disp = json.loads(raw_disp)
+                self.assertEqual(disp["status"], "success")
+                self.assertTrue(disp["displayed_in_chat"])
+                self.assertNotIn("Total genes: 160", raw_disp)
+                self.assertIn("Total genes: 160", "".join(emitted2))
+
+                # 3) Non-Markdown file gets wrapped cleanly in a fenced code block
+                workspace_files.write_file(
+                    "top.csv",
+                    "Gene,Score\nOs01g01,9.8\n",
+                    scope="output",
+                    tab_name="DirectDisplayTab",
+                )
+                emitted3 = []
+                rt._handle_display_workspace_file(
+                    {"relative_path": "top.csv", "scope": "output"},
+                    emit_token=emitted3.append,
+                )
+                self.assertIn("```csv\nGene,Score", "".join(emitted3))
+
+                # 4) If evidence-retry clears rendered_text, footer preserves displayed blocks
+                recovered = rt._build_workspace_outputs_footer("")
+                self.assertIn("# 趋同基因分析报告", recovered)
+
 
 if __name__ == "__main__":
     unittest.main()

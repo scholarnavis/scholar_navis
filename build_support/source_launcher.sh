@@ -28,6 +28,7 @@ Usage: ./run.sh [options passed to main.py]
 
   (no arguments)   start the GUI
   --api-server     run only the API server (no GUI, for headless hosts)
+  --mcp-server     run standard stdio MCP server (no GUI, for Claude Code / Cursor / Antigravity)
   -h, --help       show this help
 
 Environment: the first run downloads the runtime dependencies into ./.venv
@@ -39,6 +40,12 @@ case "${1:-}" in
     -h|--help)
         usage
         exit 0
+        ;;
+    --mcp-server)
+        # 若 .venv 已就绪则直接以零延迟、零 stdout 污染方式启动 stdio MCP Server
+        if [ -x "$ROOT/.venv/bin/python" ]; then
+            exec "$ROOT/.venv/bin/python" "$ROOT/main.py" "$@"
+        fi
         ;;
 esac
 

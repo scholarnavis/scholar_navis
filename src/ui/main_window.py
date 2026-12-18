@@ -5,7 +5,7 @@ import sys
 
 from PySide6.QtCore import Qt, QTimer, QEvent, QSettings
 from PySide6.QtSvgWidgets import QSvgWidget
-from PySide6.QtWidgets import (QMainWindow, QWidget, QVBoxLayout, QListWidget,
+from PySide6.QtWidgets import (QFrame, QMainWindow, QSizePolicy, QWidget, QVBoxLayout, QListWidget,
                                QStackedWidget, QSplitter, QPushButton, QLabel, QHBoxLayout, QListWidgetItem,
                                QApplication)
 
@@ -121,12 +121,32 @@ class MainWindow(QMainWindow):
         top_bar.addWidget(self.lbl_app_name, stretch=1)
         left_layout.addLayout(top_bar)
 
-        # 导航栏
+        # 导航栏：高度仅贴合导航项，释放左下角空白区域用于展示服务商与主模型信息卡
         self.sidebar = QListWidget()
         self.sidebar.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.sidebar.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.sidebar.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.sidebar.currentRowChanged.connect(self.switch_tool)
         left_layout.addWidget(self.sidebar)
+
+        left_layout.addStretch(1)
+
+        # 左下角服务商与主模型信息卡（替代原对话页顶栏）
+        from src.ui.components.model_selector import ModelSelectorWidget
+        self.sidebar_model_card = QFrame()
+        self.sidebar_model_card.setObjectName("SidebarModelCard")
+        card_layout = QVBoxLayout(self.sidebar_model_card)
+        card_layout.setContentsMargins(10, 10, 10, 10)
+        card_layout.setSpacing(0)
+        self.sidebar_model_selector = ModelSelectorWidget(
+            parent=self.sidebar_model_card,
+            label_text=tr("Service Provider:"),
+            config_key="chat_llm_id",
+            model_key="chat_model_name",
+            compact=True,
+        )
+        card_layout.addWidget(self.sidebar_model_selector)
+        left_layout.addWidget(self.sidebar_model_card)
 
         self.main_splitter.addWidget(self.left_panel)
 
@@ -175,6 +195,9 @@ class MainWindow(QMainWindow):
             dummy_widget.setStyleSheet("background-color: transparent;")
             self.tool_stack.addWidget(dummy_widget)
 
+        # 导航栏按条目实际渲染高度贴合，防止首项（AI 对话）因高度不足被隐式滚动顶出视口
+        self._sync_sidebar_height()
+
         self.clean_old_logs()
         QTimer.singleShot(300, self.perform_startup_checks)
 
@@ -182,6 +205,8 @@ class MainWindow(QMainWindow):
         self._apply_theme()
 
         from src.core.signals import GlobalSignals
+        if hasattr(GlobalSignals(), 'llm_config_changed'):
+            GlobalSignals().llm_config_changed.connect(self.sidebar_model_selector.load_llm_configs)
         if hasattr(GlobalSignals(), 'sig_send_to_chat'):
             GlobalSignals().sig_send_to_chat.connect(self.route_to_chat)
         if hasattr(GlobalSignals(), 'sig_route_to_chat_with_mcp'):
@@ -281,6 +306,30 @@ class MainWindow(QMainWindow):
         """)
 
         self.lbl_app_name.setStyleSheet(f"color: {tm.color('title_blue')}; font-weight: {title_weight_css()}; font-size: 16px;")
+        self._sync_sidebar_height()
+        if hasattr(self, "sidebar_model_card"):
+            self.sidebar_model_card.setStyleSheet(
+                f"QFrame#SidebarModelCard {{ background-color: {tm.color('bg_card')}; "
+                f"border: 1px solid {tm.color('border')}; border-radius: 8px; }}"
+            )
+
+    def _sync_sidebar_height(self):
+        """按侧边栏各条目的实际渲染高度计算总高度，防止首项（AI 对话）被隐式滚动顶出视口。"""
+        count = self.sidebar.count()
+        if count <= 0:
+            self.sidebar.setFixedHeight(56)
+            return
+        self.sidebar.doItemsLayout()
+        total = self.sidebar.frameWidth() * 2 + 12
+        for i in range(count):
+            row_h = self.sidebar.sizeHintForRow(i)
+            # QListWidget::item 有 padding: 10px 8px + margin-bottom: 4px + 14px 字体/图标，
+            # 样式尚未完全结算时 sizeHintForRow 可能偏小，给足 56px 保底高度确保永不触发滚动。
+            total += max(56, (row_h + 6) if row_h > 0 else 56)
+        self.sidebar.setFixedHeight(total)
+        sb = self.sidebar.verticalScrollBar()
+        if sb is not None:
+            sb.setValue(0)
 
     def _sync_titlebar_theme(self, delay_ms: int = 0):
         """把主窗口原生标题栏同步为 ThemeManager 的当前主题。
@@ -510,6 +559,8 @@ class MainWindow(QMainWindow):
             tool_instance = _load_tool_class(module_path, class_name)()
             self.tools[index] = tool_instance
             if class_name == "ChatTool":
+                if hasattr(tool_instance, "set_shared_model_selector"):
+                    tool_instance.set_shared_model_selector(self.sidebar_model_selector)
                 try:
                     from src.api.gui_chat_bridge import GuiChatBridge
                     GuiChatBridge.instance().register_chat_tool(tool_instance)
@@ -559,91 +610,153 @@ class MainWindow(QMainWindow):
         return False
 
     def show_welcome_dialog(self, *, mark_seen: bool = False) -> bool:
+        from PySide6.QtWidgets import QFrame, QSizePolicy
+
         cfg = ConfigManager()
         tm = ThemeManager()
         requires_agreement = mark_seen and not cfg.user_settings.get("agreement_accepted", False)
 
-        dlg = BaseDialog(self, title=tr("Welcome to Scholar Navis"), width=620)
+        dlg = BaseDialog(self, title=tr("Welcome to Scholar Navis"), width=600, resizable=False)
         dlg.setWindowFlags(dlg.windowFlags() | Qt.WindowStaysOnTopHint)
-        dlg.footer_widget.setVisible(False)
+        dlg.content_layout.setContentsMargins(22, 18, 22, 14)
+        dlg.content_layout.setSpacing(10)
+        dlg.content_layout.setAlignment(Qt.AlignTop)
 
-        welcome_html = f"""
-            <div style="font-family: {tm.font_family()}; font-size: 13.5px; color: {tm.color('text_main')}; line-height: 1.55;">
-                <h2 style="color: {tm.color('title_blue')}; margin-top: 2px; margin-bottom: 8px; font-weight: {title_weight_css()}; letter-spacing: 0.4px;">
-                    {tr("Your AI-Powered Research Assistant")}
-                </h2>
-                <p style="margin-top: 0; color: {tm.color('text_main')};">
-                    {tr("Welcome! Scholar Navis is designed to streamline your literature review, data analysis, and academic writing processes.")}
-                </p>
-
-                <div style="background-color: {tm.color('bg_input')}; border-left: 4px solid {tm.color('danger')}; padding: 10px 14px; margin: 10px 0; border-radius: 4px;">
-                    <b style="color: {tm.color('danger')}; font-size: 13.5px;">{tr("Important AI Usage Disclaimer")}</b><br>
-                    <span style="font-size: 12.5px; color: {tm.color('text_muted')}; display: inline-block; margin-top: 4px;">
-                    • <b>{tr("Accuracy & Hallucinations:")}</b> {tr("AI-generated content may contain inaccuracies or hallucinations, even with RAG and MCP tools.")}<br>
-                    • <b>{tr("Mandatory Verification:")}</b> {tr("Users must manually verify all information via the provided citations and source links.")}<br>
-                    • <b>{tr("Responsibility:")}</b> {tr("Developers are not liable for any research errors or academic misconduct resulting from the use of this software.")}
-                    </span>
-                </div>
-
-                <div style="background-color: {tm.color('bg_input')}; border-left: 4px solid {tm.color('warning')}; padding: 10px 14px; margin: 10px 0; border-radius: 4px;">
-                    <b style="color: {tm.color('warning')}; font-size: 13.5px;">{tr("Global Network Connectivity & Official Security")}</b><br>
-                    <span style="font-size: 12.5px; color: {tm.color('text_muted')}; display: inline-block; margin-top: 4px;">
-                    {tr("Ensure unrestricted internet access for AI models and literature APIs, and verify you downloaded Scholar Navis from the official source.")}
-                    </span>
-                </div>
-
-                <div style="background-color: {tm.color('bg_input')}; border-left: 4px solid {tm.color('success')}; padding: 10px 14px; margin: 10px 0; border-radius: 4px;">
-                    <b style="color: {tm.color('success')}; font-size: 13.5px;">{tr("API Keys & Rate Limits")}</b><br>
-                    <span style="font-size: 12.5px; color: {tm.color('text_muted')}; display: inline-block; margin-top: 4px;">
-                    {tr("NCBI PubMed and Semantic Scholar tools work without API keys under strict rate limits. Configuring free API keys in Global Settings is strongly recommended.")}
-                    </span>
-                </div>
-
-                <p style="font-size: 12.5px; color: {tm.color('accent')}; text-align: center; margin-top: 12px; font-weight: {strong_weight_css()};">
-                    {tr("Accepting these terms is required to use the software. Please proceed to Global Settings to configure your AI models and API keys.")}
-                </p>
-            </div>
-        """
-
-        lbl_desc = QLabel(welcome_html)
-        lbl_desc.setWordWrap(True)
-        lbl_desc.setTextFormat(Qt.RichText)
-        dlg.content_layout.addWidget(lbl_desc)
-
-        btn_reject = QPushButton(tr("Reject and Exit") if requires_agreement else tr("Close"))
-        btn_reject.setFixedHeight(38)
-        btn_reject.setCursor(Qt.PointingHandCursor)
-        btn_reject.setStyleSheet(
-            f"background-color: {tm.color('btn_bg')}; color: {tm.color('text_muted')}; border-radius: 6px; padding: 0 18px;"
+        # --- Header ---
+        lbl_title = QLabel(tr("Local-First Scientific Research Workbench & Browser Co-Pilot"))
+        lbl_title.setWordWrap(True)
+        lbl_title.setAlignment(Qt.AlignLeft | Qt.AlignTop)
+        lbl_title.setStyleSheet(
+            f"font-family: {tm.font_family()}; font-size: 16px; "
+            f"font-weight: {title_weight_css()}; color: {tm.color('title_blue')}; "
+            f"background: transparent; border: none; padding: 0;"
         )
-        btn_reject.clicked.connect(dlg.reject)
+        dlg.content_layout.addWidget(lbl_title)
 
-        btn_save = QPushButton(tr("Accept & Go to Settings") if requires_agreement else tr("Acknowledge & Go to Settings"))
-        btn_save.setFixedHeight(38)
-        btn_save.setCursor(Qt.PointingHandCursor)
-        btn_save.setStyleSheet(f"""
-            QPushButton {{
-                background-color: {tm.color('accent')};
-                color: {tm.color('bg_main')};
-                border-radius: 6px;
-                font-weight: {strong_weight_css()};
-                font-size: 13.5px;
-                padding: 0 22px;
-                border: none;
-            }}
-            QPushButton:hover {{
-                background-color: {tm.color('accent_hover')};
-            }}
-        """)
-        btn_save.clicked.connect(dlg.accept)
+        lbl_intro = QLabel(
+            tr(
+                "Welcome! Scholar Navis combines verifiable literature retrieval, "
+                "authoritative biological databases, an authenticated browser extension, "
+                "and a standard MCP Server in one local-first workspace."
+            )
+        )
+        lbl_intro.setWordWrap(True)
+        lbl_intro.setAlignment(Qt.AlignLeft | Qt.AlignTop)
+        lbl_intro.setStyleSheet(
+            f"font-family: {tm.font_family()}; font-size: 12.5px; "
+            f"color: {tm.color('text_muted')}; background: transparent; border: none; "
+            f"padding: 0 0 2px 0;"
+        )
+        dlg.content_layout.addWidget(lbl_intro)
 
-        btn_layout = QHBoxLayout()
-        btn_layout.addStretch()
-        btn_layout.addWidget(btn_reject)
-        btn_layout.addSpacing(10)
-        btn_layout.addWidget(btn_save)
-        btn_layout.addStretch()
-        dlg.content_layout.addLayout(btn_layout)
+        def _make_card(title_text: str, accent_role: str, bullets: list) -> QFrame:
+            accent_hex = tm.color(accent_role)
+            card = QFrame(dlg.content_widget)
+            card.setObjectName(f"WelcomeCard_{accent_role}")
+            card.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Minimum)
+            card.setStyleSheet(
+                f"QFrame#WelcomeCard_{accent_role} {{"
+                f"  background-color: {tm.color('bg_input')};"
+                f"  border: 1px solid {tm.color('border')};"
+                f"  border-left: 3px solid {accent_hex};"
+                f"  border-radius: 6px;"
+                f"}}"
+            )
+            cl = QVBoxLayout(card)
+            cl.setContentsMargins(13, 9, 13, 9)
+            cl.setSpacing(4)
+
+            head = QLabel(title_text, card)
+            head.setWordWrap(True)
+            head.setStyleSheet(
+                f"font-family: {tm.font_family()}; font-size: 13px; "
+                f"font-weight: {strong_weight_css()}; color: {accent_hex}; "
+                f"background: transparent; border: none; padding: 0;"
+            )
+            cl.addWidget(head)
+
+            body_html = (
+                f"<div style='font-family: {tm.font_family()}; font-size: 12px; "
+                f"color: {tm.color('text_muted')}; line-height: 1.45;'>"
+                + "<br>".join(bullets)
+                + "</div>"
+            )
+            body = QLabel(body_html, card)
+            body.setTextFormat(Qt.RichText)
+            body.setWordWrap(True)
+            body.setAlignment(Qt.AlignLeft | Qt.AlignTop)
+            body.setStyleSheet("background: transparent; border: none; padding: 0;")
+            cl.addWidget(body)
+            return card
+
+        text_main_hex = tm.color("text_main")
+        dlg.content_layout.addWidget(
+            _make_card(
+                tr("Core Capabilities"),
+                "accent",
+                [
+                    f"• <b style='color:{text_main_hex};'>{tr('OA & Non-OA Full-Text + Evidence Gate:')}</b> "
+                    f"{tr('6-source literature search with same-turn institutional PDF/page handoff and character-for-character verbatim citation verification.')}",
+                    f"• <b style='color:{text_main_hex};'>{tr('Authenticated Browser Co-Pilot & 25 Bio Tools:')}</b> "
+                    f"{tr('Guide complex bio-database forms, capture cookie-protected tables/datasets into your workspace, and query NCBI + 13 life-science databases natively.')}",
+                    f"• <b style='color:{text_main_hex};'>{tr('Built-In Python Sandbox & Standard MCP Server:')}</b> "
+                    f"{tr('Analyze data and render inline matplotlib PNG/SVG figures out of the box, or expose your tools and local PDF library to Claude Code / Cursor / Antigravity via MCP.')}",
+                ],
+            )
+        )
+
+        dlg.content_layout.addWidget(
+            _make_card(
+                tr("Important AI Usage Disclaimer"),
+                "danger",
+                [
+                    f"• <b style='color:{text_main_hex};'>{tr('Accuracy & Hallucinations:')}</b> "
+                    f"{tr('AI-generated content may contain inaccuracies or hallucinations, even with authoritative database tools and verbatim evidence verification.')}",
+                    f"• <b style='color:{text_main_hex};'>{tr('Mandatory Verification:')}</b> "
+                    f"{tr('Users must manually verify all information via the provided citations and source links.')}",
+                    f"• <b style='color:{text_main_hex};'>{tr('Responsibility:')}</b> "
+                    f"{tr('Developers are not liable for any research errors or academic misconduct resulting from the use of this software.')}",
+                ],
+            )
+        )
+
+        dlg.content_layout.addWidget(
+            _make_card(
+                tr("Quick Setup & Free API Keys"),
+                "success",
+                [
+                    f"• {tr('Ensure network access for your configured LLM provider and academic APIs, and verify you downloaded Scholar Navis from the official source.')}",
+                    f"• {tr('NCBI PubMed, OpenAlex, and Semantic Scholar work without API keys under strict rate limits — configuring free API keys in Global Settings is strongly recommended.')}",
+                    f"• {tr('In Global Settings you can also connect the Chrome/Edge Web Guide extension and copy one-click Stdio / HTTP MCP Server configs.')}",
+                ],
+            )
+        )
+
+        lbl_note = QLabel(
+            tr(
+                "Accepting these terms is required to use the software. "
+                "Please proceed to Global Settings to configure your AI models and API keys."
+            )
+        )
+        lbl_note.setWordWrap(True)
+        lbl_note.setAlignment(Qt.AlignCenter)
+        lbl_note.setStyleSheet(
+            f"font-family: {tm.font_family()}; font-size: 12px; "
+            f"font-weight: {strong_weight_css()}; color: {tm.color('accent')}; "
+            f"background: transparent; border: none; padding: 2px 0 0 0;"
+        )
+        dlg.content_layout.addWidget(lbl_note)
+
+        # 复用 BaseDialog 原生底部栏，去掉上下漂浮空白
+        dlg.add_button(
+            tr("Reject and Exit") if requires_agreement else tr("Close"),
+            dlg.reject,
+        )
+        dlg.add_button(
+            tr("Accept & Go to Settings") if requires_agreement else tr("Acknowledge & Go to Settings"),
+            dlg.accept,
+            is_primary=True,
+        )
 
         if dlg.exec():
             if mark_seen:

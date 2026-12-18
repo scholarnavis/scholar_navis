@@ -332,14 +332,17 @@ class ConfigManager:
             "chat_trans_llm_id": "",
             "chat_trans_model_name": "",
             # 多模态（图片输入）回退模型：主流文本/对话模型已普遍支持图片输入，
-            # 这里仅在主模型为纯文本时用于辅助识图，并作为未单独指定生图/生视频
-            # 模型时的默认回退。选中 provider 后具体模型名按 provider id 存在
-            # vision_model_name_<pid>，口径与 chat_model_name_<pid> 一致。
+            # 这里仅在主模型为纯文本时用于辅助识图。
+            # 路由口径（识图回退 / 图像生成 / 视频生成共用）：
+            # - *_llm_id == ""（跟随主模型服务商）：若 *_model_name 非空，则沿用当前主服务商并切到该模型；
+            #   若 *_model_name 也为空，则完全跟随主模型。
+            # - *_llm_id == pid（指定服务商）：具体模型名存在 *_model_name_<pid>（为空时回退该服务商的主模型）。
             "vision_llm_id": "",
-            # 图片生成 / 视频生成专用模型：空串 = 跟随上方的多模态模型（继而跟随主模型）。
-            # 生图（如 gemini-nano-banana）与生视频（如 veo / omni）常为不同模型，分开配置。
+            "vision_model_name": "",
             "image_gen_llm_id": "",
+            "image_gen_model_name": "",
             "video_gen_llm_id": "",
+            "video_gen_model_name": "",
             "chat_use_academic_agent": True,
             "chat_use_external_tools": False,
             "agent_deep_mode": False,
@@ -444,33 +447,81 @@ class ConfigManager:
 
     def effective_model_name(self, provider_cfg=None, provider_id: str = "",
                              model_key: str = "chat_model_name") -> str:
-        """当前实际生效的模型名（单一事实来源）。
+        """当前实际生效的主模型名（单一事实来源）。
 
-        模型选择器把"某 provider 选中的模型"记在
-        ``settings[f"{model_key}_{provider_id}"]``（见
-        :meth:`ModelSelectorWidget._on_model_changed`），而 ``llm_config.json`` 里
-        provider 条目的 ``model_name`` 只是**默认值**，常常是空串。任何需要按模型
-        名判断能力的调用方（上下文窗口 → 预算裁剪、API server 的请求校验）都必须
-        走本方法，否则会拿到空名 → 窗口退化成 32K 默认值（历史被砍到 8K），
-        表现为"明明是大窗口模型，程序却只喂一点点"。
+        全局设置里某服务商选定的 ``model_name`` 即为该服务商的主模型（“选什么就是什么
+        主模型”），对话页仅切换服务商，不再另行覆盖模型名。仅当 ``provider_cfg`` 中
+        尚未配置 ``model_name`` 时，才回退到旧版本留下的
+        ``settings[f"{model_key}_{provider_id}"]``。
 
-        解析顺序：按 provider 记忆的模型名 → provider 条目里的默认模型名 → 空串。
-
-        刻意**不**回退到 ``settings[model_key]``：那里存的是选择器用来显示的文本
-        （可能带 " [Closed]" 之类后缀），且属于"当前选中的那个 provider"，拿它去
-        推断另一个 provider 的模型能力只会得到错误的窗口。
+        刻意**不**回退到 ``settings[model_key]``：那里属于"当前选中的那个 provider"，
+        拿它去推断另一个 provider 的模型能力只会得到错误的窗口。
         """
         provider_cfg = provider_cfg or {}
         pid = str(provider_id or provider_cfg.get("id") or "").strip()
-        candidates = []
+        candidates = [provider_cfg.get("model_name", "")]
         if pid:
             candidates.append(self.user_settings.get(f"{model_key}_{pid}", ""))
-        candidates.append(provider_cfg.get("model_name", ""))
         for candidate in candidates:
             name = str(candidate or "").strip()
             if name:
                 return name
         return ""
+
+    def resolve_media_target(self, id_key: str, model_prefix: str, *,
+                             main_config=None, main_model: str = "",
+                             configs=None):
+        """解析某媒体槽位（生图 / 生视频 / 识图回退）实际生效的 ``(provider_conf, model_name)``。
+
+        作为设置页、对话页模型栏与运行时共用的单一事实源，支持全部四种组合：
+        - 左「跟随主模型服务商」(``id_key=""``) + 右「跟随主模型」(``model=""``) → ``(None, "")``；
+        - 左「跟随主模型服务商」(``id_key=""``) + 右选定独立模型 → ``(main_conf, model)``；
+        - 左选定服务商 (``pid``) + 右选定独立模型 → ``(conf, model)``；
+        - 左选定服务商 (``pid``) + 右「跟随主模型」(``""``) → 使用该服务商的主模型
+          ``conf["model_name"]``（为空时再回退 ``main_model``）。
+
+        若解析结果与当前主模型完全一致（同服务商且同模型名），返回 ``(None, "")``，
+        表示完全跟随主模型、无需额外回退或切换模型。
+        """
+        settings = self.user_settings or {}
+        all_configs = list(configs) if configs is not None else self.load_llm_configs()
+
+        main_conf = main_config if isinstance(main_config, dict) and main_config else None
+        if main_conf is None:
+            active_pid = str(
+                settings.get("chat_llm_id") or settings.get("active_llm_id") or ""
+            ).strip()
+            if active_pid:
+                main_conf = next(
+                    (c for c in all_configs if str(c.get("id") or "") == active_pid),
+                    None,
+                )
+        main_pid = str((main_conf or {}).get("id") or "").strip()
+        effective_main = str(
+            main_model or (self.effective_model_name(main_conf) if main_conf else "")
+        ).strip()
+
+        pid = str(settings.get(id_key) or "").strip()
+        if not pid:
+            chosen = str(settings.get(model_prefix) or "").strip()
+            if not chosen or main_conf is None:
+                return None, ""
+            if chosen == effective_main:
+                return None, ""
+            return main_conf, chosen
+
+        conf = next((c for c in all_configs if str(c.get("id") or "") == pid), None)
+        if conf is None:
+            return None, ""
+
+        chosen = str(settings.get(f"{model_prefix}_{pid}") or "").strip()
+        if not chosen:
+            chosen = str(conf.get("model_name") or effective_main or "").strip()
+        if not chosen:
+            return None, ""
+        if pid == main_pid and chosen == effective_main:
+            return None, ""
+        return conf, chosen
 
     def load_llm_configs(self) -> list:
         default_config = [

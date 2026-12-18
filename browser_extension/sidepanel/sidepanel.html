@@ -129,6 +129,18 @@
             </div>
             <div class="top-actions">
               <button
+                id="btnOpenOutputDir"
+                class="icon-btn hidden"
+                title="在本地文件管理器中打开当前对话的输出目录 (outputs/)"
+                aria-label="打开输出目录"
+                data-i18n-title="btn_open_outputs_title"
+                data-i18n-aria="btn_open_outputs_title"
+              >
+                <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z" />
+                </svg>
+              </button>
+              <button
                 id="btnRefreshDom"
                 class="icon-btn"
                 title="重新读取当前页"
@@ -159,13 +171,11 @@
             </div>
           </div>
 
-          <div class="status-strip">
-            <span class="chip" id="chipMenus">菜单 0</span>
-            <span class="chip" id="chipForms">表单 0</span>
-            <span class="chip" id="chipFrames">Frame 0</span>
+          <div class="status-strip status-strip-compact">
+            <button type="button" class="chip chip-mode mode-pinned" id="chipTabMode" title="固定模式：锁定发起对话的标签页" data-i18n-title="tab_mode_chip_pinned_title">固定模式</button>
+            <button type="button" class="mini-btn hidden" id="btnOpenBoundTab" title="打开或切换到此对话绑定的网页" data-i18n-title="btn_open_bound_tab_title" data-i18n="btn_open_bound_tab">打开绑定页</button>
             <button type="button" class="chip chip-clickable" id="chipData" title="展开本页可下载数据集、表格、科研编号与工作区文件" data-i18n-title="chip_data_title">数据 0</button>
-            <span class="chip chip-accent" id="chipIndex">索引: 未扫描</span>
-            <button id="btnCrawlSite" class="mini-btn" data-i18n="btn_crawl_site">扫描全站</button>
+            <button type="button" class="chip chip-accent chip-clickable" id="chipIndex" title="展开全站工具与入口索引（支持全站扫描）" data-i18n-title="chip_index_title">索引: 未扫描</button>
           </div>
 
           <div id="scholarSyncBar" class="scholar-sync-bar hidden">
@@ -178,27 +188,29 @@
             ></select>
             <button
               id="btnNewScholarTab"
-              class="mini-btn btn-with-icon"
+              class="icon-btn icon-btn-sm"
               title="新建对话标签页"
+              aria-label="新建对话标签页"
               data-i18n-title="btn_new_tab_title"
+              data-i18n-aria="btn_new_tab_title"
             >
-              <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M5 12h14" />
                 <path d="M12 5v14" />
               </svg>
-              <span data-i18n="btn_new_tab">新建</span>
             </button>
             <button
               id="btnSyncWebCtx"
-              class="mini-btn btn-with-icon"
+              class="icon-btn icon-btn-sm"
               title="将当前网页菜单、表单与站点索引保存进该标签页"
+              aria-label="同步网页"
               data-i18n-title="btn_sync_ctx_title"
+              data-i18n-aria="btn_sync_ctx_title"
             >
-              <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
                 <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
               </svg>
-              <span data-i18n="btn_sync_ctx">同步网页</span>
             </button>
           </div>
 
@@ -209,7 +221,10 @@
         <section id="indexDrawer" class="drawer hidden">
           <div class="drawer-head">
             <strong data-i18n="drawer_title">全站工具与入口索引</strong>
-            <button id="btnCloseIndex" class="text-btn" data-i18n="btn_collapse">收起</button>
+            <div class="drawer-head-actions">
+              <button id="btnCrawlSite" class="mini-btn mini-btn-primary" data-i18n="btn_crawl_site">扫描全站</button>
+              <button id="btnCloseIndex" class="text-btn" data-i18n="btn_collapse">收起</button>
+            </div>
           </div>
           <input
             id="indexFilterInput"
@@ -224,45 +239,37 @@
         <!-- Collapsible Page Resources & Workspace Inputs Drawer -->
         <section id="dataDrawer" class="drawer hidden">
           <div class="drawer-head">
-            <strong data-i18n="data_drawer_title">页面资源与工作区文件</strong>
-            <div class="drawer-head-actions">
-              <button
-                id="btnImportPageText"
-                class="mini-btn btn-with-icon"
-                title="将当前网页正文与表格提取为 Markdown 并保存进工作区"
-                data-i18n-title="btn_import_page_text_title"
-              >
-                <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z" />
-                  <path d="M14 2v4a2 2 0 0 0 2 2h4" />
-                  <path d="M16 13H8" />
-                  <path d="M16 17H8" />
-                </svg>
-                <span data-i18n="btn_import_page_text">采集正文</span>
-              </button>
-              <button
-                id="btnImportSelection"
-                class="mini-btn mini-btn-teal btn-with-icon"
-                title="将当前网页中划选的文本保存为工作区输入文件"
-                data-i18n-title="btn_import_selection_title"
-              >
-                <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-                  <polyline points="7 10 12 15 17 10" />
-                  <line x1="12" y1="15" x2="12" y2="3" />
-                </svg>
-                <span data-i18n="btn_import_selection">导入选中文本</span>
-              </button>
-              <button id="btnCloseData" class="text-btn" data-i18n="btn_collapse">收起</button>
+            <div class="drawer-tabs" role="tablist">
+              <button type="button" id="tabDataPage" class="drawer-tab active" role="tab" aria-selected="true">页面数据 (0)</button>
+              <button type="button" id="tabDataWorkspace" class="drawer-tab" role="tab" aria-selected="false">工作区 (0)</button>
             </div>
+            <button id="btnCloseData" class="text-btn" data-i18n="btn_collapse">收起</button>
           </div>
-          <input
-            id="dataFilterInput"
-            type="search"
-            class="input-control data-filter-input"
-            placeholder="筛选下载链接、表格、编号或工作区文件..."
-            data-i18n-placeholder="data_filter_placeholder"
-          />
+          <div class="drawer-subtoolbar">
+            <input
+              id="dataFilterInput"
+              type="search"
+              class="input-control data-filter-input"
+              placeholder="筛选下载链接、表格、编号或工作区文件..."
+              data-i18n-placeholder="data_filter_placeholder"
+            />
+            <button
+              id="btnImportPageText"
+              class="mini-btn btn-with-icon"
+              title="将当前网页正文与表格提取为 Markdown 并保存进工作区"
+              data-i18n-title="btn_import_page_text_title"
+            >
+              <span data-i18n="btn_import_page_text">采集正文</span>
+            </button>
+            <button
+              id="btnImportSelection"
+              class="mini-btn mini-btn-teal btn-with-icon"
+              title="将当前网页中划选的文本保存为工作区输入文件"
+              data-i18n-title="btn_import_selection_title"
+            >
+              <span data-i18n="btn_import_selection">导入选中文本</span>
+            </button>
+          </div>
           <div id="dataPreviewBox" class="data-preview-box hidden">
             <div class="data-preview-head">
               <span id="dataPreviewTitle" class="data-preview-title"></span>
@@ -275,6 +282,26 @@
             <pre id="dataPreviewBody" class="data-preview-body"></pre>
           </div>
           <div id="dataDrawerBody" class="data-drawer-body"></div>
+        </section>
+
+        <!-- Pinned Tab Closed Guard Banner -->
+        <section id="pinnedClosedBanner" class="pinned-closed-banner hidden" aria-live="polite">
+          <div class="pinned-closed-top">
+            <span class="pinned-closed-badge" data-i18n="pinned_closed_badge">原绑定标签页已关闭</span>
+          </div>
+          <div id="pinnedClosedTitle" class="pinned-closed-title"></div>
+          <div id="pinnedClosedUrl" class="pinned-closed-url"></div>
+          <div class="pinned-closed-hint" data-i18n="pinned_closed_hint">
+            当前对话已锁定为固定模式，原标签页关闭后无法继续对话。请重新打开该标签页后再继续，或新建对话。
+          </div>
+          <div class="pinned-closed-actions">
+            <button id="btnReopenPinnedTab" class="mini-btn mini-btn-primary" data-i18n="btn_reopen_pinned_tab">
+              重新打开原标签页
+            </button>
+            <button id="btnPinnedNewChat" class="mini-btn" data-i18n="btn_pinned_new_chat">
+              新建对话
+            </button>
+          </div>
         </section>
 
         <!-- Non-OA In-Turn Full-Text Request Banner -->
@@ -295,6 +322,26 @@
             </button>
             <button id="btnFulltextPickPdf" class="mini-btn" data-i18n="btn_ft_upload_pdf">上传 PDF</button>
             <input id="fulltextPdfInput" type="file" accept=".pdf,application/pdf" hidden />
+          </div>
+        </section>
+
+        <!-- External Read-Only File Authorization Banner (Synced with Desktop) -->
+        <section id="externalReadBanner" class="ext-read-banner hidden" aria-live="polite">
+          <div class="ext-read-top">
+            <span class="ext-read-badge" id="extReadBadge">工作区外只读授权 · 1 项</span>
+            <span class="ext-read-ro-tag" data-i18n="ext_read_readonly_tag">仅只读 · 不可修改/删除</span>
+          </div>
+          <div id="extReadPath" class="ext-read-path"></div>
+          <div id="extReadMeta" class="ext-read-meta"></div>
+          <div id="extReadReason" class="ext-read-reason"></div>
+          <div class="ext-read-hint" data-i18n="ext_read_hint">
+            同意后仅允许 AI 以只读方式读取该路径，授权状态将与桌面端实时同步。
+          </div>
+          <div class="ext-read-actions">
+            <button id="btnExtReadOnce" class="mini-btn" data-i18n="btn_ext_read_once">仅本次允许</button>
+            <button id="btnExtReadFile" class="mini-btn mini-btn-primary" data-i18n="btn_ext_read_file">允许此文件</button>
+            <button id="btnExtReadDir" class="mini-btn mini-btn-teal" data-i18n="btn_ext_read_dir">允许此目录</button>
+            <button id="btnExtReadDeny" class="mini-btn" data-i18n="btn_ext_read_deny">拒绝</button>
           </div>
         </section>
 
@@ -534,6 +581,17 @@
                 <option value="dark" data-i18n="opt_theme_dark">深色模式</option>
               </select>
             </label>
+
+            <label class="field-label">
+              <span data-i18n="label_tab_mode">标签页对话模式</span>
+              <select id="cfgTabMode" class="input-control">
+                <option value="pinned" data-i18n="opt_tab_mode_pinned">固定模式（默认，锁定发起对话的标签页）</option>
+                <option value="follow" data-i18n="opt_tab_mode_follow">跟随模式（跟随本窗口当前活动标签页）</option>
+              </select>
+            </label>
+            <p class="settings-hint" data-i18n="tab_mode_hint">
+              固定模式锁定发起对话的原标签页（切标签不影响，关闭后需重开才能继续）；跟随模式仅跟随当前浏览器窗口的活动标签（多窗口互相独立）。每个对话标签仅绑定一种模式，修改仅对新建或未开始对话的标签生效。
+            </p>
 
             <label class="field-label">
               <span data-i18n="label_backend">连接方式</span>

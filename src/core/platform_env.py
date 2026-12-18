@@ -297,18 +297,25 @@ def prepare_external_open_path(
 
 
 def reveal_in_file_manager(path: str) -> bool:
-    """在系统文件管理器中定位文件（资源管理器 / Finder / Linux 文件管理器）。"""
+    """在系统文件管理器中定位文件或直接打开目录（Explorer / Finder / Linux 文件管理器）。"""
     if not path:
         return False
     path = os.path.abspath(path)
+    if os.path.isdir(path):
+        return open_with_system(path)
     if is_windows():
         return _launch_first([("explorer", ["/select,", path])], path)
     if is_macos():
         return _launch_first([("open", ["-R", path])], path)
     folder = os.path.dirname(path) or path
     candidates = [
-        (found, [folder])
-        for exe in ("xdg-open", "gio", "kde-open5", "kde-open")
+        (found, args)
+        for exe, args in (
+            ("xdg-open", [folder]),
+            ("gio", ["open", folder]),
+            ("kde-open5", [folder]),
+            ("kde-open", [folder]),
+        )
         if (found := shutil.which(exe))
     ]
     return _launch_first(candidates, folder)

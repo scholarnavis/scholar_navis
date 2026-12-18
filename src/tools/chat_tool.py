@@ -65,6 +65,7 @@ class ChatTool(BaseTool):
         self.widget: Optional[QWidget] = None
         self._tab_bar: Optional[ChatTabBar] = None
         self._stack: Optional[QStackedWidget] = None
+        self._shared_model_selector = None
         #: [{"id": str, "name": str, "conv": ChatConversation|None, "messages": list|None}]
         self._tabs: List[Dict[str, Any]] = []
         self._active_id: Optional[str] = None
@@ -94,6 +95,7 @@ class ChatTool(BaseTool):
         self._tab_bar.sig_new_tab.connect(self._on_new_tab_requested)
         self._tab_bar.sig_activated.connect(self.activate_tab)
         self._tab_bar.sig_close_requested.connect(self.close_tab)
+        self._tab_bar.sig_close_all_requested.connect(self._on_close_all_tabs_requested)
         self._tab_bar.sig_renamed.connect(self.rename_tab)
         layout.addWidget(self._tab_bar, 0)
 
@@ -102,6 +104,15 @@ class ChatTool(BaseTool):
 
         self._restore_tabs_once()
         return self.widget
+
+    def set_shared_model_selector(self, selector):
+        """绑定主窗口左下角共享模型选择器，供所有对话标签页读取当前主模型配置。"""
+        self._shared_model_selector = selector
+        for tab in self._tabs:
+            conv = tab.get("conv")
+            if conv is not None:
+                conv.model_selector = selector
+                conv._uses_shared_model_selector = selector is not None
 
     def _on_new_tab_requested(self):
         self.add_tab()
@@ -286,6 +297,67 @@ class ChatTool(BaseTool):
         self._save_manifest()
         logger.info("Closed chat tab %s (%d tab(s) remaining).", tab_id, len(self._tabs))
 
+    def _on_close_all_tabs_requested(self):
+        """右键菜单「删除所有标签页」入口：二次确认后批量清空全部标签页。"""
+        self.close_all_tabs(confirm=True)
+
+    def close_all_tabs(self, *, confirm: bool = False) -> int:
+        """一键删除所有标签页并重置为一个全新空白默认标签页；返回清理的标签页数。
+
+        与关闭最后一个标签页保持同一不变量：界面永远保留 1 个干净的默认标签页，
+        其余标签页的后台生成会被终止、控件释放、磁盘快照与标签关系一并清除。
+        """
+        total = len(self._tabs)
+        if total == 0:
+            return 0
+
+        if confirm:
+            from PySide6.QtWidgets import QDialog
+            from src.ui.components.dialogs.common import StandardDialog
+
+            dlg = StandardDialog(
+                parent=self.widget,
+                title=tr("Delete All Tabs"),
+                message=tr(
+                    "Delete all {n} chat tab(s) and clear their conversation history? "
+                    "A fresh empty tab will be created. This action cannot be undone."
+                ).format(n=total),
+                show_cancel=True,
+                width=440,
+            )
+            if dlg.exec() != QDialog.Accepted:
+                return 0
+
+        # 保留当前活动标签页（若无则取首个）作为最终复位槽，其余标签页彻底关闭并清理。
+        keeper = self._find(self._active_id) or self._tabs[0]
+        to_remove = [t for t in list(self._tabs) if t is not keeper]
+
+        for tab in to_remove:
+            tid = tab["id"]
+            if tab in self._tabs:
+                self._tabs.remove(tab)
+            conv = tab.get("conv")
+            if conv is not None:
+                try:
+                    conv.shutdown()
+                except Exception as e:
+                    logger.error("Failed to shut down chat tab %s during close-all: %s", tid, e)
+                widget = conv.get_ui_widget()
+                if widget is not None and self._stack is not None:
+                    self._stack.removeWidget(widget)
+                    widget.setParent(None)
+                    widget.deleteLater()
+            chat_session.clear_tab(tid)
+            if self._tab_bar is not None:
+                self._tab_bar.remove_tab_item(tid)
+
+        # 复位最后一个保留标签页，保证历史、引用、书签、标签、名称全部回到全新初始态。
+        self._reset_last_tab(keeper)
+        if total > 1:
+            ToastManager().show(tr("Deleted all {n} tab(s).").format(n=total), "success")
+        logger.info("Deleted all %d chat tab(s); reset to fresh default tab %s.", total, keeper["id"])
+        return total
+
     def _reset_last_tab(self, tab: Dict[str, Any]):
         """关闭最后一个标签页时的等价动作：清空会话并把名称恢复为默认值。
 
@@ -359,6 +431,9 @@ class ChatTool(BaseTool):
         from src.tools.chat_conversation import ChatConversation
 
         conv = ChatConversation(tab["id"], self)
+        if self._shared_model_selector is not None:
+            conv.model_selector = self._shared_model_selector
+            conv._uses_shared_model_selector = True
         self._stack.addWidget(conv.get_ui_widget())
         tab["conv"] = conv
 
@@ -484,21 +559,36 @@ class ChatTool(BaseTool):
         return chat_session.load_tab(tab["id"])
 
     def collect_tabs_payload(self) -> List[Dict[str, Any]]:
-        """汇总所有标签页的消息与标签，供"导出全部标签页"写出无损归档。"""
-        return [{"name": tab["name"],
-                 "tags": tab.get("tags") or chat_session.load_tab_tags(tab["id"]),
-                 "messages": self._tab_messages(tab)}
-                for tab in self._tabs]
+        """汇总所有标签页的消息、标签与网页引导上下文，供"导出全部标签页"写出无损归档。"""
+        out = []
+        for tab in self._tabs:
+            item = {
+                "id": tab["id"],
+                "name": tab["name"],
+                "tags": tab.get("tags") or chat_session.load_tab_tags(tab["id"]),
+                "messages": self._tab_messages(tab),
+            }
+            web_ctx = chat_session.load_tab_payload(tab["id"], "web_guide_context")
+            if isinstance(web_ctx, dict) and web_ctx:
+                item["web_guide_context"] = web_ctx
+            out.append(item)
+        return out
 
 
-    def import_tabs(self, tabs) -> int:
+    def import_tabs(self, tabs, *, include_workspace_files: bool = True) -> int:
         """把导入的多个标签页各建成一个新标签页，返回实际创建的数量。
 
         刻意**不覆盖**任何现有对话：多标签页归档往往来自另一台机器 / 另一次会话，
         覆盖当前内容是不可逆的破坏。名称沿用归档里的（缺失时回落"默认对话"，
         解析侧已归一），首个新建标签页自动激活。
         """
+        from src.core.chat_archive import (
+            remap_attachment_paths,
+            restore_tab_workspace_files,
+        )
+
         created = 0
+        restored_ws_total = 0
         first: Optional[str] = None
         for raw in tabs or []:
             if not isinstance(raw, dict):
@@ -508,13 +598,32 @@ class ChatTool(BaseTool):
                 continue
             tab_id = self.add_tab(name=raw.get("name"), messages=messages,
                                   activate=False, tags=raw.get("tags"))
+            tab_entry = self._find(tab_id)
+            effective_name = (tab_entry or {}).get("name") or raw.get("name") or ""
+            if include_workspace_files and raw.get("workspace_files_entries"):
+                cnt, ws_remap = restore_tab_workspace_files(
+                    raw,
+                    tab_name=str(effective_name),
+                    conversation_id=tab_id,
+                )
+                restored_ws_total += cnt
+                if ws_remap:
+                    remap_attachment_paths(messages, ws_remap)
+                    chat_session.save_tab(tab_id, messages, name=str(effective_name))
+            else:
+                raw.pop("workspace_files_entries", None)
+            web_ctx = raw.get("web_guide_context")
+            if isinstance(web_ctx, dict) and web_ctx:
+                chat_session.save_tab_payload(tab_id, "web_guide_context", web_ctx)
             if first is None:
                 first = tab_id
             created += 1
 
         if first is not None:
             self.activate_tab(first)
-        logger.info("Imported %d conversation(s) as new chat tab(s).", created)
+        self._last_import_workspace_restored = restored_ws_total
+        logger.info("Imported %d conversation(s) as new chat tab(s) (workspace_files=%d).",
+                    created, restored_ws_total)
         return created
 
     # ------------------------------------------------------------------ #

@@ -248,6 +248,10 @@ const BLACKBOARD_MAP = {
 export function sanitizeHref(rawUrl) {
   const s = String(rawUrl || '').trim();
   if (/^(https?:|file:)/i.test(s)) return s;
+  // Allow safe relative workspace links (outputs/..., inputs/..., scratch/...)
+  if (/^(outputs|inputs|scratch)\/[^\s<>'"]+$/i.test(s) && !s.includes('..')) {
+    return s;
+  }
   return '';
 }
 
@@ -270,13 +274,216 @@ function normalizeHtmlOutsideCode(segment) {
   return out;
 }
 
+const ERROR_PANEL_RE = /<error_panel\s+data=["']([^"']+)["']\s*>\s*<\/error_panel>/gi;
+const ERROR_PANEL_PARTIAL_RE = /<error_panel\b[^>]*$/gi;
+const DESKTOP_CARD_CLEANUP_RE = /<(?:rplot_card|plot_plan)\s+data=["'][^"']*["']\s*>\s*<\/(?:rplot_card|plot_plan)>/gi;
+
+const ERROR_PANEL_ZH_MAP = {
+  'Generation Error': '生成出错',
+  'Generation Terminated': '生成已终止',
+  'Provider message: {provider}': '服务端返回：{provider}',
+  'API Key Missing': '缺少 API Key',
+  'Authentication Failed (HTTP 401)': '认证失败（HTTP 401）',
+  'Permission Denied (HTTP 403)': '权限不足（HTTP 403）',
+  'Model Not Found (HTTP 404)': '未找到模型或接口（HTTP 404）',
+  'Request Timeout': '请求超时',
+  'Request Timeout (HTTP 408)': '请求超时（HTTP 408）',
+  'Rate Limit (HTTP 429)': '请求频率或额度受限（HTTP 429）',
+  'Rate Limit Exceeded': '触发速率限制',
+  'Service Unavailable (HTTP 503)': '服务暂不可用（HTTP 503）',
+  'Connection Failed': '网络连接失败',
+  'Context Window Exceeded': '超出上下文长度上限',
+  'Content Blocked by Safety Filter': '内容未通过安全审查',
+  'Model Does Not Support Chat (HTTP 400)': '当前模型不支持对话模式（HTTP 400）',
+  'Tool Calling Not Supported (HTTP 400)': '当前模型不支持工具调用（HTTP 400）',
+  'Image Format Not Accepted': '图片格式不被支持',
+  'Model Cannot Read Images': '当前模型不支持读取图片',
+  'Image Reading Failed': '图片识别失败',
+  'No Model Configured': '未配置主模型',
+  'Translation Failed': '查询翻译失败',
+  'Provider Error': '服务商返回错误',
+  'Provider Server Error': '服务商服务端错误',
+  'System Error': '系统错误',
+  'Provider Error (HTTP {code})': '服务商请求错误（HTTP {code}）',
+  'Provider Server Error (HTTP {code})': '服务商服务端错误（HTTP {code}）',
+  'The request could not be completed. See Technical Details for the raw error.':
+    '请求未能完成，请展开下方「查看技术详情」查看原始报错。',
+  'Too many requests were sent in a short time, or your account has reached its rate or quota limit.\n\nHow to fix:\n1. Wait a moment and retry;\n2. Check your API quota, balance, or concurrency limits on the provider dashboard;\n3. Or switch to another model or provider.\n\n{provider_block}':
+    '短时间内发送了过多请求，或账号已达到速率/配额上限。\n\n解决方法：\n1. 稍等片刻后重试；\n2. 前往服务商控制台检查 API 配额、账户余额或并发限制；\n3. 或切换其他模型/服务商。\n\n{provider_block}',
+  'The provider rejected your API key (HTTP 401 Unauthorized).\n\nHow to fix:\n1. Open Global Settings > LLM and verify the API key was copied completely without extra spaces;\n2. Confirm the key belongs to this provider/endpoint and has not expired or been revoked;\n3. Save and retry.\n\n{provider_block}':
+    '服务商拒绝了你的 API Key（HTTP 401 未授权）。\n\n解决方法：\n1. 打开「全局设置 > LLM」，检查 API Key 是否复制完整且前后无多余空格；\n2. 确认该 Key 属于当前服务商/端点，且未过期或被吊销；\n3. 保存设置后重试。\n\n{provider_block}',
+  'Your API key is recognized, but access to this model or endpoint was denied (HTTP 403 Forbidden).\n\nHow to fix:\n1. Confirm the selected model is enabled for your account and billing/quota is active;\n2. Check whether your region or IP is supported by this provider;\n3. Or switch to another model or provider.\n\n{provider_block}':
+    'API Key 有效，但当前账号无权访问该模型或接口（HTTP 403 拒绝访问）。\n\n解决方法：\n1. 确认账号已开通所选模型，且计费/额度状态正常；\n2. 检查当前网络出口地区或 IP 是否在服务商支持范围内；\n3. 或切换其他模型/服务商。\n\n{provider_block}',
+  'The requested model or API endpoint could not be found (HTTP 404 Not Found).\n\nHow to fix:\n1. Open Global Settings > LLM and check the API Base URL (including \'/v1\' if required);\n2. Click Fetch to refresh available models and pick a valid Model ID;\n3. Save and retry.\n\n{provider_block}':
+    '找不到指定的模型或 API 端点（HTTP 404 Not Found）。\n\n解决方法：\n1. 打开「全局设置 > LLM」，检查 API Base URL 是否正确（部分服务商需包含 /v1 后缀）；\n2. 点击获取（Fetch）刷新可用模型列表，重新选择有效的 Model ID；\n3. 保存设置后重试。\n\n{provider_block}',
+  'The model provider did not respond before the request timed out.\n\nHow to fix:\n1. Check your network connection or proxy settings;\n2. Retry, shorten a very large prompt/attachment, or switch to a faster model in Global Settings > LLM.\n\n{provider_block}':
+    '模型服务商在超时时间内未返回响应。\n\n解决方法：\n1. 检查当前网络连接与代理配置是否稳定；\n2. 稍后重试、精简过长的输入/附件，或在「全局设置 > LLM」中换用响应更快的模型。\n\n{provider_block}',
+  'The provider service is currently overloaded, under maintenance, or temporarily unavailable (HTTP 503).\n\nHow to fix:\n1. Wait a few moments and retry;\n2. Or switch to another model or provider in Global Settings > LLM.\n\n{provider_block}':
+    '服务商当前负载过高、正在维护或暂时不可用（HTTP 503）。\n\n解决方法：\n1. 稍等片刻后重试；\n2. 或前往「全局设置 > LLM」切换其他模型/服务商。\n\n{provider_block}',
+  'The upstream model provider or proxy gateway encountered an internal error (HTTP {code}).\n\nHow to fix:\n1. Wait a moment and retry — upstream 5xx errors are usually temporary;\n2. If using a third-party relay or local proxy, verify that the gateway and upstream service are healthy;\n3. Or switch to an alternative model or provider.\n\n{provider_block}':
+    '上游模型服务商或中转网关发生内部错误（HTTP {code}）。\n\n解决方法：\n1. 稍等片刻后重试（上游 5xx 错误通常为临时故障）；\n2. 若使用了第三方中转站或本地代理，请确认网关与上游服务状态正常；\n3. 或切换为备用模型/服务商。\n\n{provider_block}',
+  'Failed to establish a network connection to the API endpoint.\n\nHow to fix:\n1. Check your internet connection and verify the API Base URL in Global Settings > LLM;\n2. Check Proxy Settings (System Proxy / Custom Proxy / Off) — if using a local endpoint such as Ollama, make sure the service is running;\n3. Expand Technical Details below for the underlying network/TLS error.\n\n{provider_block}':
+    '无法连接到 API 服务端点。\n\n解决方法：\n1. 检查网络连接，并在「全局设置 > LLM」中核对 API Base URL；\n2. 检查网络代理设置（系统代理 / 自定义代理 / 关闭）——若连接 Ollama 等本地服务，请确认服务已启动；\n3. 展开下方「查看技术详情」查看底层网络/TLS 报错。\n\n{provider_block}',
+  'The conversation history, attachments, or retrieved evidence exceed this model\'s maximum context window.\n\nHow to fix:\n1. Start a new chat or shorten your prompt;\n2. Remove large attachments, or switch to a model with a larger context window in Global Settings > LLM.\n\n{provider_block}':
+    '当前对话历史、附件或检索到的证据文本超出了该模型的最大上下文窗口。\n\n解决方法：\n1. 新建对话或精简当前提问内容；\n2. 移除体积较大的附件，或在「全局设置 > LLM」中切换为上下文窗口更大的模型。\n\n{provider_block}',
+  'The provider rejected this request under its safety or content policy. If retrieved context was attached, the app already retried once with it removed.\n\nHow to fix:\n1. Rephrase the prompt or remove sensitive excerpts from attachments or chat history;\n2. Start a new chat if earlier turns contain flagged content;\n3. Or switch to another model or provider.\n\n{provider_block}':
+    '服务商依据安全或内容审核策略拒绝了本次请求。若附带了检索上下文，程序已自动剥离并重试过一次。\n\n解决方法：\n1. 调整提问措辞，或移除附件与历史记录中可能触发敏感词的内容；\n2. 若早期对话轮次触发了风控，请新建对话后重试；\n3. 或切换其他模型/服务商。\n\n{provider_block}',
+  'The provider rejected the request (HTTP 400 Bad Request). This usually means the selected model rejected a parameter, message format, or account setting.\n\nHow to fix:\n1. Verify the Model ID and API Base URL in Global Settings > LLM;\n2. Check whether this model supports chat and tool calling, or switch to another model;\n3. Inspect Technical Details below for the provider\'s full error payload.\n\n{provider_block}':
+    '服务商拒绝了本次请求（HTTP 400 Bad Request），通常是因为所选模型不接受当前参数、消息格式或账号配置。\n\n解决方法：\n1. 前往「全局设置 > LLM」核对模型名称（Model ID）与 API Base URL；\n2. 确认该模型支持常规对话与工具调用，或尝试切换其他模型；\n3. 展开下方「查看技术详情」查看服务商返回的完整错误信息。\n\n{provider_block}',
+  'The model provider rejected the request because the selected model does not support image input.\n\nHow to fix (choose one):\n1. Switch the Main Model to a model that accepts images, or configure a Vision Fallback under Global Settings > LLM;\n2. Or remove the image attachments and retry with plain text.\n\n{provider_block}':
+    '服务商拒绝了本次请求，因为当前所选模型不支持图片输入。\n\n解决方法（任选其一）：\n1. 前往「全局设置 > LLM」，切换为支持图片输入的主模型，或在「识图回退」中配置辅助识图模型；\n2. 或移除图片附件，仅用纯文本重新发送。\n\n{provider_block}',
+  'The selected model or endpoint rejected the tool/function-calling parameters sent by the agent.\n\nHow to fix:\n1. Switch to a model that supports function/tool calling in Global Settings > LLM;\n2. Or disable external MCP / local tools if this endpoint only supports plain chat.\n\n{provider_block}':
+    '当前模型或接口拒绝了 Agent 发送的工具/函数调用（tool calling）参数。\n\n解决方法：\n1. 在「全局设置 > LLM」中切换为支持函数/工具调用的模型；\n2. 或若该接口仅支持纯文本对话，请先停用外部 MCP / 本地工具后再试。\n\n{provider_block}',
+  'No API key is configured for the selected provider.\n\nHow to fix:\n1. Open Global Settings > LLM;\n2. Enter a valid API key for the active provider (or switch to a local provider such as Ollama);\n3. Save and resend your question.':
+    '当前所选服务商尚未配置 API Key。\n\n解决方法：\n1. 打开「全局设置 > LLM」；\n2. 为当前启用的服务商填写有效的 API Key（或切换为 Ollama 等本地模型）；\n3. 保存设置后重新发送问题。',
+  'The provider returned HTTP {code} and could not complete the request.\n\nHow to fix:\n1. Verify the API Base URL, Model ID, and parameters in Global Settings > LLM;\n2. Expand Technical Details below for the provider\'s raw response.\n\n{provider_block}':
+    '服务商返回了 HTTP {code}，未能完成请求。\n\n解决方法：\n1. 前往「全局设置 > LLM」核对 API Base URL、模型名称与请求参数；\n2. 展开下方「查看技术详情」查看服务商原始返回。\n\n{provider_block}',
+};
+
+function decodeBase64Utf8(b64) {
+  try {
+    const clean = String(b64 || '').replace(/\s+/g, '');
+    if (typeof Buffer !== 'undefined') {
+      return Buffer.from(clean, 'base64').toString('utf8');
+    }
+    const bin = atob(clean);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return new TextDecoder('utf-8').decode(bytes);
+  } catch {
+    return null;
+  }
+}
+
+function renderI18nErrorText(key, args, fallback, isZh) {
+  if (!key) return fallback || '';
+  const tpl = (isZh && ERROR_PANEL_ZH_MAP[key]) ? ERROR_PANEL_ZH_MAP[key] : key;
+  let out = tpl;
+  if (args && typeof args === 'object') {
+    for (const [k, v] of Object.entries(args)) {
+      let val = '';
+      if (v && typeof v === 'object' && 'key' in v) {
+        val = renderI18nErrorText(v.key, v.args, v.fallback || '', isZh);
+      } else if (Array.isArray(v)) {
+        val = v
+          .map((item) =>
+            item && typeof item === 'object' && 'key' in item
+              ? renderI18nErrorText(item.key, item.args, item.fallback || '', isZh)
+              : String(item ?? '')
+          )
+          .join('\n');
+      } else {
+        val = String(v ?? '');
+      }
+      out = out.replaceAll(`{${k}}`, val);
+    }
+  }
+  return out.replace(/\n{3,}/g, '\n\n').trim() || fallback || '';
+}
+
+export function decodeErrorPanelPayload(b64, lang = 'zh') {
+  const jsonStr = decodeBase64Utf8(b64);
+  if (!jsonStr) return null;
+  try {
+    const raw = JSON.parse(jsonStr);
+    if (!raw || typeof raw !== 'object') return null;
+    const isZh = String(lang || 'zh').toLowerCase().startsWith('zh');
+    const i18nSpec = raw.i18n && typeof raw.i18n === 'object' ? raw.i18n : null;
+
+    let title = String(raw.title || (isZh ? '生成出错' : 'Generation Error'));
+    let body = String(raw.body || '');
+    const details = String(raw.details || '');
+
+    if (i18nSpec) {
+      if (i18nSpec.title_key) {
+        title = renderI18nErrorText(i18nSpec.title_key, i18nSpec.title_args, title, isZh);
+      }
+      if (i18nSpec.body_key) {
+        body = renderI18nErrorText(i18nSpec.body_key, i18nSpec.body_args, body, isZh);
+      }
+    } else if (isZh) {
+      if (ERROR_PANEL_ZH_MAP[title]) title = ERROR_PANEL_ZH_MAP[title];
+      if (ERROR_PANEL_ZH_MAP[body]) body = ERROR_PANEL_ZH_MAP[body];
+    }
+
+    return { title: title.trim(), body: body.trim(), details: details.trim() };
+  } catch {
+    return null;
+  }
+}
+
+function buildErrorPanelNode(payload, doc, options = {}) {
+  const card = doc.createElement('div');
+  card.className = 'md-error-panel';
+
+  const titleRow = doc.createElement('div');
+  titleRow.className = 'md-error-panel-title';
+  titleRow.textContent = `⚠ ${payload.title || 'Error'}`;
+  card.appendChild(titleRow);
+
+  if (payload.body) {
+    const bodyEl = doc.createElement('div');
+    bodyEl.className = 'md-error-panel-body';
+    bodyEl.textContent = payload.body;
+    card.appendChild(bodyEl);
+  }
+
+  if (payload.details) {
+    const detailsEl = doc.createElement('details');
+    detailsEl.className = 'md-error-details';
+    const summaryEl = doc.createElement('summary');
+    summaryEl.className = 'md-error-details-summary';
+    const isZh = String(options.lang || 'zh').toLowerCase().startsWith('zh');
+    summaryEl.textContent =
+      options.errorDetailsLabel || (isZh ? '查看技术详情' : 'Show Technical Details');
+    detailsEl.appendChild(summaryEl);
+
+    const pre = doc.createElement('pre');
+    pre.className = 'md-error-details-pre';
+    pre.textContent = payload.details;
+    detailsEl.appendChild(pre);
+    card.appendChild(detailsEl);
+  }
+
+  return card;
+}
+
+function extractErrorPanelsToSentinels(rawText, lang = 'zh') {
+  const panels = [];
+  const seenKeys = new Set();
+  let txt = String(rawText || '');
+  txt = txt.replace(DESKTOP_CARD_CLEANUP_RE, '');
+  txt = txt.replace(ERROR_PANEL_RE, (_, b64) => {
+    const decoded = decodeErrorPanelPayload(b64, lang);
+    if (!decoded) return '';
+    const dedupKey = `${decoded.title}|${decoded.details.slice(0, 128)}`;
+    if (seenKeys.has(dedupKey)) return '';
+    seenKeys.add(dedupKey);
+    const idx = panels.length;
+    panels.push(decoded);
+    return `\n\n\u0000ERROR_PANEL_${idx}\u0000\n\n`;
+  });
+  // Hide incomplete streaming <error_panel data="... tag until it closes
+  txt = txt.replace(ERROR_PANEL_PARTIAL_RE, '');
+  return { text: txt, panels };
+}
+
 export function cleanSyncedText(rawText) {
   let txt = String(rawText || '');
   txt = txt.replace(/<think>[\s\S]*?<\/think>/gi, '');
   txt = txt.replace(/<thinking>[\s\S]*?<\/thinking>/gi, '');
+  // Strip orphan unclosed <think> tags (e.g. when a provider error interrupted mid-thought)
+  txt = txt.replace(/<\/?(?:think|thinking)>/gi, '');
   txt = txt.replace(/<mcp_process\b[^>]*>[\s\S]*?<\/mcp_process>\n*/gi, '');
   txt = txt.replace(/<mcp_process\b[^>]*>[\s\S]*$/gi, '');
   txt = txt.replace(/\[mcp_process\][\s\S]*?\[\/mcp_process\]\n*/gi, '');
+  txt = txt.replace(DESKTOP_CARD_CLEANUP_RE, '');
+  txt = txt.replace(ERROR_PANEL_RE, (_, b64) => {
+    const decoded = decodeErrorPanelPayload(b64, 'zh');
+    if (!decoded) return '';
+    return `\n\n⚠ ${decoded.title}${decoded.body ? `\n${decoded.body}` : ''}\n\n`;
+  });
+  txt = txt.replace(ERROR_PANEL_PARTIAL_RE, '');
   txt = txt.replace(/<br\s*\/?>\s*<hr\b[\s\S]*$/i, '');
 
   // Protect fenced code blocks & inline code spans before stripping/converting synced HTML tags
@@ -1004,9 +1211,21 @@ export function appendInlineFormatted(parent, rawText, doc = globalThis.document
         const href = sanitizeHref(linkMatch.rawUrl);
         if (href) {
           const a = doc.createElement('a');
-          a.href = href;
-          a.target = '_blank';
-          a.rel = 'noopener noreferrer';
+          if (/^file:/i.test(href)) {
+            a.href = href;
+            a.className = 'navis-local-file-link';
+            a.setAttribute('data-file-uri', href);
+            a.setAttribute('title', href);
+          } else if (/^(outputs|inputs|scratch)\//i.test(href)) {
+            a.href = '#navis-workspace-file';
+            a.className = 'navis-local-file-link';
+            a.setAttribute('data-workspace-path', href);
+            a.setAttribute('title', href);
+          } else {
+            a.href = href;
+            a.target = '_blank';
+            a.rel = 'noopener noreferrer';
+          }
           appendInlineFormatted(a, linkMatch.label, doc);
           parent.appendChild(a);
         } else {
@@ -1461,6 +1680,18 @@ function renderBlocks(container, lines, doc, options) {
       continue;
     }
 
+    // 0. Embedded desktop <error_panel> sentinel line
+    const errSentinel = /^\u0000ERROR_PANEL_(\d+)\u0000$/.exec(trimmed);
+    if (errSentinel && Array.isArray(options._errorPanels)) {
+      flushPara();
+      flushLists();
+      const payload = options._errorPanels[Number(errSentinel[1])];
+      if (payload) {
+        container.appendChild(buildErrorPanelNode(payload, doc, options));
+      }
+      continue;
+    }
+
     // 6. ATX Headings (# - ######)
     const headingMatch = HEADING_RE.exec(trimmed);
     if (headingMatch) {
@@ -1530,8 +1761,9 @@ function renderBlocks(container, lines, doc, options) {
 export function renderMarkdownSafe(container, rawText, options = {}) {
   const doc = options.doc || container?.ownerDocument || globalThis.document;
   container.replaceChildren();
-  const text = cleanSyncedText(rawText);
+  const { text: withSentinels, panels } = extractErrorPanelsToSentinels(rawText, options.lang || 'zh');
+  const text = cleanSyncedText(withSentinels);
   if (!text) return;
   const lines = text.split(/\r?\n/);
-  renderBlocks(container, lines, doc, options);
+  renderBlocks(container, lines, doc, { ...options, _errorPanels: panels });
 }

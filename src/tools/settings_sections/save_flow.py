@@ -247,6 +247,20 @@ class SaveFlowMixin:
             **(self._collect_media_settings() if hasattr(self, "_collect_media_settings") else {}),
         })
 
+        # 设置页“主模型”为唯一真相来源：把每个服务商选定的 model_name 同步到
+        # chat_model_name_<pid>（并同步当前活动服务商的 chat_model_name），
+        # 避免对话页或旧配置残留不同步的旧模型名。
+        active_pid = self._get_active_llm_id()
+        for conf in (getattr(self, "llm_configs", None) or []):
+            pid = str(conf.get("id") or "").strip()
+            m_name = str(conf.get("model_name") or "").strip()
+            if pid and m_name:
+                self.config.user_settings[f"chat_model_name_{pid}"] = m_name
+                if pid == active_pid:
+                    self.config.user_settings["chat_model_name"] = m_name
+                    if not str(self.config.user_settings.get("chat_llm_id") or "").strip():
+                        self.config.user_settings["chat_llm_id"] = active_pid
+
         for old_key in ["external_mcp_enabled", "network_mcps", "network_mcp_enabled", "custom_network_models"]:
             self.config.user_settings.pop(old_key, None)
 

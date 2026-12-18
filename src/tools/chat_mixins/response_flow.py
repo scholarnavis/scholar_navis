@@ -32,7 +32,8 @@ class ChatResponseFlowMixin:
 
     def set_controls_enabled(self, enabled: bool):
         """锁定或解锁对话控制区的关键配置"""
-        if hasattr(self, 'model_selector'):
+        if (getattr(self, 'model_selector', None) is not None
+                and not getattr(self, '_uses_shared_model_selector', False)):
             self.model_selector.setEnabled(enabled)
         if hasattr(self, 'trans_selector'):
             self.trans_selector.setEnabled(enabled)
@@ -301,6 +302,9 @@ class ChatResponseFlowMixin:
         elif isinstance(payload, dict) and payload.get("event") == "fulltext_request":
             # 取全文：任务线程正挂起等这份 PDF（本轮尚未结束）。
             self._open_fulltext_dialog(dict(payload.get("data") or {}))
+        elif isinstance(payload, dict) and payload.get("event") == "external_read_request":
+            # 工作区外只读文件/目录访问授权：桌面端与浏览器扩展同步弹窗。
+            self._open_external_read_dialog(dict(payload.get("data") or {}))
 
     # ------------------------------------------------------------------ 取全文（FIFO 队列）
 
@@ -516,11 +520,146 @@ class ChatResponseFlowMixin:
         except Exception as e:
             logger.debug("Notification dismiss skipped: %s", e)
 
+    # ------------------------------------------------------------------ 工作区外只读授权（FIFO 队列）
+
+    def _ensure_external_read_queue_state(self):
+        if not hasattr(self, "_ext_read_queue") or self._ext_read_queue is None:
+            self._ext_read_queue = deque()
+        if not hasattr(self, "_ext_read_queue_total"):
+            self._ext_read_queue_total = 0
+        if not hasattr(self, "_ext_read_queue_done"):
+            self._ext_read_queue_done = 0
+        if not hasattr(self, "_ext_read_active_data"):
+            self._ext_read_active_data = None
+        return self._ext_read_queue
+
+    def _open_external_read_dialog(self, data: dict):
+        conversation_id = str(self._tab_id() or "")
+        if not conversation_id:
+            logger.warning("external_read_request carries no conversation id; dialog skipped.")
+            return
+        queue = self._ensure_external_read_queue_state()
+        req_id = str(data.get("request_id") or "").strip()
+
+        active_data = getattr(self, "_ext_read_active_data", None) or {}
+        if req_id and (
+            str(active_data.get("request_id") or "").strip() == req_id
+            or any(str(q.get("request_id") or "").strip() == req_id for q in queue)
+        ):
+            return
+
+        active_dialog = getattr(self, "_ext_read_dialog", None)
+        if active_dialog is not None:
+            queue.append(dict(data))
+            self._ext_read_queue_total = max(
+                int(getattr(self, "_ext_read_queue_total", 1) or 1) + 1,
+                int(getattr(self, "_ext_read_queue_done", 0) or 0) + 1 + len(queue),
+            )
+            if hasattr(active_dialog, "set_queue_status"):
+                active_dialog.set_queue_status(
+                    self._ext_read_queue_done + 1,
+                    self._ext_read_queue_total,
+                )
+            return
+
+        self._ext_read_queue_done = 0
+        self._ext_read_queue_total = 1 + len(queue)
+        self._show_external_read_dialog(data, conversation_id)
+
+    def _show_external_read_dialog(self, data: dict, conversation_id: str):
+        from PySide6.QtCore import Qt
+
+        from src.ui.components.external_read_dialog import ExternalReadRequestDialog
+
+        queue = self._ensure_external_read_queue_state()
+        current_idx = int(getattr(self, "_ext_read_queue_done", 0) or 0) + 1
+        total_count = max(current_idx + len(queue), int(getattr(self, "_ext_read_queue_total", 1) or 1))
+        self._ext_read_queue_total = total_count
+
+        dialog = ExternalReadRequestDialog(
+            getattr(self, "widget", None),
+            data=data,
+            conversation_id=conversation_id,
+            queue_index=current_idx,
+            queue_total=total_count,
+        )
+        dialog.setAttribute(Qt.WA_ShowWithoutActivating, True)
+        dialog.finished.connect(lambda *_, d=dialog: self._on_external_read_dialog_finished(d))
+        self._ext_read_dialog = dialog
+        self._ext_read_active_data = dict(data)
+        self._ext_read_conversation_id = conversation_id
+        dialog.show()
+
+    def _drain_external_read_queue(self, conversation_id: str, reason: str):
+        queue = self._ensure_external_read_queue_state()
+        if not queue:
+            return
+        from src.core import external_read_bridge
+
+        cid = str(conversation_id or (self._tab_id() if hasattr(self, "_tab_id") else "") or "")
+        while queue:
+            item = queue.popleft()
+            req_id = str(item.get("request_id") or "").strip() or None
+            if cid:
+                external_read_bridge.signal(
+                    cid, False, scope="denied", message=reason, request_id=req_id, decided_by="desktop"
+                )
+
+    def _on_external_read_dialog_finished(self, dialog):
+        if getattr(self, "_ext_read_dialog", None) is not dialog:
+            return
+        cid = str(getattr(self, "_ext_read_conversation_id", "") or self._tab_id() or "")
+        self._ext_read_dialog = None
+        self._ext_read_active_data = None
+        try:
+            dialog.deleteLater()
+        except Exception:
+            pass
+
+        queue = self._ensure_external_read_queue_state()
+        self._ext_read_queue_done = int(getattr(self, "_ext_read_queue_done", 0) or 0) + 1
+        if queue:
+            next_data = queue.popleft()
+            self._show_external_read_dialog(next_data, cid)
+            return
+
+        self._ext_read_queue_done = 0
+        self._ext_read_queue_total = 0
+        self._ext_read_conversation_id = ""
+
+    def _close_external_read_dialog(self, drain_queue: bool = False, reason: str = "chat finished"):
+        cid = str(getattr(self, "_ext_read_conversation_id", "")
+                  or (self._tab_id() if hasattr(self, "_tab_id") else "") or "")
+        if drain_queue:
+            self._drain_external_read_queue(cid, reason)
+            self._ext_read_queue_done = 0
+            self._ext_read_queue_total = 0
+
+        dialog = getattr(self, "_ext_read_dialog", None)
+        self._ext_read_dialog = None
+        self._ext_read_active_data = None
+        self._ext_read_conversation_id = ""
+        if dialog is not None:
+            try:
+                dialog.close()
+            except Exception:
+                pass
+            try:
+                dialog.deleteLater()
+            except Exception:
+                pass
+
     def on_chat_finished(self, is_cancelled=False):
-        # 本轮已结束：排干剩余队列并关闭取全文窗口，避免用户选完才发现没人接。
+        # 本轮已结束：排干剩余队列并关闭取全文与外部只读授权窗口，避免遗留悬空等待。
         if (getattr(self, "_fulltext_dialog", None) is not None
                 or getattr(self, "_fulltext_queue", None)):
             self._close_fulltext_dialog(
+                drain_queue=True,
+                reason="cancelled by the user" if is_cancelled else "chat finished",
+            )
+        if (getattr(self, "_ext_read_dialog", None) is not None
+                or getattr(self, "_ext_read_queue", None)):
+            self._close_external_read_dialog(
                 drain_queue=True,
                 reason="cancelled by the user" if is_cancelled else "chat finished",
             )
@@ -545,6 +684,8 @@ class ChatResponseFlowMixin:
             pass
 
         if is_cancelled:
+            silent_cancel = bool(getattr(self, "_silent_cancel", False))
+            self._silent_cancel = False
             self._awaiting_user_input = False
             self.input_container.btn_stop.setVisible(False)
             self.input_container.btn_send.setVisible(True)
@@ -553,9 +694,6 @@ class ChatResponseFlowMixin:
 
             if self.current_ai_bubble:
                 self.current_ai_bubble.is_interrupted = True
-            StandardDialog(self.widget, tr("Task Cancelled"),
-                           tr("The AI generation has been stopped by the user."),
-                           show_cancel=False).exec()
             # 刻意不回填输入框：被停止的问题本身已作为用户气泡留在对话里，
             # 再塞回输入框会让用户以为"没发出去"，还会连带恢复上一轮附件预览，
             # 导致同一问题被重复发送。需要重发时用用户气泡上的编辑/重发入口
@@ -569,13 +707,20 @@ class ChatResponseFlowMixin:
             self._attach_usage(entry)
             self._attach_ui_cards(entry)
             self.history.append(entry)
-            # 轮次边界落盘（取消也算一轮结束，半条已并入历史）
+            # 先清零 current_ai_bubble 再落盘与通知桥接：确保外部轮询（浏览器扩展）
+            # 在收到中断信号或同步状态时立即看到 is_generating=False，且绝不被弹窗阻塞。
+            self.current_ai_bubble = None
             self._autosave_session()
             self._notify_bridge_turn_finished(entry=entry, status="interrupted")
-            self.current_ai_bubble = None
             # 用户停止也是一轮的出口：到这一刻"重新发起"入口才该出现
             self._sync_regenerate_available()
             self.scroll_to_bottom(force=False)
+            if silent_cancel:
+                ToastManager().show(tr("The AI generation has been stopped by the user."), "info")
+            else:
+                StandardDialog(self.widget, tr("Task Cancelled"),
+                               tr("The AI generation has been stopped by the user."),
+                               show_cancel=False).exec()
             return
 
         if awaiting:
@@ -686,13 +831,13 @@ class ChatResponseFlowMixin:
         self._attach_usage(entry)
         self._attach_ui_cards(entry)
         self.history.append(entry)
-        # 轮次边界落盘：回答完整收尾，半条文件随之作废
+        # 轮次边界落盘：先清零 current_ai_bubble 再通知桥接，防止外部立即拉取时读到残留 is_generating=True
+        self.current_ai_bubble = None
         self._autosave_session()
         self._notify_bridge_turn_finished(
             entry=entry,
             status="awaiting_user_input" if awaiting else "done",
         )
-        self.current_ai_bubble = None
         self._sync_regenerate_available()   # 回答结束：本轮的重新发起入口此刻出现
         self.logger.info("AI response generation finished and UI updated.")
 
@@ -873,11 +1018,11 @@ class ChatResponseFlowMixin:
         self._attach_usage(entry)
         self._attach_ui_cards(entry)
         self.history.append(entry)
-        # 轮次边界落盘：报错同样是一轮结束，历史与快照保持一致
+        # 轮次边界落盘：报错同样是一轮结束，先清零 current_ai_bubble 再通知桥接
+        self.current_ai_bubble = None
         self._autosave_session()
         self._notify_bridge_turn_finished(entry=entry, status="error", error=str(msg or "Generation failed"))
 
-        self.current_ai_bubble = None
         self._sync_regenerate_available()   # 意外结束同样是一轮的出口
         # 完整原始错误（含 JSON payload 中的 details）写入日志
         self.logger.error("Chat task failed.\n%s", msg)

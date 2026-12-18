@@ -576,49 +576,132 @@ def handle_jsonrpc_payload(payload: Any) -> Tuple[Optional[Any], int]:
 
 
 # --------------------------------------------------------------------------- #
-#  Stdio Transport (python main.py --mcp-server)
+#  Stdio Transport (python main.py --mcp-server / ScholarNavis --mcp-server)
 # --------------------------------------------------------------------------- #
+def _recover_windows_std_handle(std_id: int, mode: str) -> Optional[TextIO]:
+    """Recover an inherited Win32 stdio pipe inside a PyInstaller ``--windowed`` build.
+
+    GUI-subsystem Windows executables often start with ``sys.stdin/stdout/stderr``
+    set to ``None`` even when an MCP host (Claude Code / Cursor / Antigravity)
+    attached real stdin/stdout pipes via ``CreateProcess``.
+    """
+    if sys.platform != "win32":
+        return None
+    try:
+        import ctypes
+        import msvcrt
+
+        handle = ctypes.windll.kernel32.GetStdHandle(std_id)
+        # INVALID_HANDLE_VALUE is -1 (0xFFFFFFFF / 0xFFFFFFFFFFFFFFFF)
+        if not handle or handle in (-1, 0xFFFFFFFF, 0xFFFFFFFFFFFFFFFF):
+            return None
+        flags = os.O_RDONLY if "r" in mode else os.O_WRONLY
+        fd = msvcrt.open_osfhandle(int(handle), flags)
+        return os.fdopen(fd, mode, encoding="utf-8", errors="replace", newline="\n")
+    except Exception:
+        return None
+
+
+def _reconfigure_utf8(stream: Optional[TextIO]) -> None:
+    """Force UTF-8 on text stdio streams so non-ASCII JSON-RPC never hits GBK errors."""
+    if stream is None:
+        return
+    reconf = getattr(stream, "reconfigure", None)
+    if callable(reconf):
+        try:
+            reconf(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
+
+
+def _ensure_stdio_streams(
+    stdin: Optional[TextIO] = None,
+    stdout: Optional[TextIO] = None,
+) -> Tuple[Optional[TextIO], Optional[TextIO], TextIO, Optional[TextIO]]:
+    """Ensure stdin/stdout/stderr are valid UTF-8 streams in both source and frozen builds."""
+    owned_devnull: Optional[TextIO] = None
+    err_stream = sys.stderr
+    if err_stream is None:
+        err_stream = _recover_windows_std_handle(-12, "w")
+    if err_stream is None:
+        owned_devnull = open(os.devnull, "w", encoding="utf-8", errors="replace")
+        err_stream = owned_devnull
+    sys.stderr = err_stream
+    _reconfigure_utf8(err_stream)
+
+    in_stream = stdin if stdin is not None else sys.stdin
+    if in_stream is None and stdin is None:
+        in_stream = _recover_windows_std_handle(-10, "r")
+        if in_stream is not None:
+            sys.stdin = in_stream
+    _reconfigure_utf8(in_stream)
+
+    if stdout is None:
+        out_stream = sys.stdout
+        if out_stream is None:
+            out_stream = _recover_windows_std_handle(-11, "w")
+        _reconfigure_utf8(out_stream)
+        # Guard MCP stdout framing against stray print() inside third-party libs.
+        sys.stdout = err_stream
+    else:
+        out_stream = stdout
+        _reconfigure_utf8(out_stream)
+
+    return in_stream, out_stream, err_stream, owned_devnull
+
+
 def run_stdio_server(
     stdin: Optional[TextIO] = None,
     stdout: Optional[TextIO] = None,
 ) -> None:
     """Run the MCP server over newline-delimited JSON-RPC on stdio.
 
-    All logging and accidental ``print()`` calls inside academic tools are
-    redirected to stderr so stdout remains strictly valid JSON-RPC frames.
+    Compatible with both source runs (``python main.py --mcp-server``) and
+    PyInstaller frozen executables (``ScholarNavis.exe --mcp-server`` /
+    ``Scholar Navis --mcp-server``). All logging and accidental ``print()``
+    calls inside academic tools are redirected to stderr so stdout remains
+    strictly valid UTF-8 JSON-RPC frames.
     """
+    in_stream, out_stream, err_stream, owned_devnull = _ensure_stdio_streams(
+        stdin=stdin, stdout=stdout
+    )
+
     root_logger = logging.getLogger()
     for handler in list(root_logger.handlers):
         root_logger.removeHandler(handler)
-    stderr_handler = logging.StreamHandler(sys.stderr)
+    stderr_handler = logging.StreamHandler(err_stream)
     stderr_handler.setFormatter(logging.Formatter("[%(levelname)s] %(name)s: %(message)s"))
     root_logger.addHandler(stderr_handler)
     root_logger.setLevel(logging.WARNING)
 
-    in_stream = stdin if stdin is not None else sys.stdin
-    if stdout is None:
-        out_stream = sys.stdout
-        # Guard MCP stdout framing against stray print() inside third-party libs.
-        sys.stdout = sys.stderr
-    else:
-        out_stream = stdout
+    try:
+        if in_stream is None or out_stream is None:
+            logger.error("Stdio streams are unavailable; cannot start MCP stdio server.")
+            return
 
-    for raw_line in in_stream:
-        line = str(raw_line or "").strip()
-        if not line:
-            continue
-        try:
-            payload = json.loads(line)
-        except json.JSONDecodeError as exc:
-            resp = _jsonrpc_error(None, -32700, f"Parse error: {exc}")
-            out_stream.write(json.dumps(resp, ensure_ascii=False) + "\n")
-            out_stream.flush()
-            continue
+        for raw_line in in_stream:
+            line = str(raw_line or "").strip()
+            if not line:
+                continue
+            try:
+                payload = json.loads(line)
+            except json.JSONDecodeError as exc:
+                resp = _jsonrpc_error(None, -32700, f"Parse error: {exc}")
+                out_stream.write(json.dumps(resp, ensure_ascii=False) + "\n")
+                out_stream.flush()
+                continue
 
-        body, _status = handle_jsonrpc_payload(payload)
-        if body is not None:
-            out_stream.write(json.dumps(body, ensure_ascii=False) + "\n")
-            out_stream.flush()
+            body, _status = handle_jsonrpc_payload(payload)
+            if body is not None:
+                out_stream.write(json.dumps(body, ensure_ascii=False) + "\n")
+                out_stream.flush()
+    finally:
+        if owned_devnull is not None:
+            root_logger.removeHandler(stderr_handler)
+            try:
+                owned_devnull.close()
+            except Exception:
+                pass
 
 
 def build_client_configs(
@@ -633,13 +716,20 @@ def build_client_configs(
     """Build ready-to-paste MCP client JSON snippets for Claude Code / Cursor / Antigravity.
 
     Single source of truth shared by Global Settings one-click copy and developer self-checks.
+    Adapts automatically to:
+    - PyInstaller frozen builds (Windows ``ScholarNavis.exe`` / macOS ``.app`` binary):
+      ``{"command": "<abs-exe>", "args": ["--mcp-server"]}``
+    - Packaged Linux source bundles & local source/venv runs:
+      ``{"command": "<abs-python>", "args": ["<abs-main.py>", "--mcp-server"]}``
+      (avoids relying on ``uv`` in GUI clients' stripped ``PATH``).
     """
     is_frozen = bool(getattr(sys, "frozen", False)) if frozen is None else bool(frozen)
-    exe_path = str(executable or sys.executable)
+    raw_exe = str(executable or sys.executable)
+    exe_path = os.path.abspath(raw_exe) if raw_exe else sys.executable
     if project_dir is None:
         proj_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
     else:
-        proj_root = str(project_dir)
+        proj_root = os.path.abspath(str(project_dir))
 
     if is_frozen:
         stdio_entry: Dict[str, Any] = {
@@ -647,9 +737,10 @@ def build_client_configs(
             "args": ["--mcp-server"],
         }
     else:
+        main_py = os.path.join(proj_root, "main.py")
         stdio_entry = {
-            "command": "uv",
-            "args": ["run", "--directory", proj_root, "main.py", "--mcp-server"],
+            "command": exe_path,
+            "args": [main_py, "--mcp-server"],
         }
 
     clean_host = str(host or "127.0.0.1").strip() or "127.0.0.1"
@@ -672,6 +763,7 @@ def build_client_configs(
     http_obj = {"mcpServers": {"scholar-navis-http": http_entry}}
     return {
         "http_url": http_url,
+        "stdio_command": stdio_entry["command"],
         "stdio": stdio_obj,
         "http": http_obj,
         "stdio_json": json.dumps(stdio_obj, indent=2, ensure_ascii=False),

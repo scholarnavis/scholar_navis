@@ -52,9 +52,15 @@ import zipfile
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from src.core import BASE_DIR
-from src.core import chat_assets, chat_store
+from src.core import chat_assets, chat_store, file_types, workspace_files, workspace_refs
 
 logger = logging.getLogger("Core.ChatArchive")
+
+#: 工作区文件在归档 SQLite 里的资产 scope 与 tab_payloads 类型名。
+WORKSPACE_ASSET_SCOPE = "__workspace__"
+WORKSPACE_MANIFEST_KIND = "workspace_files_manifest"
+#: 单次归档内嵌工作区文件总字节数上限（防止超大测序数据撑爆归档）。
+WORKSPACE_ARCHIVE_TOTAL_MAX_BYTES = 512 * 1024 * 1024
 
 #: 消息 schema 与格式标识（与历史版本保持一致，导入侧据此判定"无损"）。
 FORMAT = chat_store.FORMAT_CHAT_HISTORY
@@ -105,11 +111,18 @@ def normalize_tabs(tabs: Iterable[Dict]) -> List[Dict[str, Any]]:
         messages = tab.get("messages")
         msgs = [sanitize(m) for m in messages if isinstance(m, dict)] \
             if isinstance(messages, list) else []
-        normalized.append({
+        item: Dict[str, Any] = {
             "name": clean_tab_name(tab.get("name")) or DEFAULT_TAB_NAME,
             "messages": msgs,
             "tags": chat_store.normalize_tag_names(tab.get("tags") or []),
-        })
+        }
+        web_ctx = tab.get("web_guide_context")
+        if isinstance(web_ctx, dict) and web_ctx:
+            item["web_guide_context"] = sanitize(web_ctx)
+        raw_id = str(tab.get("id") or tab.get("conversation_id") or "").strip()
+        if raw_id:
+            item["id"] = raw_id
+        normalized.append(item)
     return normalized
 
 
@@ -124,11 +137,18 @@ def extract_tabs(payload) -> List[Dict[str, Any]]:
     这样"归档长什么样"与"消息怎么规范化"各自只有一处定义。
     """
     def _tab(raw: Dict[str, Any]) -> Dict[str, Any]:
-        return {
+        out: Dict[str, Any] = {
             "name": clean_tab_name(raw.get("name")) or None,
             "messages": [m for m in (raw.get("messages") or []) if isinstance(m, dict)],
             "tags": chat_store.normalize_tag_names(raw.get("tags") or []),
         }
+        web_ctx = raw.get("web_guide_context")
+        if isinstance(web_ctx, dict) and web_ctx:
+            out["web_guide_context"] = web_ctx
+        ws_entries = raw.get("workspace_files_entries")
+        if isinstance(ws_entries, list) and ws_entries:
+            out["workspace_files_entries"] = ws_entries
+        return out
 
     if isinstance(payload, dict):
         tabs = payload.get("tabs")
@@ -157,30 +177,295 @@ def _collect_attachments(messages: Iterable[Dict]) -> List[str]:
     return chat_assets.collect_paths(messages)
 
 
+def _is_workspace_scoped_path(path: str) -> bool:
+    """判断路径是否指向对话沙盒工作区（``scholar_workspace/outputs`` 或 ``scratch``）。"""
+    if not path:
+        return False
+    norm = str(path).replace("\\", "/")
+    if "/scholar_workspace/outputs/" in norm or "/scholar_workspace/scratch/" in norm:
+        return True
+    try:
+        abs_p = os.path.abspath(str(path))
+        out_root = os.path.abspath(workspace_files.outputs_root()) + os.sep
+        scr_root = os.path.abspath(workspace_files.scratch_root()) + os.sep
+        if abs_p.startswith(out_root) or abs_p.startswith(scr_root):
+            return True
+    except (TypeError, ValueError):
+        pass
+    return workspace_refs.is_artifact(path)
+
+
+def collect_tabs_workspace_files(
+    tabs: Iterable[Dict],
+) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
+    """扫描待导出标签页的工作区文件（``outputs/`` 与 ``scratch/``），返回条目列表与分类汇总。
+
+    返回 ``(entries, summary)``：
+    * ``entries``：每条含 ``tab_index`` / ``tab_name`` / ``scope`` / ``relative_path`` /
+      ``local_path`` / ``size_bytes`` / ``category``；
+    * ``summary``：按真实文件路径去重后的 ``{total_count, total_bytes, counts}``，
+      分类键为 ``image`` / ``table`` / ``pdf`` / ``other``。
+    """
+    raw_tabs = [t for t in (tabs or []) if isinstance(t, dict)]
+    entries: List[Dict[str, Any]] = []
+    unique_for_summary: Dict[str, Dict[str, Any]] = {}
+
+    for idx, raw in enumerate(raw_tabs):
+        tab_name = clean_tab_name(raw.get("name")) or DEFAULT_TAB_NAME
+        conv_id = str(raw.get("id") or raw.get("conversation_id") or "").strip()
+        try:
+            listed = workspace_files.list_files(
+                scope="all",
+                tab_name=tab_name,
+                conversation_id=conv_id,
+            )
+        except Exception as e:
+            logger.debug("Workspace scan skipped for tab %r: %s", tab_name, e)
+            continue
+
+        files_by_scope = listed.get("files") or {}
+        for sc in workspace_files.VALID_SCOPES:
+            for item in files_by_scope.get(sc) or []:
+                local_path = str(item.get("local_path") or "")
+                rel_path = str(item.get("relative_path") or "")
+                if not local_path or not rel_path or not os.path.isfile(local_path):
+                    continue
+                size_bytes = int(item.get("size_bytes") or 0)
+                category = file_types.classify_workspace_file(rel_path)
+                entry = {
+                    "tab_index": idx,
+                    "tab_name": tab_name,
+                    "scope": sc,
+                    "relative_path": rel_path,
+                    "local_path": local_path,
+                    "size_bytes": size_bytes,
+                    "category": category,
+                }
+                entries.append(entry)
+                real_key = os.path.realpath(local_path)
+                if real_key not in unique_for_summary:
+                    unique_for_summary[real_key] = entry
+
+    summary = file_types.summarize_workspace_files(unique_for_summary.values())
+    return entries, summary
+
+
+def inspect_archive(path: str) -> Dict[str, Any]:
+    """快速预检归档内容（不解包任何文件），返回对话数、消息数与工作区文件汇总。"""
+    empty_summary = file_types.summarize_workspace_files([])
+    with open(path, "rb") as f:
+        head = f.read(len(chat_store.SQLITE_MAGIC))
+
+    if head == chat_store.SQLITE_MAGIC:
+        conn = chat_store.connect(path, readonly=True)
+        try:
+            fmt = chat_store.get_meta(conn, "format", "")
+            if fmt and fmt not in (FORMAT, chat_store.FORMAT_CHAT_TABS):
+                raise ValueError(f"Unsupported archive format: {fmt!r}")
+            tab_count = int(conn.execute("SELECT COUNT(*) FROM tabs").fetchone()[0])
+            msg_count = int(conn.execute("SELECT COUNT(*) FROM messages").fetchone()[0])
+
+            # 1) 优先读取写归档时记录的精确工作区汇总
+            raw_ws_meta = chat_store.get_meta(conn, "workspace_summary", "")
+            ws_summary = None
+            if raw_ws_meta:
+                try:
+                    parsed = json.loads(raw_ws_meta)
+                    if isinstance(parsed, dict) and "total_count" in parsed:
+                        ws_summary = parsed
+                except (ValueError, TypeError):
+                    ws_summary = None
+
+            # 2) 回退：扫描 tab_payloads 中的 workspace_files_manifest 或旧归档工作区资产
+            if ws_summary is None:
+                ws_items: Dict[str, Dict[str, Any]] = {}
+                try:
+                    for row in conn.execute("SELECT id FROM tabs ORDER BY position, rowid"):
+                        tid = str(row["id"])
+                        manifest = chat_store.read_tab_payload(conn, tid, WORKSPACE_MANIFEST_KIND)
+                        if isinstance(manifest, list):
+                            for it in manifest:
+                                if not isinstance(it, dict):
+                                    continue
+                                key = str(it.get("sha256") or f"{tid}:{it.get('scope')}:{it.get('relative_path')}")
+                                if key not in ws_items:
+                                    ws_items[key] = {
+                                        "relative_path": it.get("relative_path") or "",
+                                        "size_bytes": int(it.get("size_bytes") or 0),
+                                    }
+                except sqlite3.DatabaseError:
+                    pass
+
+                if not ws_items:
+                    # 兼容早期 SQLite 归档（未单独写 manifest，仅在 ARCHIVE_SCOPE 嵌入了工作区产物）
+                    for row in conn.execute(
+                        "SELECT l.original AS original, a.sha256 AS sha256, a.name AS name, a.size AS size "
+                        "FROM asset_links l JOIN assets a ON a.sha256 = l.sha256 "
+                        "WHERE l.scope = ?",
+                        (chat_store.ARCHIVE_SCOPE,),
+                    ):
+                        orig = str(row["original"] or "")
+                        if _is_workspace_scoped_path(orig):
+                            key = str(row["sha256"] or orig)
+                            if key not in ws_items:
+                                ws_items[key] = {
+                                    "name": str(row["name"] or os.path.basename(orig)),
+                                    "size_bytes": int(row["size"] or 0),
+                                }
+                ws_summary = file_types.summarize_workspace_files(ws_items.values())
+
+            return {
+                "container": "sqlite",
+                "tab_count": tab_count,
+                "message_count": msg_count,
+                "workspace_summary": ws_summary,
+            }
+        finally:
+            conn.close()
+
+    if head[:2] == b"PK":
+        with zipfile.ZipFile(path, "r") as zf:
+            try:
+                raw_json = zf.read(ENTRY_JSON).decode("utf-8")
+                payload = json.loads(raw_json)
+            except Exception:
+                payload = {}
+        tabs = extract_tabs(payload)
+        return {
+            "container": "zip",
+            "tab_count": len(tabs),
+            "message_count": sum(len(t.get("messages") or []) for t in tabs),
+            "workspace_summary": empty_summary,
+        }
+
+    with open(path, "r", encoding="utf-8") as f:
+        payload = json.load(f)
+    tabs = extract_tabs(payload)
+    return {
+        "container": "json",
+        "tab_count": len(tabs),
+        "message_count": sum(len(t.get("messages") or []) for t in tabs),
+        "workspace_summary": empty_summary,
+    }
+
+
+def _write_workspace_blobs(
+    conn,
+    ws_entries: List[Dict[str, Any]],
+) -> Tuple[Dict[int, List[Dict[str, Any]]], Dict[str, Any]]:
+    """把各标签页工作区文件写入归档的 ``WORKSPACE_ASSET_SCOPE``，返回每页清单与实际写入统计。"""
+    manifests_by_tab: Dict[int, List[Dict[str, Any]]] = {}
+    asset_payloads: List[Dict[str, Any]] = []
+    seen_real_summary: Dict[str, Dict[str, Any]] = {}
+    total_embedded_bytes = 0
+    written_shas: set = set()
+
+    for entry in ws_entries:
+        local_path = entry["local_path"]
+        size_bytes = int(entry.get("size_bytes") or 0)
+        if size_bytes <= 0 or size_bytes > workspace_files.MAX_FILE_BYTES:
+            continue
+        real_key = os.path.realpath(local_path)
+        if real_key not in seen_real_summary and total_embedded_bytes + size_bytes > WORKSPACE_ARCHIVE_TOTAL_MAX_BYTES:
+            logger.warning("Workspace archive total limit reached; skipping %s", local_path)
+            continue
+        try:
+            with open(local_path, "rb") as f:
+                data = f.read(workspace_files.MAX_FILE_BYTES + 1)
+            if not data or len(data) > workspace_files.MAX_FILE_BYTES:
+                continue
+        except OSError as e:
+            logger.warning("Read workspace file failed during archive export: %s (%s)", local_path, e)
+            continue
+
+        digest = hashlib.sha256(data).hexdigest()
+        ext = chat_assets._safe_ext(entry["relative_path"])
+        rel_entry = f"workspace/{digest}{ext}"
+        link_key = f"{entry['tab_index']}:{entry['scope']}:{entry['relative_path']}"
+        if digest not in written_shas:
+            written_shas.add(digest)
+            total_embedded_bytes += len(data)
+        asset_payloads.append({
+            "original": link_key,
+            "sha256": digest,
+            "name": os.path.basename(entry["relative_path"]),
+            "size": len(data),
+            "entry": rel_entry,
+            "blob": data,
+        })
+        manifests_by_tab.setdefault(entry["tab_index"], []).append({
+            "scope": entry["scope"],
+            "relative_path": entry["relative_path"],
+            "sha256": digest,
+            "size_bytes": len(data),
+            "original_path": local_path,
+            "category": entry.get("category") or file_types.classify_workspace_file(entry["relative_path"]),
+        })
+        if real_key not in seen_real_summary:
+            seen_real_summary[real_key] = {
+                "relative_path": entry["relative_path"],
+                "size_bytes": len(data),
+                "category": entry.get("category"),
+            }
+
+    if asset_payloads:
+        chat_store.put_assets(conn, WORKSPACE_ASSET_SCOPE, asset_payloads)
+
+    actual_summary = file_types.summarize_workspace_files(seen_real_summary.values())
+    return manifests_by_tab, actual_summary
+
+
 # --------------------------------------------------------------------------- #
 #  写
 # --------------------------------------------------------------------------- #
-def write_archive(path: str, tabs: Iterable[Dict]) -> Dict[str, Any]:
+def write_archive(
+    path: str,
+    tabs: Iterable[Dict],
+    *,
+    include_workspace_files: bool = True,
+) -> Dict[str, Any]:
     """把若干对话写入归档（SQLite 容器），返回统计信息（供日志与结果提示）。
 
     :param tabs: ``[{"name": 对话名, "tags": [...], "messages": [...]}, …]``；
         只导出一个对话时传单元素列表即可（归档格式与"导出全部"完全相同）。
+    :param include_workspace_files: 是否把各对话工作区（``outputs/`` 与 ``scratch/``）
+        内的文件一并打包进归档；为 ``False`` 时仅导出纯对话与非工作区附件。
 
     文件按 SHA-256 去重内嵌；超过体积上限 / 源文件缺失 / 总量超限的文件写入
     ``placeholders``，绝不因此中断导出。整个归档先写到同目录临时文件再原子替换，
     中途失败不会留下半个 ``.schat``。
     """
-    norm_tabs = normalize_tabs(tabs)
+    raw_tabs_list = [t for t in (tabs or []) if isinstance(t, dict)]
+    norm_tabs = normalize_tabs(raw_tabs_list)
     all_msgs = [m for tab in norm_tabs for m in tab["messages"]]
     paths = chat_assets.collect_paths(all_msgs)
+
+    ws_entries: List[Dict[str, Any]] = []
+    excluded_ws_placeholders: Dict[str, Dict[str, Any]] = {}
+    if include_workspace_files:
+        ws_entries, _ws_preview = collect_tabs_workspace_files(raw_tabs_list)
+    else:
+        filtered_paths: List[str] = []
+        for p in paths:
+            if _is_workspace_scoped_path(p):
+                excluded_ws_placeholders[p] = {
+                    "status": chat_assets.STATUS_MISSING,
+                    "name": os.path.basename(p) or p,
+                }
+            else:
+                filtered_paths.append(p)
+        paths = filtered_paths
+
     embedded, placeholders = chat_assets.plan_assets(
         paths, chat_assets.collect_name_hints(all_msgs))
+    placeholders.update(excluded_ws_placeholders)
 
     target_dir = os.path.dirname(os.path.abspath(path)) or "."
     os.makedirs(target_dir, exist_ok=True)
     fd, tmp_path = tempfile.mkstemp(dir=target_dir, prefix=".archive_", suffix=".part")
     os.close(fd)
 
+    ws_summary = file_types.summarize_workspace_files([])
     conn = None
     try:
         conn = chat_store.create_database(tmp_path, fmt=FORMAT,
@@ -192,6 +477,9 @@ def write_archive(path: str, tabs: Iterable[Dict]) -> Dict[str, Any]:
         except sqlite3.DatabaseError:
             pass
         written_entries = _write_asset_blobs(conn, embedded, placeholders)
+        manifests_by_tab: Dict[int, List[Dict[str, Any]]] = {}
+        if include_workspace_files and ws_entries:
+            manifests_by_tab, ws_summary = _write_workspace_blobs(conn, ws_entries)
         # 占位信息必须在写消息**之前**定稿：写文件阶段失败的文件也要带上
         chat_assets.annotate_messages(all_msgs, placeholders, detect_missing=False)
 
@@ -199,10 +487,18 @@ def write_archive(path: str, tabs: Iterable[Dict]) -> Dict[str, Any]:
             tab_id = f"{index:032x}"
             chat_store.put_tab(conn, tab_id, tab["messages"], name=tab["name"],
                                tags=tab.get("tags") or [])
+            web_ctx = tab.get("web_guide_context")
+            if isinstance(web_ctx, dict) and web_ctx:
+                chat_store.put_tab_payload(conn, tab_id, "web_guide_context", web_ctx)
+            ws_manifest = manifests_by_tab.get(index)
+            if ws_manifest:
+                chat_store.put_tab_payload(conn, tab_id, WORKSPACE_MANIFEST_KIND, ws_manifest)
         chat_store.put_placeholders(conn, chat_store.ARCHIVE_SCOPE, placeholders)
         chat_store.set_meta(conn, "version", VERSION)
         chat_store.set_meta(conn, "archive_version", ARCHIVE_VERSION)
         chat_store.set_meta(conn, "generated", _now_iso())
+        chat_store.set_meta(conn, "include_workspace_files", "1" if include_workspace_files else "0")
+        chat_store.set_meta(conn, "workspace_summary", json.dumps(ws_summary, ensure_ascii=False))
     except Exception:
         if conn is not None:
             conn.close()
@@ -225,14 +521,17 @@ def write_archive(path: str, tabs: Iterable[Dict]) -> Dict[str, Any]:
 
     size = os.path.getsize(path) if os.path.exists(path) else 0
     logger.info("Archive written: %s (tabs=%d, messages=%d, assets=%d/%d, "
-                "placeholders=%d, bytes=%d)",
+                "workspace_files=%d, placeholders=%d, bytes=%d)",
                 path, len(norm_tabs), len(all_msgs), written_entries,
-                len(embedded), len(placeholders), size)
+                len(embedded), ws_summary["total_count"], len(placeholders), size)
     return {
         "tabs": len(norm_tabs),
         "messages": len(all_msgs),
         "attachments": len(embedded),
         "asset_entries": written_entries,
+        "workspace_files": ws_summary["total_count"],
+        "workspace_bytes": ws_summary["total_bytes"],
+        "workspace_summary": ws_summary,
         "placeholders": len(placeholders),
         "bytes": size,
     }
@@ -287,7 +586,12 @@ def _now_iso() -> str:
 # --------------------------------------------------------------------------- #
 #  读
 # --------------------------------------------------------------------------- #
-def read_archive(path: str, extract_root: Optional[str] = None) -> Tuple[Any, Dict[str, Any]]:
+def read_archive(
+    path: str,
+    extract_root: Optional[str] = None,
+    *,
+    include_workspace_files: bool = True,
+) -> Tuple[Any, Dict[str, Any]]:
     """读取归档，返回 ``(payload, meta)``。
 
     * ``payload`` —— 与旧版纯 JSON 同形的字典（``tabs`` / ``assets`` /
@@ -296,14 +600,14 @@ def read_archive(path: str, extract_root: Optional[str] = None) -> Tuple[Any, Di
       "attachment_map": {原路径: 本机新路径},
       "asset_placeholders": {原路径: 占位信息}}``。
 
-    ``attachment_map`` 对新容器是"解到内容寻址仓库"的结果，对 v1–v3 是旧解包目录
-    中的结果；读取纯 JSON（历史格式）时为空，调用方保持原路径即可。
+    ``include_workspace_files`` 控制是否还原归档内的工作区文件（``outputs/`` 与
+    ``scratch/``）；为 ``False`` 时跳过工作区文件解包，仅还原纯对话与其他非工作区附件。
     """
     with open(path, "rb") as f:
         head = f.read(len(chat_store.SQLITE_MAGIC))
 
     if head == chat_store.SQLITE_MAGIC:
-        return _read_sqlite(path, extract_root)
+        return _read_sqlite(path, extract_root, include_workspace_files=include_workspace_files)
 
     if head[:2] == b"PK":
         if head[:4] != _ZIP_MAGIC:
@@ -317,7 +621,12 @@ def read_archive(path: str, extract_root: Optional[str] = None) -> Tuple[Any, Di
                      "attachment_map": {}, "asset_placeholders": {}}
 
 
-def _read_sqlite(path: str, extract_root: Optional[str]) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+def _read_sqlite(
+    path: str,
+    extract_root: Optional[str],
+    *,
+    include_workspace_files: bool = True,
+) -> Tuple[Dict[str, Any], Dict[str, Any]]:
     """读 SQLite 容器：消息从表还原，资产 BLOB 解到内容寻址仓库。"""
     conn = chat_store.connect(path, readonly=True)
     try:
@@ -330,17 +639,59 @@ def _read_sqlite(path: str, extract_root: Optional[str]) -> Tuple[Dict[str, Any]
         except ValueError:
             archive_version = ARCHIVE_VERSION
         placeholders = chat_store.read_placeholders(conn, chat_store.ARCHIVE_SCOPE)
-        attachment_map, assets_payload = _extract_sqlite_assets(conn, placeholders)
+        attachment_map, assets_payload = _extract_sqlite_assets(
+            conn, placeholders, include_workspace_files=include_workspace_files
+        )
+
+        # 读取工作区 BLOB（仅在用户选择导入工作区文件时）
+        ws_blobs_by_sha: Dict[str, bytes] = {}
+        if include_workspace_files:
+            for row in chat_store.read_assets(conn, WORKSPACE_ASSET_SCOPE):
+                digest = str(row.get("sha256") or "")
+                blob = row.get("blob")
+                if not digest or blob is None:
+                    continue
+                raw_bytes = bytes(blob)
+                if len(raw_bytes) > workspace_files.MAX_FILE_BYTES:
+                    continue
+                if hashlib.sha256(raw_bytes).hexdigest() != digest:
+                    logger.warning("Workspace blob sha256 mismatch; skipping %s", digest)
+                    continue
+                ws_blobs_by_sha[digest] = raw_bytes
 
         tabs: List[Dict[str, Any]] = []
         for row in conn.execute("SELECT id, name FROM tabs ORDER BY position, rowid"):
             tab_id = str(row["id"])
             messages, _assets, _ph = chat_store.read_tab(conn, tab_id)
-            tabs.append({
+            tab_obj: Dict[str, Any] = {
                 "name": str(row["name"] or ""),
                 "messages": messages,
                 "tags": chat_store.tab_tags(conn, tab_id),
-            })
+            }
+            web_ctx = chat_store.read_tab_payload(conn, tab_id, "web_guide_context")
+            if isinstance(web_ctx, dict) and web_ctx:
+                tab_obj["web_guide_context"] = web_ctx
+            if include_workspace_files:
+                manifest = chat_store.read_tab_payload(conn, tab_id, WORKSPACE_MANIFEST_KIND)
+                if isinstance(manifest, list) and manifest:
+                    entries_with_data: List[Dict[str, Any]] = []
+                    for item in manifest:
+                        if not isinstance(item, dict):
+                            continue
+                        digest = str(item.get("sha256") or "")
+                        blob_bytes = ws_blobs_by_sha.get(digest)
+                        if blob_bytes is None:
+                            continue
+                        entries_with_data.append({
+                            "scope": str(item.get("scope") or workspace_files.SCOPE_OUTPUT),
+                            "relative_path": str(item.get("relative_path") or ""),
+                            "original_path": str(item.get("original_path") or ""),
+                            "size_bytes": len(blob_bytes),
+                            "blob": blob_bytes,
+                        })
+                    if entries_with_data:
+                        tab_obj["workspace_files_entries"] = entries_with_data
+            tabs.append(tab_obj)
         generated = chat_store.get_meta(conn, "generated", "")
         try:
             schema_version = int(chat_store.get_meta(conn, "version", "") or VERSION)
@@ -360,18 +711,68 @@ def _read_sqlite(path: str, extract_root: Optional[str]) -> Tuple[Dict[str, Any]
         "attachments": {original: str(meta.get("entry") or "")
                         for original, meta in assets_payload.items()},
     }
-    logger.info("Read SQLite chat archive: %s (tabs=%d, assets=%d, placeholders=%d)",
-                path, len(tabs), len(attachment_map), len(placeholders))
+    logger.info("Read SQLite chat archive: %s (tabs=%d, assets=%d, placeholders=%d, include_ws=%s)",
+                path, len(tabs), len(attachment_map), len(placeholders), include_workspace_files)
     return payload, {
         "container": "sqlite",
         "archive_version": archive_version,
         "attachment_map": attachment_map,
         "asset_placeholders": placeholders,
+        "include_workspace_files": include_workspace_files,
     }
 
 
-def _extract_sqlite_assets(conn, placeholders: Dict[str, Dict[str, Any]]
-                           ) -> Tuple[Dict[str, str], Dict[str, Dict[str, Any]]]:
+def restore_tab_workspace_files(
+    tab_dict: Dict[str, Any],
+    *,
+    tab_name: str,
+    conversation_id: str = "",
+) -> Tuple[int, Dict[str, str]]:
+    """把归档内某标签页携带的工作区文件安全落盘到目标对话的沙盒目录。
+
+    返回 ``(restored_count, path_remap)``，并将临时 ``blob`` 从 ``tab_dict`` 移除以免驻留内存。
+    """
+    entries = tab_dict.pop("workspace_files_entries", None)
+    if not isinstance(entries, list) or not entries:
+        return 0, {}
+
+    restored = 0
+    path_remap: Dict[str, str] = {}
+    for item in entries:
+        if not isinstance(item, dict):
+            continue
+        blob = item.get("blob")
+        rel = str(item.get("relative_path") or "").strip()
+        scope = str(item.get("scope") or workspace_files.SCOPE_OUTPUT).strip().lower()
+        orig = str(item.get("original_path") or "").strip()
+        if not isinstance(blob, (bytes, bytearray)) or not blob or not rel:
+            continue
+        if scope not in workspace_files.VALID_SCOPES:
+            continue
+        try:
+            saved = workspace_files.import_file(
+                rel,
+                bytes(blob),
+                scope=scope,
+                subdir="",
+                mode="overwrite",
+                tab_name=tab_name,
+                conversation_id=conversation_id,
+            )
+            restored += 1
+            if orig and saved.get("local_path"):
+                path_remap[orig] = str(saved["local_path"])
+        except Exception as e:
+            logger.warning("Restore workspace file skipped (%s/%s): %s", scope, rel, e)
+    return restored, path_remap
+
+
+def _extract_sqlite_assets(
+    conn,
+    placeholders: Dict[str, Dict[str, Any]],
+    *,
+    include_workspace_files: bool = True,
+) -> Tuple[Dict[str, str], Dict[str, Dict[str, Any]]]:
     """把归档内的资产 BLOB 解到内容寻址仓库，返回 ``(原路径->本机路径, 资产描述)``。"""
     mapping: Dict[str, str] = {}
     described: Dict[str, Dict[str, Any]] = {}
@@ -379,6 +780,12 @@ def _extract_sqlite_assets(conn, placeholders: Dict[str, Dict[str, Any]]
         original = str(row.get("original") or "")
         digest = str(row.get("sha256") or "")
         if not original:
+            continue
+        if not include_workspace_files and _is_workspace_scoped_path(original):
+            placeholders[original] = {
+                "status": chat_assets.STATUS_MISSING,
+                "name": str(row.get("name") or os.path.basename(original)),
+            }
             continue
         entry = str(row.get("entry") or f"{chat_assets.ASSET_ENTRY_PREFIX}/{digest}")
         described[original] = {"entry": entry, "sha256": digest,

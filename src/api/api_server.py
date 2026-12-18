@@ -311,6 +311,14 @@ class WorkspaceImportRequest(BaseModel):
     source_url: Optional[str] = Field("", description="Source webpage or download URL.")
     content_type: Optional[str] = Field("", description="Detected MIME type.")
     scope: Optional[str] = Field("scratch", description="Sandbox scope ('scratch' default, or 'output').")
+    mode: Optional[str] = Field("overwrite", description="Write mode: 'overwrite' (default) or 'append' (deduplicates CSV/TSV headers).")
+
+
+class WorkspaceOpenRequest(BaseModel):
+    scope: Optional[str] = Field("output", description="Sandbox scope ('output' or 'scratch').")
+    relative_path: Optional[str] = Field("", description="Relative file path inside the scope, or empty to open the directory itself.")
+    file_uri: Optional[str] = Field("", description="Optional file:// URI inside the Scholar Navis workspace.")
+    reveal: Optional[bool] = Field(False, description="When true and target is a file, reveal it in the OS file manager instead of launching its default app.")
 
 
 class FulltextSubmitRequest(BaseModel):
@@ -327,6 +335,19 @@ class FulltextCancelRequest(BaseModel):
     request_id: Optional[str] = Field(None, description="Specific request_id to skip, or omit to skip oldest / all.")
     skip_all: bool = Field(False, description="When true, cancel all pending full-text requests on this tab.")
     reason: Optional[str] = Field("skipped from browser extension", description="Cancellation note passed to the model.")
+
+
+class ExternalReadRespondRequest(BaseModel):
+    request_id: Optional[str] = Field(None, description="Specific pending request_id (defaults to FIFO oldest waiter).")
+    approved: bool = Field(..., description="True to allow read-only access, False to deny.")
+    scope: Optional[str] = Field(
+        "once",
+        description="Authorization scope when approved: 'once', 'session_file', or 'session_dir'.",
+    )
+
+
+class ExternalReadRevokeRequest(BaseModel):
+    grant_id: Optional[str] = Field(None, description="Specific grant_id to revoke, or omit to revoke all active grants for this tab.")
 
 
 class TabMessageRequest(BaseModel):
@@ -449,6 +470,13 @@ class APIStreamParser:
         elif self.current_section == "follow_ups":
             self.follow_up_buffer += token
             return None, None
+        if "<error_panel" in token:
+            # 错误面板属于正文错误提示，绝不能被未闭合的 <think> 吞进思考块里
+            self.current_section = "content"
+            if self._splitter.in_think:
+                r_pre, c_pre = self._splitter.feed("</think>\n")
+                r_post, c_post = self._splitter.feed(token)
+                return (r_pre or "") + (r_post or ""), (c_pre or "") + (c_post or "")
         reasoning_chunk, content_chunk = self._splitter.feed(token)
         return reasoning_chunk, content_chunk
 
@@ -1110,6 +1138,23 @@ def _materialize_tab_images(tab_id: str, images: Optional[List[str]]) -> List[Di
     return out
 
 
+_headless_workers_lock = threading.Lock()
+_headless_tab_workers: Dict[str, Any] = {}
+
+
+def _cancel_headless_tab_worker(tab_id: str) -> bool:
+    """Cancel an in-flight headless tab generation worker, if any."""
+    with _headless_workers_lock:
+        worker = _headless_tab_workers.pop(tab_id, None)
+    if worker is not None and hasattr(worker, "cancel"):
+        try:
+            worker.cancel()
+            return True
+        except Exception:
+            return False
+    return False
+
+
 def _prepare_headless_tab_task(
     tab_id: str,
     body: TabMessageRequest,
@@ -1179,7 +1224,18 @@ def _prepare_headless_tab_task(
     }
     task_id = f"sync-{uuid.uuid4().hex[:8]}"
     worker = ChatGenerationTask(task_id, task_queue, task_kwargs)
-    threading.Thread(target=worker.run, daemon=True).start()
+    with _headless_workers_lock:
+        _headless_tab_workers[tab_id] = worker
+
+    def _run_headless():
+        try:
+            worker.run()
+        finally:
+            with _headless_workers_lock:
+                if _headless_tab_workers.get(tab_id) is worker:
+                    _headless_tab_workers.pop(tab_id, None)
+
+    threading.Thread(target=_run_headless, daemon=True).start()
     return bridge, tab_name, history, task_queue
 
 
@@ -1480,12 +1536,14 @@ def api_import_tab_workspace_file(
         raise OpenAIException(f"Invalid workspace scope '{body.scope}'.", status_code=400)
 
     subdir = "inputs" if req_scope == workspace_files.SCOPE_SCRATCH else ""
+    req_mode = str(body.mode or "overwrite").strip().lower()
     try:
         saved = workspace_files.import_file(
             body.filename,
             raw_bytes,
             scope=req_scope,
             subdir=subdir,
+            mode=req_mode,
             source_url=body.source_url or "",
             content_type=body.content_type or "",
             tab_name=tab_state.get("name") or "",
@@ -1505,6 +1563,65 @@ def api_import_tab_workspace_file(
         "sync_version": ver,
         "file": saved,
         "imported_files": updated_ctx.get("importedFiles") or [],
+    }
+
+
+@app.post(
+    "/api/chat/tabs/{tab_id}/workspace/open",
+    tags=["Chat Sync"],
+    summary="Open a sandboxed workspace file or directory in the host OS (Windows/macOS/Linux)",
+)
+def api_open_tab_workspace_path(
+    tab_id: str,
+    body: WorkspaceOpenRequest,
+    api_key: str = Depends(verify_api_key),
+):
+    from src.api.gui_chat_bridge import GuiChatBridge
+    from src.core import chat_session, platform_env, workspace_files
+
+    if not chat_session.is_valid_tab_id(tab_id):
+        raise OpenAIException("Invalid tab_id format.", status_code=400)
+    bridge = GuiChatBridge.instance()
+    tab_state = bridge.get_tab_state(tab_id)
+    if tab_state is None:
+        raise OpenAIException(f"Chat tab '{tab_id}' not found.", status_code=404)
+
+    req_scope = str(body.scope or "output").strip().lower()
+    if not body.file_uri and req_scope not in workspace_files.VALID_SCOPES:
+        raise OpenAIException(f"Invalid workspace scope '{body.scope}'.", status_code=400)
+
+    try:
+        target_path, is_dir = workspace_files.resolve_open_target(
+            req_scope,
+            body.relative_path or "",
+            tab_name=tab_state.get("name") or "",
+            conversation_id=tab_id,
+            file_uri=body.file_uri or "",
+            create_dir=(not body.relative_path and not body.file_uri),
+        )
+    except workspace_files.SandboxViolationError as exc:
+        raise OpenAIException(str(exc), status_code=400)
+    except FileNotFoundError as exc:
+        raise OpenAIException(str(exc), status_code=404)
+
+    want_reveal = bool(body.reveal) and not is_dir
+    opened = (
+        platform_env.reveal_in_file_manager(target_path)
+        if want_reveal
+        else platform_env.open_with_system(target_path)
+    )
+    if not opened:
+        raise OpenAIException(
+            f"Unable to open local path on this OS: {os.path.basename(target_path)}",
+            status_code=500,
+        )
+    return {
+        "ok": True,
+        "tab_id": tab_id,
+        "path": target_path,
+        "file_uri": workspace_files.file_uri_for(target_path),
+        "is_dir": is_dir,
+        "revealed": want_reveal,
     }
 
 
@@ -1590,6 +1707,116 @@ def _fulltext_imports_dir() -> str:
     folder = os.path.join(BASE_DIR, "scholar_workspace", "fulltext_imports")
     os.makedirs(folder, exist_ok=True)
     return folder
+
+
+@app.get(
+    "/api/external-read/pending",
+    tags=["External Read Bridge"],
+    summary="List pending external read-only authorization requests and active grants across synchronized tabs",
+)
+def api_list_pending_external_read(
+    tab_id: Optional[str] = None,
+    api_key: str = Depends(verify_api_key),
+):
+    from src.core import chat_session, external_read_bridge
+
+    clean_tid = str(tab_id or "").strip() or None
+    if clean_tid is not None and not chat_session.is_valid_tab_id(clean_tid):
+        raise OpenAIException("Invalid tab_id format.", status_code=400)
+    pending_items = external_read_bridge.list_pending(clean_tid)
+    grants = external_read_bridge.list_grants(clean_tid)
+    return {
+        "ok": True,
+        "tab_id": clean_tid,
+        "pending": pending_items,
+        "total": len(pending_items),
+        "grants": grants,
+        "grants_version": external_read_bridge.get_grants_version(),
+    }
+
+
+@app.post(
+    "/api/chat/tabs/{tab_id}/external-read/respond",
+    tags=["External Read Bridge"],
+    summary="Approve or deny a pending external read-only authorization request from the browser extension",
+)
+def api_respond_tab_external_read(
+    tab_id: str,
+    body: ExternalReadRespondRequest,
+    api_key: str = Depends(verify_api_key),
+):
+    from src.api.gui_chat_bridge import GuiChatBridge
+    from src.core import chat_session, external_read_bridge
+
+    if not chat_session.is_valid_tab_id(tab_id):
+        raise OpenAIException("Invalid tab_id format.", status_code=400)
+    req_id = (str(body.request_id or "").strip() or None)
+    pending_item = external_read_bridge.get_pending(tab_id, request_id=req_id)
+    if pending_item is None:
+        raise OpenAIException(
+            f"No pending external read-only request found for tab '{tab_id}'"
+            + (f" (request_id='{req_id}')" if req_id else "") + ".",
+            status_code=409,
+        )
+
+    scope = str(body.scope or "once").strip().lower()
+    if body.approved and scope not in external_read_bridge.VALID_APPROVAL_SCOPES:
+        raise OpenAIException(
+            f"Invalid approval scope '{body.scope}'; expected one of {external_read_bridge.VALID_APPROVAL_SCOPES}.",
+            status_code=400,
+        )
+    if not body.approved:
+        scope = external_read_bridge.SCOPE_DENIED
+
+    target_req_id = pending_item["request_id"]
+    woken = external_read_bridge.signal(
+        tab_id,
+        bool(body.approved),
+        scope=scope,
+        request_id=target_req_id,
+        decided_by="browser_extension",
+    )
+    if not woken:
+        raise OpenAIException("Pending external read request was already settled.", status_code=409)
+
+    ver = GuiChatBridge.instance().bump_tab_version(tab_id)
+    return {
+        "ok": True,
+        "tab_id": tab_id,
+        "request_id": target_req_id,
+        "approved": bool(body.approved),
+        "scope": scope,
+        "sync_version": ver,
+        "grants": external_read_bridge.list_grants(tab_id),
+        "grants_version": external_read_bridge.get_grants_version(),
+    }
+
+
+@app.post(
+    "/api/chat/tabs/{tab_id}/external-read/revoke",
+    tags=["External Read Bridge"],
+    summary="Revoke one or all active external read-only grants for a chat tab",
+)
+def api_revoke_tab_external_read(
+    tab_id: str,
+    body: ExternalReadRevokeRequest,
+    api_key: str = Depends(verify_api_key),
+):
+    from src.api.gui_chat_bridge import GuiChatBridge
+    from src.core import chat_session, external_read_bridge
+
+    if not chat_session.is_valid_tab_id(tab_id):
+        raise OpenAIException("Invalid tab_id format.", status_code=400)
+    removed = external_read_bridge.revoke_grant(tab_id, body.grant_id or None)
+    ver = GuiChatBridge.instance().bump_tab_version(tab_id)
+    return {
+        "ok": True,
+        "tab_id": tab_id,
+        "revoked": removed,
+        "sync_version": ver,
+        "grants": external_read_bridge.list_grants(tab_id),
+        "grants_version": external_read_bridge.get_grants_version(),
+    }
 
 
 @app.get(
@@ -1999,6 +2226,7 @@ async def api_stream_tab_message(
 
         while time.monotonic() < deadline:
             if await request.is_disconnected():
+                _cancel_headless_tab_worker(tab_id)
                 return
             try:
                 msg_data = await asyncio.to_thread(task_queue.get, True, 0.2)
@@ -2078,11 +2306,12 @@ async def api_cancel_tab_generation(
     if not chat_session.is_valid_tab_id(tab_id):
         raise OpenAIException("Invalid tab_id format.", status_code=400)
 
-    cancelled = await asyncio.to_thread(
+    cancelled_gui = await asyncio.to_thread(
         GuiChatBridge.instance().cancel_generation_in_gui_tab,
         tab_id,
     )
-    return {"ok": True, "cancelled": bool(cancelled)}
+    cancelled_headless = _cancel_headless_tab_worker(tab_id)
+    return {"ok": True, "cancelled": bool(cancelled_gui or cancelled_headless)}
 
 
 # ==========================================

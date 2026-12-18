@@ -891,8 +891,71 @@ MEDIA_CAPABILITY_KEYS = ("image_input", "image_output", "video_input",
                          "video_output", "audio_input", "audio_output")
 
 
+def _bare_media_model_name(model_name: str) -> str:
+    """提取去掉 provider / ``models/`` 前缀后的小写标准化模型名，供媒体族规则判定。"""
+    raw = str(model_name or "").strip()
+    if not raw:
+        return ""
+    bare = raw.rsplit("/", 1)[-1].strip().lower().replace("_", "-")
+    return bare
+
+
+def _heuristic_media_capabilities(model_name: str) -> Optional[Dict[str, bool]]:
+    """对 LiteLLM 表中尚未收录的已知专用生图/生视频模型族给出确定能力。
+
+    仅匹配明确专用媒体模型族（如 Gemini Nano Banana / Gemini Image / Imagen /
+    GPT-Image / DALL-E / Veo / Sora）；未知或普通自定义模型仍返回 ``None``，
+    严格保持"查不到 ≠ 不支持"的原有语义。
+    """
+    bare = _bare_media_model_name(model_name)
+    if not bare:
+        return None
+
+    # 1) 多模态对话式生图（文生图 + 识图编辑）：Nano Banana、Gemini Image、GPT-Image
+    if (
+        "nano-banana" in bare
+        or (bare.startswith("gemini-") and ("-image" in bare or "image-generation" in bare))
+        or bare.startswith(("gpt-image", "chatgpt-image"))
+    ):
+        return {
+            "image_input": True,
+            "image_output": True,
+            "video_input": False,
+            "video_output": False,
+            "audio_input": False,
+            "audio_output": False,
+        }
+
+    # 2) 专用文生图模型：Imagen / DALL-E / Flux / Ideogram / Recraft / SDXL
+    if bare.startswith((
+        "imagen-", "dall-e-", "flux-", "ideogram-", "recraft-",
+        "stable-diffusion", "sdxl",
+    )) or bare in ("imagen", "dall-e", "flux", "sdxl"):
+        return {
+            "image_input": False,
+            "image_output": True,
+            "video_input": False,
+            "video_output": False,
+            "audio_input": False,
+            "audio_output": False,
+        }
+
+    # 3) 专用文生/图生视频模型：Veo / Sora
+    if bare.startswith(("veo-", "sora-")) or bare in ("veo", "sora"):
+        return {
+            "image_input": True,
+            "image_output": False,
+            "video_input": False,
+            "video_output": True,
+            "audio_input": False,
+            "audio_output": False,
+        }
+
+    return None
+
+
 def media_capabilities(model_name: str) -> Optional[Dict[str, bool]]:
-    """从 LiteLLM 条目推导 6 项媒体能力，供界面展示与媒体路由共用。
+    """从 LiteLLM 条目（及已知专用媒体模型族）推导 6 项媒体能力，供界面展示与媒体路由共用。
 
     LiteLLM 表里新旧两套字段都要认：
 
@@ -902,13 +965,15 @@ def media_capabilities(model_name: str) -> Optional[Dict[str, bool]]:
     * 主用途 ``mode``（``image_generation`` / ``image_edit`` / ``video_generation`` /
       ``audio_speech`` / ``audio_transcription``）。
 
-    表里查不到该模型时返回 ``None``：**"查不到"不等于"不支持"**。界面要分开显示
-    （未知 ≠ 不支持），路由侧按"未声明就可能支持"处理——先用主模型，真调用失败
-    再由 ``AgentRuntime._generate_media`` 换模型重试。
+    若 LiteLLM 尚未收录已知专用生图/生视频模型（例如 ``models/gemini-nano-banana-3``、
+    ``models/imagen-4.0-generate-001``），回退到 :func:`_heuristic_media_capabilities`。
+    表里与已知媒体族均查不到该模型时返回 ``None``：**"查不到"不等于"不支持"**。
+    界面要分开显示（未知 ≠ 不支持），路由侧按"未声明就可能支持"处理——先用主模型，
+    真调用失败再由 ``AgentRuntime._generate_media`` 换模型重试。
     """
     _key, entry = litellm_model_entry(model_name)
     if not entry:
-        return None
+        return _heuristic_media_capabilities(model_name)
 
     def modalities(field: str) -> set:
         raw = entry.get(field)
@@ -923,7 +988,7 @@ def media_capabilities(model_name: str) -> Optional[Dict[str, bool]]:
     def flag(field: str) -> bool:
         return entry.get(field) is True
 
-    return {
+    caps = {
         "image_input": flag("supports_vision") or "image" in inputs,
         "image_output": (mode in ("image_generation", "image_edit")
                          or "image" in outputs),
@@ -937,6 +1002,15 @@ def media_capabilities(model_name: str) -> Optional[Dict[str, bool]]:
         "audio_output": (flag("supports_audio_output")
                          or mode == "audio_speech" or "audio" in outputs),
     }
+
+    # Nano Banana 系列即使命中第三方代理条目（如 aiml/google/nano-banana-pro），
+    # 仍应保底识别为支持图像输入与图像生成。
+    bare = _bare_media_model_name(model_name)
+    if "nano-banana" in bare:
+        caps["image_input"] = True
+        caps["image_output"] = True
+
+    return caps
 
 
 def derive_context_budgets(context_window: int) -> dict:

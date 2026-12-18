@@ -571,20 +571,6 @@ class ChatInputContainer(QFrame):
         self.btn_attach.setIcon(tm.icon("link", "text_muted"))
         self.btn_attach.setStyleSheet(tool_btn_style)
 
-        if hasattr(self, 'btn_ribbon_state'):
-            self.btn_ribbon_state.setStyleSheet(f"""
-                        QPushButton {{ background: transparent; border: 1px solid {tm.color('border')}; border-radius: 4px; color: {tm.color('text_muted')}; font-size: 11px; padding: 2px 6px; text-align: left;}}
-                        QPushButton:hover {{ background: {tm.color('btn_hover')}; color: {tm.color('text_main')}; }}
-                    """)
-
-            state_icons = {
-                "Pinned": "keep",
-                "Hover": "menu",
-                "Collapsed": "down"
-            }
-            if hasattr(self, 'ribbon_state') and self.ribbon_state in state_icons:
-                self.btn_ribbon_state.setIcon(tm.icon(state_icons[self.ribbon_state], "text_muted"))
-
         if hasattr(self, 'lbl_context_icon'):
             self.lbl_context_icon.setPixmap(tm.icon("link", "accent").pixmap(14, 14))
             self.lbl_context_info.setStyleSheet(f"color: {tm.color('accent')}; font-size: 12px; border: none;")

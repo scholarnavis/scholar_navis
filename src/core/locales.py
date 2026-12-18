@@ -479,13 +479,11 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "• <b>OpenAlex:</b> Works without a key, but <span style='color:{warning};'>the daily quota is low and 429 Too Many Requests is common</span>. A <b>free</b> API key (sign in with an email, no payment) raises the daily quota 10&times;; paid plans raise it further. "
         "<a href='https://openalex.org/settings/api-key' style='color:{accent}; text-decoration:none;'>[Get OpenAlex API Key]</a><br>"
         "• <b>Semantic Scholar:</b> An API Key severely prevents '429 Too Many Requests' errors during massive literature retrieval. "
-        "<a href='https://www.semanticscholar.org/product/api' style='color:{accent}; text-decoration:none;'>[Apply for S2 Key]</a><br>"
-        "• <b>GitHub Token:</b> Increases search limits from 10/min to 30/min. "
-        "<a href='https://github.com/settings/tokens?type=beta' style='color:{accent}; text-decoration:none;'>[Generate Token]</a>"
+        "<a href='https://www.semanticscholar.org/product/api' style='color:{accent}; text-decoration:none;'>[Apply for S2 Key]</a>"
         "</div>":
             "<div style='line-height: 1.5;'>"
             "<span style='color:{warning}; font-weight:{bold};'>⚠️ NCBI 速率限制：</span>"
-            "使用 NCBI 工具**必须**提供有效的邮箱地址。API 密钥"
+            "使用 NCBI 工具<b>必须</b>提供有效的邮箱地址。API 密钥"
             "<span style='color:{success}; font-weight:{bold};'>可选但强烈推荐</span>。"
             "不填密钥时工具仍可用，但会受到严格限流，可能拖慢大批量文献检索。<br><br>"
             "<span style='color:{accent}; font-weight:{bold};'>说明与 API 密钥：</span><br>"
@@ -494,9 +492,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
             "• <b>OpenAlex：</b>无密钥也可用，但<span style='color:{warning};'>每日配额较低，经常出现 429 Too Many Requests</span>。<b>免费</b> API 密钥（用邮箱登录、无需付费）可把每日配额提升 10 倍；付费方案更高。"
             "<a href='https://openalex.org/settings/api-key' style='color:{accent}; text-decoration:none;'>[获取 OpenAlex API 密钥]</a><br>"
             "• <b>Semantic Scholar：</b>API 密钥可大幅减少大批量文献检索时的 '429 Too Many Requests' 错误。"
-            "<a href='https://www.semanticscholar.org/product/api' style='color:{accent}; text-decoration:none;'>[申请 S2 密钥]</a><br>"
-            "• <b>GitHub 令牌：</b>把搜索限流从 10 次/分提升到 30 次/分。"
-            "<a href='https://github.com/settings/tokens?type=beta' style='color:{accent}; text-decoration:none;'>[生成令牌]</a>"
+            "<a href='https://www.semanticscholar.org/product/api' style='color:{accent}; text-decoration:none;'>[申请 S2 密钥]</a>"
             "</div>",
 
         # ================= 关于页 =================
@@ -854,6 +850,10 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "New Tab": "新建标签页",
         "Close Tab": "关闭标签页",
         "Rename Tab": "重命名标签页",
+        "Delete All Tabs": "删除所有标签页",
+        "Delete all {n} chat tab(s) and clear their conversation history? A fresh empty tab will be created. This action cannot be undone.":
+            "确定要删除全部 {n} 个对话标签页并清空其聊天记录吗？删除后将重置为一个全新的空白标签页，此操作无法撤销。",
+        "Deleted all {n} tab(s).": "已删除全部 {n} 个标签页。",
         "Found {tabs} conversation(s) with {n} message(s).\n{note}\n\nThey will be opened as new conversations. Continue?":
             "找到 {tabs} 个对话、共 {n} 条消息。\n{note}\n\n将把它们作为新的对话打开。是否继续？",
         "Opening {tabs} conversation(s)...": "正在打开 {tabs} 个对话…",
@@ -973,21 +973,37 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "{t} — only the abstract was used; sign in to fetch the full text.":
             "{t} —— 本轮只用到摘要，登录后可获取全文。",
         "Context:": "上下文：", "Max Output:": "最大输出：",
+        "Max Context (Input):": "最大上下文（输入）：",
         "Detect": "探测", "Detecting...": "探测中…",
         "Provider URL and model name are required for detection.":
             "探测上下文窗口与最大输出需要 Provider URL 和模型名。",
+        "Main Model:": "主模型：",
+        "Not configured (set in Global Settings)": "未配置（请在全局设置中选择主模型）",
         "Multimodal Model:": "多模态模型：",
         "Vision Fallback:": "识图回退：",
         "Vision Fallback": "识图回退",
         "Image Generation:": "图像生成：",
         "Video Generation:": "视频生成：",
         "Image Input:": "图片输入：",
+        "Follow main model provider": "跟随主模型服务商",
         "Follow main model": "跟随主模型",
         "(follows main model)": "（跟随主模型）",
         "None (use main model)": "无（使用主模型）",
         "(only for text-only main)": "（仅纯文本主模型需要）",
         "Follow multimodal model": "跟随多模态模型",
         "(follows multimodal model)": "（跟随多模态模型）",
+        "Optional dedicated provider & model for AI image generation (e.g., gemini-nano-banana-3, "
+        "imagen-4, dall-e-3). Choose 'Follow main model provider' / 'Follow main model' to inherit.":
+            "可选的 AI 生图专用服务商与模型（如 gemini-nano-banana-3、imagen-4、dall-e-3）。"
+            "选「跟随主模型服务商」/「跟随主模型」时沿用当前主模型配置。",
+        "Optional dedicated provider & model for AI video generation (e.g., veo-3.0, "
+        "gemini-omni-1.2-flash). Choose 'Follow main model provider' / 'Follow main model' to inherit.":
+            "可选的 AI 生视频专用服务商与模型（如 veo-3.0、gemini-omni-1.2-flash）。"
+            "选「跟随主模型服务商」/「跟随主模型」时沿用当前主模型配置。",
+        "Optional fallback provider & model used ONLY when the active main model cannot read "
+        "images (e.g., a text-only model). Leave as 'Follow main model provider' / 'Follow main model' unless needed.":
+            "可选的识图回退服务商与模型，仅在当前主模型不支持图片输入（如纯文本模型）时启用。"
+            "主流模型均支持原生看图，通常保持「跟随主模型服务商」/「跟随主模型」即可。",
         "Optional dedicated model for AI image generation (e.g., gemini-nano-banana-3, "
         "imagen-4, dall-e-3). 'Follow main model' uses the active main model.":
             "可选的 AI 生图专用模型（如 gemini-nano-banana-3、imagen-4、dall-e-3）。选「跟随主模型」时直接使用当前主模型。",
@@ -1303,6 +1319,10 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "Video output": "视频输出",
         "Audio input": "音频输入",
         "Audio output": "音频输出",
+        "Img": "图像",
+        "Vid": "视频",
+        "Aud": "音频",
+        "Capabilities: Unknown": "能力：未知",
         "Input modalities": "输入模态",
         "Output modalities": "输出模态",
         "Input:": "输入：",
@@ -1773,25 +1793,36 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "Next": "下一个",
         # ---- Unified Welcome & Disclaimer Dialog ----
         "Welcome to Scholar Navis": "欢迎使用 Scholar Navis",
-        "Your AI-Powered Research Assistant": "您的 AI 驱动学术研究助手",
-        "Welcome! Scholar Navis is designed to streamline your literature review, data analysis, and academic writing processes.":
-            "欢迎！Scholar Navis 致力于简化您的文献检索、数据分析与学术写作流程。",
+        "Local-First Scientific Research Workbench & Browser Co-Pilot": "本地化生命科学研究工作台与认证态浏览器副驾",
+        "Welcome! Scholar Navis combines verifiable literature retrieval, authoritative biological databases, an authenticated browser extension, and a standard MCP Server in one local-first workspace.":
+            "欢迎！Scholar Navis 将可核验文献检索、权威生物数据库、认证态浏览器副驾与标准 MCP 服务融合在一个本地优先的科研工作台中。",
+        "Core Capabilities": "核心能力一览",
+        "OA & Non-OA Full-Text + Evidence Gate:": "OA / 非 OA 全文闭环与逐字证据门禁：",
+        "6-source literature search with same-turn institutional PDF/page handoff and character-for-character verbatim citation verification.":
+            "聚合 6 大文献库，支持桌面端或浏览器扩展一键回填机构权限 PDF / 期刊正文并同轮续跑，所有引文均经逐字校验。",
+        "Authenticated Browser Co-Pilot & 25 Bio Tools:": "认证态浏览器副驾与 25 个原生生信工具：",
+        "Guide complex bio-database forms, capture cookie-protected tables/datasets into your workspace, and query NCBI + 13 life-science databases natively.":
+            "高亮引导复杂生信数据库表单、复用浏览器登录态采数进工作区，并零延迟原生调用 NCBI 与 13 个生物/化学数据库。",
+        "Built-In Python Sandbox & Standard MCP Server:": "内置 Python 沙盒出图与标准 MCP 服务：",
+        "Analyze data and render inline matplotlib PNG/SVG figures out of the box, or expose your tools and local PDF library to Claude Code / Cursor / Antigravity via MCP.":
+            "开箱内置 matplotlib 沙盒分析并在聊天气泡内联展示 PNG/SVG 图表；同时通过标准 MCP 协议赋能 Claude Code / Cursor / Antigravity。",
         "Important AI Usage Disclaimer": "重要 AI 使用免责声明",
         "Accuracy & Hallucinations:": "准确性与幻觉风险：",
-        "AI-generated content may contain inaccuracies or hallucinations, even with RAG and MCP tools.":
-            "即使结合了 RAG 与 MCP 工具，AI 生成的内容仍可能存在不准确或幻觉。",
+        "AI-generated content may contain inaccuracies or hallucinations, even with authoritative database tools and verbatim evidence verification.":
+            "即使结合了权威数据库工具与逐字证据核验，AI 生成的内容仍可能存在不准确或幻觉。",
         "Mandatory Verification:": "必须人工核验：",
         "Users must manually verify all information via the provided citations and source links.":
             "用户必须通过提供的引文与来源链接自行核验所有信息，切勿仅依赖 AI 摘要。",
         "Responsibility:": "责任声明：",
         "Developers are not liable for any research errors or academic misconduct resulting from the use of this software.":
             "开发者不对因使用本软件而导致的任何研究失误或学术不端承担责任。",
-        "Global Network Connectivity & Official Security": "网络连通性与官方安全提示",
-        "Ensure unrestricted internet access for AI models and literature APIs, and verify you downloaded Scholar Navis from the official source.":
-            "请确保设备能够顺畅访问 AI 模型与学术检索接口，并确认您从官方渠道下载本软件以保障数据安全。",
-        "API Keys & Rate Limits": "API 密钥与速率限制",
-        "NCBI PubMed and Semantic Scholar tools work without API keys under strict rate limits. Configuring free API keys in Global Settings is strongly recommended.":
-            "NCBI PubMed 与 Semantic Scholar 在未填密钥时也可使用但受严格限流，强烈建议前往「全局设置」配置免费 API 密钥以获得最佳性能。",
+        "Quick Setup & Free API Keys": "快速配置与免费 API 密钥",
+        "Ensure network access for your configured LLM provider and academic APIs, and verify you downloaded Scholar Navis from the official source.":
+            "请确保设备能够顺畅访问您配置的 AI 模型与学术检索接口，并确认您从官方渠道下载本软件以保障数据安全。",
+        "NCBI PubMed, OpenAlex, and Semantic Scholar work without API keys under strict rate limits — configuring free API keys in Global Settings is strongly recommended.":
+            "NCBI PubMed、OpenAlex 与 Semantic Scholar 在未填密钥时也可使用但受严格限流，强烈建议前往「全局设置」配置免费 API 密钥以获得最佳速度与配额。",
+        "In Global Settings you can also connect the Chrome/Edge Web Guide extension and copy one-click Stdio / HTTP MCP Server configs.":
+            "您还可在「全局设置」中联动 Chrome/Edge 科研浏览器扩展，并一键复制 Stdio / HTTP MCP 服务配置接入外部 AI Agent。",
         "Accepting these terms is required to use the software. Please proceed to Global Settings to configure your AI models and API keys.":
             "需接受上述条款方可使用本软件。请前往「全局设置」配置您的 AI 模型与 API 密钥。",
         "Reject and Exit": "拒绝并退出",
@@ -1813,5 +1844,108 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
             "已复制 Streamable HTTP MCP 配置（{url}）到剪贴板。",
         "Copied Stdio MCP config (--mcp-server) to clipboard.":
             "已复制 Stdio MCP 配置（--mcp-server）到剪贴板。",
+        "Copied Stdio MCP config ({cmd} --mcp-server) to clipboard.":
+            "已复制 Stdio MCP 配置（{cmd} --mcp-server）到剪贴板。",
+        # ---- External Read-Only File Authorization Dialog ----
+        "Read-only access request": "工作区外只读访问授权",
+        "READ-ONLY · Cannot modify or delete files": "仅只读权限 · 无法修改或删除文件",
+        "The AI wants to read a file outside the workspace:": "AI 请求只读访问工作区之外的本地文件：",
+        "The AI wants to list a directory outside the workspace:": "AI 请求只读查看工作区之外的本地目录：",
+        "Directory": "目录",
+        "File": "文件",
+        "Resolved from symlink": "已解析符号链接真实路径",
+        "Show in Folder": "打开所在目录",
+        "Reason: {reason}": "申请原因：{reason}",
+        "Authorization syncs automatically with the connected browser extension and applies read-only access to this conversation.":
+            "授权决定将与已联动的浏览器扩展实时同步，且仅对当前对话生效（严格只读）。",
+        "Deny": "拒绝",
+        "Allow Once": "仅本次允许",
+        "Allow File (This Chat)": "本对话允许此文件",
+        "Allow Folder (This Chat)": "本对话允许此目录 (只读)",
+        "Read-only authorization synced from browser extension.": "已从浏览器扩展同步只读访问授权。",
+        "Read-only request denied from browser extension.": "已在浏览器扩展拒绝该只读访问请求。",
+        # ---- Archive Workspace Files Export / Import Options ----
+        "Export Conversation": "导出对话",
+        "Export 1 conversation with {n} message(s) as a .schat archive.":
+            "将导出 1 个对话（共 {n} 条消息）为 .schat 归档文件。",
+        "Export {tabs} conversation(s) with {n} message(s) as a .schat archive.":
+            "将导出 {tabs} 个对话（共 {n} 条消息）为 .schat 归档文件。",
+        "Found {n} message(s).\nThis will replace the current conversation. Continue?":
+            "检测到 {n} 条消息。\n导入将替换当前对话，是否继续？",
+        "Found {tabs} conversation(s) with {n} message(s).\nThey will be opened as new conversations. Continue?":
+            "检测到 {tabs} 个对话（共 {n} 条消息）。\n将以新对话标签页打开，是否继续？",
+        "Include workspace files (outputs & scratch)": "同时导出工作区内的文件（outputs 与 scratch）",
+        "Import workspace files (outputs & scratch)": "同时导入工作区内的文件（outputs 与 scratch）",
+        "Workspace files: {count} file(s), total {size}": "工作区文件：共 {count} 个，总计 {size}",
+        "Current conversation workspace has no files.": "当前工作区暂无文件。",
+        "This archive does not contain any workspace files.": "此归档不包含工作区文件。",
+        "No workspace files": "无工作区文件",
+        "{count} file(s), {size}": "共 {count} 个文件，{size}",
+        "Images": "图片",
+        "Tables": "表格",
+        "PDFs": "PDF",
+        "Other": "其他",
+        "{n} workspace file(s) packed into the archive.": "已打包 {n} 个工作区文件到归档。",
+        "{n} workspace file(s) restored.": "已恢复 {n} 个工作区文件到工作目录。",
+        # ---- CSV/TSV Table Viewer in InternalTextViewer ----
+        "Raw Text": "原始文本",
+        "Table View": "表格视图",
+        "Switch between Table View and Raw Text": "在表格视图与原始文本之间切换",
+        "{rows} rows × {cols} cols": "共 {rows} 行 × {cols} 列",
+        "Showing {visible} / {total} rows × {cols} cols": "筛选显示 {visible} / {total} 行 × {cols} 列",
+        "Truncated at {limit} rows": "已截断至前 {limit} 行",
+        "Click header to sort · Drag headers to reorder · Ctrl+C to copy":
+            "点击表头排序 · 拖拽表头调序 · Ctrl+C 复制选中单元格",
+        # ---- Common Dialogs, Unsaved Changes, Password Prompts & Chat Typography ----
+        "Preparing the workspace...": "正在准备工作区…",
+        "OK": "确定",
+        "Notification": "提示",
+        "Processing": "处理中",
+        "Please wait...": "请稍候…",
+        "Task is still in progress. Large models or network latency may take extra time, please wait...":
+            "任务仍在进行中。大模型或网络延迟可能需要更长时间，请耐心等待…",
+        "Cancel Task": "取消任务",
+        "Task completed successfully.": "任务已成功完成。",
+        "Cancelling... waiting for background task to safely terminate.":
+            "正在取消…等待后台任务安全终止。",
+        "Unsaved Modifications": "存在未保存的更改",
+        "You have unsaved configuration changes.\nPlease specify how you would like to proceed before navigating away:":
+            "当前有尚未保存的配置更改。\n请在离开前选择如何处理：",
+        "Revert Changes": "撤销更改",
+        "Save Settings": "保存设置",
+        "Changes reverted to the last saved state.": "已撤销更改并恢复为上次保存的状态。",
+        "Export Security": "导出加密保护",
+        "Set a password to encrypt the exported configuration.\nLeave completely blank for an unencrypted JSON export.":
+            "设置密码以加密导出的配置文件。\n若留空，则导出为未加密的 JSON 文件。",
+        "Min 6 chars (a-zA-Z0-9@_-+=!#$&^*)": "至少 6 位字符（支持字母、数字及 @_-+=!#$&^*）",
+        "Invalid password! Min 6 chars. Allowed: a-zA-Z0-9@_-+=!#$&^*":
+            "密码格式无效！需至少 6 位，仅允许字母、数字及 @_-+=!#$&^*",
+        "Encrypted Bundle Detected": "检测到加密配置包",
+        "This configuration is encrypted.\nPlease enter the password to unlock:":
+            "该配置文件已加密。\n请输入解密密码以解锁：",
+        "Enter decryption password...": "输入解密密码…",
+        "Password cannot be empty.": "密码不能为空。",
+        "Add Custom Model": "添加自定义模型",
+        "Enter model ID/name...": "输入模型 ID / 名称…",
+        "Chat Typography": "聊天气泡排版",
+        "● Unsaved changes": "● 有未保存的更改",
+        "Control how LLM answers and your own messages are rendered. Changes also apply to messages already on screen.\nLine spacing is a percentage of the font size (100% = single spacing). Headings (H1–H6) have no controls of their own: their size and spacing offsets are derived automatically from these values.":
+            "控制 AI 回复与用户消息的排版渲染效果，修改后对当前页面已有消息即时生效。\n行距为字号的百分比（100% = 单倍行距）。标题（H1–H6）无需单独调节，其字号与段距偏移量将基于此处参数自动推导。",
+        "Restore Defaults": "恢复默认",
+        "Apply": "应用",
+        "Parameters": "排版参数",
+        "Live preview": "实时预览",
+        "LLM Bubble": "AI 回答气泡",
+        "Your Bubble": "用户提问气泡",
+        "Font size": "字号",
+        "Letter spacing": "字符间距",
+        "Line spacing": "行距",
+        "Space before": "段前距",
+        "Space after": "段后距",
+        "Unsaved Changes": "存在未保存的更改",
+        "You have unsaved chat typography changes.\nClose this panel and discard them?":
+            "当前有未保存的聊天气泡排版更改。\n确定要关闭面板并放弃这些更改吗？",
+        "Keep Editing": "继续编辑",
+        "Discard Changes": "放弃更改",
     },
 }

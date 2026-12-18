@@ -258,6 +258,7 @@ class ChatTabBar(QWidget):
     sig_new_tab = Signal()
     sig_activated = Signal(str)
     sig_close_requested = Signal(str)
+    sig_close_all_requested = Signal()
     sig_renamed = Signal(str, str)
 
     #: 标签栏总高：标签 30px + 溢出时那条 6px 横向滚动条，二者相加仍有余量，
@@ -358,9 +359,12 @@ class ChatTabBar(QWidget):
                      border: 1px solid {tm.color('border')}; border-radius: 6px; padding: 4px; }}
             QMenu::item {{ padding: 6px 20px; border-radius: 4px; }}
             QMenu::item:selected {{ background-color: {tm.color('accent')}; color: #fff; }}
+            QMenu::separator {{ height: 1px; background: {tm.color('border')}; margin: 4px 8px; }}
         """)
         act_rename = menu.addAction(tm.icon("edit", "text_main"), tr("Rename Tab"))
         act_close = menu.addAction(tm.icon("close", "text_main"), tr("Close Tab"))
+        menu.addSeparator()
+        act_close_all = menu.addAction(tm.icon("delete", "danger"), tr("Delete All Tabs"))
 
         action = menu.exec(global_pos or QCursor.pos())
         if action is act_rename:
@@ -369,6 +373,8 @@ class ChatTabBar(QWidget):
                 item.start_rename()
         elif action is act_close:
             self.sig_close_requested.emit(tab_id)
+        elif action is act_close_all:
+            self.sig_close_all_requested.emit()
 
     # ---------- 滚轮横向翻阅 ----------
     def wheelEvent(self, event):

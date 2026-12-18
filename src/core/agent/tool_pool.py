@@ -26,7 +26,10 @@ ALWAYS_TOOL_KEYS = (
     "request_fulltext",
     "write_workspace_file",
     "read_workspace_file",
+    "display_workspace_file",
     "list_workspace_files",
+    "read_external_file",
+    "list_external_directory",
     "run_workspace_python",
     "check_installed_packages",
 )

@@ -27,6 +27,7 @@
 import logging
 import re
 import threading
+from typing import Optional
 
 from PySide6.QtCore import (QEasingCurve, QEvent, QPoint, QPropertyAnimation,
                             Qt, QTimer, Signal)
@@ -63,11 +64,7 @@ class ChatConversation(ChatSearchMixin, ChatSendFlowMixin, ChatResponseFlowMixin
     #: 付费墙/手动 PDF 入库完成：(ok, message, path)。由后台线程发出，UI 线程接收。
 
     # 由 get_ui_widget 与信号槽流程创建，仅作静态检查声明
-    top_bar_wrapper: QWidget
-    model_selector: ModelSelectorWidget
-    collapsed_placeholder: QLabel
-    btn_ribbon_state: QPushButton
-    ribbon_state: str
+    model_selector: Optional[ModelSelectorWidget]
     scroll_area: QScrollArea
     chat_container: QWidget
     chat_layout: QVBoxLayout
@@ -163,7 +160,8 @@ class ChatConversation(ChatSearchMixin, ChatSendFlowMixin, ChatResponseFlowMixin
         self._history_rebuild_state = None
         # 对话区加载遮罩：惰性创建（见 _show_chat_loading），与悬浮按钮同为浮层子控件。
         self._chat_loading_overlay = None
-
+        self.model_selector = None
+        self._uses_shared_model_selector = False
 
         if hasattr(GlobalSignals(), 'llm_config_changed'):
             GlobalSignals().llm_config_changed.connect(self.load_llm_configs)
@@ -171,110 +169,15 @@ class ChatConversation(ChatSearchMixin, ChatSendFlowMixin, ChatResponseFlowMixin
     def get_ui_widget(self) -> QWidget:
         if self.widget: return self.widget
 
-        # 1. Main Container & Global Layout
+        # 1. Main Container & Global Layout（不再放置顶部信息栏，释放完整垂直空间给对话区）
         self.widget = ChatDropTargetWidget()
         self.widget.sig_files_dropped.connect(self.process_attached_files)
 
         main_layout = QVBoxLayout(self.widget)
         main_layout.setSpacing(0)
-        main_layout.setContentsMargins(10, 10, 10, 10)
+        main_layout.setContentsMargins(10, 6, 10, 10)
 
-        # --- Ribbon UI Implementation ---
-        self.top_bar_wrapper = QWidget()
-        self.top_bar_wrapper.setObjectName("TopBarWrapper")
-        top_bar = QVBoxLayout(self.top_bar_wrapper)
-        top_bar.setSpacing(8)
-        top_bar.setContentsMargins(0, 0, 0, 10)
-
-        # 第 1 行包成独立 Widget：Collapsed 状态直接整行隐藏，不再留一条空白带。
-        self.ribbon_row = QWidget()
-        row1_layout = QHBoxLayout(self.ribbon_row)
-        row1_layout.setContentsMargins(0, 0, 0, 0)
-        row1_layout.setSpacing(8)
-        # 图片一律原生挂载给主模型，不做本地能力预判：主模型不支持时由
-        # provider 返回错误，走统一错误面板。
-        self.model_selector = ModelSelectorWidget(label_text=tr(" Main Model:"), config_key="chat_llm_id",
-                                                  model_key="chat_model_name")
-
-        self.collapsed_placeholder = QLabel(" ")
-        self.collapsed_placeholder.setVisible(False)
-
-        row1_layout.addWidget(self.model_selector, 1)
-        row1_layout.addWidget(self.collapsed_placeholder, 1)
-
-        # 收起按钮放在第 2 行（与 KB 同一行）；Compute Device 状态已按要求移除
-        tm = ThemeManager()
-        self.btn_ribbon_state = QPushButton(tr(" Pinned"))
-        self.btn_ribbon_state.setIcon(tm.icon("keep", "text_muted"))
-        self.btn_ribbon_state.setCursor(Qt.PointingHandCursor)
-        self.btn_ribbon_state.setFixedWidth(90)
-        self._apply_ribbon_button_style()
-
-        # 顶栏第 2 行 = 状态按钮组（搜索 / 书签 / 收起）。知识库选择器已彻底下线：
-        # 检索证据只来自学术工具，界面上不再有"选库"这一层。
-        row2_layout = QHBoxLayout()
-        row2_layout.setSpacing(8)
-        row2_layout.setContentsMargins(0, 0, 0, 0)
-        row2_layout.addStretch(1)
-        row2_layout.addWidget(self.btn_ribbon_state)
-
-        top_bar.addWidget(self.ribbon_row)
-        top_bar.addLayout(row2_layout)
-
-        # 会话搜索：按钮插入 row2（收起按钮前），搜索条在顶栏下方整行展开
-        self.setup_chat_search(row2_layout, top_bar)
-        # 书签集入口：插在搜索按钮之前（同一行的状态按钮组）
-        self.setup_bookmark_button(row2_layout)
-
-        main_layout.addWidget(self.top_bar_wrapper)
-
-        self.ribbon_state = self.config.user_settings.get("chat_ribbon_state", "Pinned")
-
-        def set_ribbon_visible(visible, show_row=True):
-            # Collapsed：整行收起（不留空白带）；Hover：保留一行占位，鼠标进入
-            # 顶栏时再展开模型选择器。
-            self.ribbon_row.setVisible(show_row)
-            self.model_selector.setVisible(visible)
-            self.collapsed_placeholder.setVisible(not visible and show_row)
-
-        def apply_ribbon_state(state):
-            tm = ThemeManager()
-            self.ribbon_state = state
-            self.config.user_settings["chat_ribbon_state"] = state
-            self.config.save_settings()
-
-            if state == "Pinned":
-                self.btn_ribbon_state.setText(tr(" Pinned"))
-                self.btn_ribbon_state.setIcon(tm.icon("keep", "text_muted"))
-                set_ribbon_visible(True)
-            elif state == "Hover":
-                self.btn_ribbon_state.setText(tr(" Hover"))
-                self.btn_ribbon_state.setIcon(tm.icon("menu", "text_muted"))
-                set_ribbon_visible(False)
-            elif state == "Collapsed":
-                self.btn_ribbon_state.setText(tr(" Collapsed"))
-                self.btn_ribbon_state.setIcon(tm.icon("down", "text_muted"))
-                set_ribbon_visible(False, show_row=False)
-
-        def toggle_ribbon_state():
-            if self.ribbon_state == "Pinned":
-                apply_ribbon_state("Hover")
-            elif self.ribbon_state == "Hover":
-                apply_ribbon_state("Collapsed")
-            else:
-                apply_ribbon_state("Pinned")
-
-        self.btn_ribbon_state.clicked.connect(toggle_ribbon_state)
-
-        apply_ribbon_state(self.ribbon_state)
-
-        # Install event filter for Hover mechanics
-        self.top_bar_wrapper.installEventFilter(self)
-
-        # Load configurations
-        self.load_llm_configs()
-
-        # 3. 对话展示滚动区 (仅存放消息气泡)
+        # 2. 对话展示滚动区 (仅存放消息气泡)
         self.scroll_area = QScrollArea()
         self.scroll_area.setWidgetResizable(True)
         # 对话区只做纵向滚动：横向滚动条既没有用途，也会被过宽内容带出来
@@ -359,14 +262,18 @@ class ChatConversation(ChatSearchMixin, ChatSendFlowMixin, ChatResponseFlowMixin
 
         main_layout.addWidget(self.input_container)
 
+        # 书签与搜索按钮插入底部工具栏「附件」左侧；搜索条按需在对话区顶部展开（默认隐藏、不占高度）
+        self.setup_chat_search(self.input_container.bottom_bar, main_layout)
+        self.setup_bookmark_button(self.input_container.bottom_bar)
+
         self._render_timer = QTimer(self.widget)
         self._render_timer.setInterval(60)
         self._render_timer.timeout.connect(self._throttled_render)
         self._is_rendering_dirty = False
 
-        # 顶栏"收起状态"按钮的配色随主题刷新（本工具无独立 _apply_theme，
-        # 子控件各自订阅主题信号，这里补上本文件自有的控件）。
-        ThemeManager().theme_changed.connect(self._apply_ribbon_button_style)
+        # 悬浮导航圆按钮随主题刷新
+        ThemeManager().theme_changed.connect(self._apply_overlay_button_style)
+        self._apply_overlay_button_style()
 
         # 历史回灌由容器在"标签页首次激活"时调用 load_messages()，此处不再自恢复。
 
@@ -425,34 +332,16 @@ class ChatConversation(ChatSearchMixin, ChatSendFlowMixin, ChatResponseFlowMixin
                 signal.disconnect(slot)
             except (RuntimeError, TypeError):
                 pass
-        try:
-            ThemeManager().theme_changed.disconnect(self._apply_ribbon_button_style)
-        except (RuntimeError, TypeError):
-            pass
-        for slot in (self._apply_bookmark_button_theme,):
+        for slot in (self._apply_overlay_button_style, self._apply_bookmark_button_theme,
+                     self._apply_chat_search_theme):
             try:
                 ThemeManager().theme_changed.disconnect(slot)
             except (RuntimeError, TypeError):
                 pass
 
-    def _apply_ribbon_button_style(self):
-        """按当前主题刷新顶栏 ribbon 状态按钮（Pinned / Hover / Collapsed）。"""
-        btn = getattr(self, 'btn_ribbon_state', None)
-        if btn is None:
-            return
+    def _apply_overlay_button_style(self):
+        """悬浮导航圆按钮随主题刷新（构造期已按旧主题着色）。"""
         tm = ThemeManager()
-        state_icons = {"Pinned": "keep", "Hover": "menu", "Collapsed": "down"}
-        btn.setIcon(tm.icon(state_icons.get(getattr(self, 'ribbon_state', 'Pinned'), "keep"),
-                            "text_muted"))
-        btn.setStyleSheet(f"""
-            QPushButton {{ background: transparent; border: 1px solid {tm.color('border')};
-                           border-radius: 4px; color: {tm.color('text_muted')};
-                           font-size: 11px; padding: 2px 6px; text-align: left;
-                           font-family: {tm.font_family()}; }}
-            QPushButton:hover {{ background: {tm.color('btn_hover')}; color: {tm.color('text_main')}; }}
-        """)
-
-        # 悬浮导航圆按钮同样随主题刷新（构造期已按旧主题着色）
         overlay_style = f"""
             QPushButton {{
                 background-color: {tm.color('accent')};
@@ -478,22 +367,29 @@ class ChatConversation(ChatSearchMixin, ChatSendFlowMixin, ChatResponseFlowMixin
         if obj == self.widget and event.type() == QEvent.Hide:
             self._hide_bookmark_overlays()
 
-        if obj == self.top_bar_wrapper:
-            if self.ribbon_state == "Hover":
-                if event.type() == QEvent.Enter:
-                    self.model_selector.setVisible(True)
-                    self.collapsed_placeholder.setVisible(False)
-
-                elif event.type() == QEvent.Leave:
-                    if not self.top_bar_wrapper.geometry().contains(self.widget.mapFromGlobal(QCursor.pos())):
-                        self.model_selector.setVisible(False)
-                        self.collapsed_placeholder.setVisible(True)
-
         return super().eventFilter(obj, event)
 
+    def get_active_model_config(self):
+        """返回当前生效的主模型服务商配置（优先读取侧边栏共享选择器，无选择器时回落 ConfigManager）。"""
+        selector = getattr(self, "model_selector", None)
+        if selector is not None:
+            return selector.get_current_config()
+
+        configs = self.config.load_llm_configs()
+        if not configs:
+            return None
+        active_id = str((self.config.user_settings or {}).get("chat_llm_id") or "").strip()
+        chosen = next((c for c in configs if str(c.get("id") or "") == active_id), None) or configs[0]
+        cfg_copy = dict(chosen)
+        effective_model = self.config.effective_model_name(cfg_copy, str(cfg_copy.get("id") or ""))
+        if effective_model:
+            cfg_copy["model_name"] = effective_model
+        return cfg_copy
+
     def load_llm_configs(self):
-        if hasattr(self, 'model_selector'):
-            self.model_selector.load_llm_configs()
+        selector = getattr(self, 'model_selector', None)
+        if selector is not None and not getattr(self, "_uses_shared_model_selector", False):
+            selector.load_llm_configs()
 
     def _show_chat_loading(self, text: str):
         """在对话区盖一层加载遮罩并显示 ``text``（惰性创建，可重复调用）。

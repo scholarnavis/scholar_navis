@@ -3,6 +3,7 @@
 
 import { crawlSite } from '../shared/site_crawler.js';
 import { mergeFrameSnapshots } from '../shared/form_analyzer.js';
+import { urlsMatchForRebind } from '../shared/tab_binding.js';
 import {
   advanceStep,
   createInitialGuideState,
@@ -19,14 +20,18 @@ import {
   cancelScholarFulltext,
   clearScholarTab,
   createScholarTab,
+  fetchPendingExternalRead,
   fetchPendingFulltext,
   fetchScholarTabState,
   fetchScholarTabs,
   fetchScholarWorkspaceFile,
   fetchScholarWorkspaceFiles,
   importScholarWorkspaceFile,
+  openScholarWorkspacePath,
   requestChatCompletion,
   requestChatCompletionStream,
+  respondExternalRead,
+  revokeExternalReadGrant,
   saveScholarWebContext,
   sendScholarTabMessage,
   sendScholarTabMessageStream,
@@ -44,9 +49,34 @@ chrome.sidePanel
   .setPanelBehavior({ openPanelOnActionClick: true })
   .catch(() => {});
 
-async function getActiveTab() {
+async function resolveTargetTab(msg = {}) {
+  const pinnedMode = Boolean(msg?.pinnedMode);
+  const hasTarget = msg?.targetTabId !== undefined && msg?.targetTabId !== null;
+  if (pinnedMode || hasTarget) {
+    const tid = Number(msg?.targetTabId);
+    if (!Number.isInteger(tid) || tid < 0) {
+      return { tab: null, closed: true };
+    }
+    try {
+      const tab = await chrome.tabs.get(tid);
+      if (tab?.id != null) return { tab, closed: false };
+    } catch {
+      // Pinned tab was closed
+    }
+    return { tab: null, closed: true };
+  }
+  const winId = msg?.windowId;
+  if (winId !== undefined && winId !== null && Number.isInteger(Number(winId))) {
+    const [tab] = await chrome.tabs.query({ active: true, windowId: Number(winId) });
+    return { tab: tab || null, closed: false };
+  }
   const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
-  return tab || null;
+  return { tab: tab || null, closed: false };
+}
+
+async function getActiveTab(windowId = null) {
+  const { tab } = await resolveTargetTab({ windowId });
+  return tab;
 }
 
 function uint8ArrayToBase64(bytes) {
@@ -214,8 +244,8 @@ async function clearTabHighlights(tabId) {
   );
 }
 
-async function broadcastLanguageToActiveTab(language) {
-  const tab = await getActiveTab();
+async function broadcastLanguageToActiveTab(language, msg = {}) {
+  const { tab } = await resolveTargetTab(msg);
   if (!tab?.id || !/^https?:/i.test(tab.url || '')) return;
   const frames = await getAllFramesSafe(tab.id);
   await Promise.all(
@@ -227,17 +257,41 @@ async function broadcastLanguageToActiveTab(language) {
   );
 }
 
-async function highlightCurrentStepOnTab(tabId, state) {
-  if (!tabId) return { ok: false };
+async function highlightStepAcrossFrames(tabId, step, { stepIndex = 0, totalSteps = 1, preferredFrameId = null } = {}) {
+  if (!tabId || !step) return { ok: false, foundTarget: false };
   await clearTabHighlights(tabId);
-  if (!state?.active) return { ok: true };
-
-  const step = getCurrentStep(state);
-  if (!step) return { ok: false };
-
   await ensureContentScripts(tabId);
   const frames = await getAllFramesSafe(tabId);
-  const targetFrameId = resolveStepFrameId(step, frames);
+  const resolvedPref =
+    preferredFrameId != null && Number.isInteger(Number(preferredFrameId))
+      ? Number(preferredFrameId)
+      : resolveStepFrameId(step, frames);
+
+  const orderedFrameIds = [];
+  for (const fid of [resolvedPref, 0, ...frames.map((f) => f.frameId)]) {
+    if (Number.isInteger(fid) && !orderedFrameIds.includes(fid)) {
+      orderedFrameIds.push(fid);
+    }
+  }
+
+  let chosenFrameId = orderedFrameIds[0] ?? 0;
+  if (orderedFrameIds.length > 1) {
+    for (const fid of orderedFrameIds) {
+      try {
+        const probe = await chrome.tabs.sendMessage(
+          tabId,
+          { type: 'NAVIS_PROBE_TARGET', step },
+          { frameId: fid }
+        );
+        if (probe?.ok && probe.foundTarget) {
+          chosenFrameId = fid;
+          break;
+        }
+      } catch {
+        // unreachable cross-origin frame
+      }
+    }
+  }
 
   try {
     return await chrome.tabs.sendMessage(
@@ -245,10 +299,10 @@ async function highlightCurrentStepOnTab(tabId, state) {
       {
         type: 'NAVIS_HIGHLIGHT_STEP',
         step,
-        stepIndex: state.currentIndex || 0,
-        totalSteps: state.steps.length,
+        stepIndex,
+        totalSteps,
       },
-      { frameId: targetFrameId }
+      { frameId: chosenFrameId }
     );
   } catch {
     return await chrome.tabs
@@ -257,13 +311,32 @@ async function highlightCurrentStepOnTab(tabId, state) {
         {
           type: 'NAVIS_HIGHLIGHT_STEP',
           step,
-          stepIndex: state.currentIndex || 0,
-          totalSteps: state.steps.length,
+          stepIndex,
+          totalSteps,
         },
         { frameId: 0 }
       )
-      .catch(() => ({ ok: false }));
+      .catch(() => ({ ok: false, foundTarget: false }));
   }
+}
+
+async function highlightCurrentStepOnTab(tabId, state) {
+  if (!tabId) return { ok: false };
+  if (!state?.active) {
+    await clearTabHighlights(tabId);
+    return { ok: true };
+  }
+
+  const step = getCurrentStep(state);
+  if (!step) {
+    await clearTabHighlights(tabId);
+    return { ok: false };
+  }
+
+  return await highlightStepAcrossFrames(tabId, step, {
+    stepIndex: state.currentIndex || 0,
+    totalSteps: state.steps.length,
+  });
 }
 
 async function getCachedSiteIndex(origin) {
@@ -336,20 +409,22 @@ chrome.runtime.onConnect.addListener((port) => {
   let activeController = null;
   let activeScholarInfo = null;
 
-  const abortActive = () => {
+  const abortActive = async (overrideSettings = null, overrideTabId = null) => {
     if (activeController && !activeController.signal.aborted) {
       activeController.abort();
     }
-    if (activeScholarInfo) {
-      const { settings, tabId } = activeScholarInfo;
-      activeScholarInfo = null;
-      cancelScholarTabGeneration(settings, tabId).catch(() => {});
+    const info = activeScholarInfo;
+    activeScholarInfo = null;
+    const cancelTabId = info?.tabId || overrideTabId || null;
+    const cancelSettings = info?.settings || (overrideSettings ? await getSavedSettings(overrideSettings) : null);
+    if (cancelTabId && cancelSettings) {
+      await cancelScholarTabGeneration(cancelSettings, cancelTabId).catch(() => {});
     }
   };
 
   port.onDisconnect.addListener(() => {
     disconnected = true;
-    abortActive();
+    abortActive().catch(() => {});
   });
 
   const safePost = (payload) => {
@@ -364,7 +439,7 @@ chrome.runtime.onConnect.addListener((port) => {
   port.onMessage.addListener(async (msg) => {
     if (!msg || typeof msg !== 'object') return;
     if (msg.type === 'NAVIS_ABORT_STREAM') {
-      abortActive();
+      await abortActive(msg.settings || null, msg.tabId || null);
       safePost({ type: 'aborted' });
       return;
     }
@@ -451,22 +526,221 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
 
   (async () => {
     switch (msg.type) {
+      case 'NAVIS_CHECK_TAB_EXISTS': {
+        const tid = Number(msg.tabId);
+        if (!Number.isInteger(tid) || tid < 0) {
+          sendResponse({ ok: true, exists: false });
+          return;
+        }
+        try {
+          const tab = await chrome.tabs.get(tid);
+          sendResponse({
+            ok: true,
+            exists: Boolean(tab?.id != null),
+            tab: tab
+              ? {
+                  id: tab.id,
+                  url: tab.url || '',
+                  title: tab.title || '',
+                  windowId: tab.windowId ?? null,
+                  active: Boolean(tab.active),
+                }
+              : null,
+          });
+        } catch {
+          sendResponse({ ok: true, exists: false });
+        }
+        return;
+      }
+
+      case 'NAVIS_REOPEN_PINNED_TAB': {
+        const url = String(msg.url || '').trim();
+        if (!url) {
+          sendResponse({ ok: false, error: '缺少原标签页地址' });
+          return;
+        }
+        const createOpts = { url, active: true };
+        if (msg.windowId != null && Number.isInteger(Number(msg.windowId))) {
+          createOpts.windowId = Number(msg.windowId);
+        }
+        const created = await chrome.tabs.create(createOpts);
+        sendResponse({
+          ok: true,
+          tab: {
+            id: created.id,
+            url: created.url || created.pendingUrl || url,
+            title: created.title || '',
+            windowId: created.windowId ?? null,
+            active: Boolean(created.active),
+          },
+        });
+        return;
+      }
+
+      case 'NAVIS_FOCUS_TAB': {
+        const tid = Number(msg.tabId);
+        if (!Number.isInteger(tid) || tid < 0) {
+          sendResponse({ ok: false, tabClosed: true, error: '原绑定标签页已关闭' });
+          return;
+        }
+        try {
+          const tab = await chrome.tabs.update(tid, { active: true });
+          if (tab?.windowId != null) {
+            await chrome.windows.update(tab.windowId, { focused: true }).catch(() => {});
+          }
+          sendResponse({ ok: true, tab: { id: tab.id, windowId: tab.windowId, url: tab.url || '' } });
+        } catch {
+          sendResponse({ ok: false, tabClosed: true, error: '原绑定标签页已关闭' });
+        }
+        return;
+      }
+
+      case 'NAVIS_FIND_TAB_BY_URL': {
+        const targetUrl = String(msg.url || '').trim();
+        if (!targetUrl) {
+          sendResponse({ ok: true, found: false, tab: null });
+          return;
+        }
+        const queryOpts = {};
+        if (msg.windowId != null && Number.isInteger(Number(msg.windowId))) {
+          queryOpts.windowId = Number(msg.windowId);
+        }
+        const tabs = await chrome.tabs.query(queryOpts);
+        const matches = (tabs || []).filter((t) => urlsMatchForRebind(t.url, targetUrl));
+        const picked = matches.find((t) => t.active) || matches[0] || null;
+        sendResponse({
+          ok: true,
+          found: Boolean(picked?.id != null),
+          tab: picked
+            ? {
+                id: picked.id,
+                url: picked.url || '',
+                title: picked.title || '',
+                windowId: picked.windowId ?? null,
+                active: Boolean(picked.active),
+              }
+            : null,
+        });
+        return;
+      }
+
+      case 'NAVIS_OPEN_OR_FOCUS_BOUND_TAB': {
+        const rawTid = msg.tabId;
+        const targetUrl = String(msg.url || '').trim();
+        const winId =
+          msg.windowId != null && Number.isInteger(Number(msg.windowId))
+            ? Number(msg.windowId)
+            : null;
+
+        // 1. Focus existing bound tabId if still alive
+        if (rawTid != null && Number.isInteger(Number(rawTid)) && Number(rawTid) >= 0) {
+          try {
+            const existing = await chrome.tabs.update(Number(rawTid), { active: true });
+            if (existing?.windowId != null) {
+              await chrome.windows.update(existing.windowId, { focused: true }).catch(() => {});
+            }
+            sendResponse({
+              ok: true,
+              action: 'focused',
+              tab: {
+                id: existing.id,
+                url: existing.url || '',
+                title: existing.title || '',
+                windowId: existing.windowId ?? null,
+                active: true,
+              },
+            });
+            return;
+          } catch {
+            // Fall through to URL match or reopen
+          }
+        }
+
+        // 2. If a tab with matching URL is already open in THIS browser window, focus and rebind it
+        if (targetUrl) {
+          const tabs = await chrome.tabs.query(winId != null ? { windowId: winId } : {});
+          const matches = (tabs || []).filter((t) => urlsMatchForRebind(t.url, targetUrl));
+          const picked = matches.find((t) => t.active) || matches[0] || null;
+          if (picked?.id != null) {
+            const focused = await chrome.tabs.update(picked.id, { active: true });
+            if (focused?.windowId != null) {
+              await chrome.windows.update(focused.windowId, { focused: true }).catch(() => {});
+            }
+            sendResponse({
+              ok: true,
+              action: 'focused',
+              tab: {
+                id: focused.id,
+                url: focused.url || targetUrl,
+                title: focused.title || '',
+                windowId: focused.windowId ?? null,
+                active: true,
+              },
+            });
+            return;
+          }
+
+          // 3. Otherwise open the bound URL in THIS browser window and return the new tab
+          const createOpts = { url: targetUrl, active: true };
+          if (winId != null) createOpts.windowId = winId;
+          const created = await chrome.tabs.create(createOpts);
+          sendResponse({
+            ok: true,
+            action: 'opened',
+            tab: {
+              id: created.id,
+              url: created.url || created.pendingUrl || targetUrl,
+              title: created.title || '',
+              windowId: created.windowId ?? null,
+              active: Boolean(created.active),
+            },
+          });
+          return;
+        }
+
+        sendResponse({ ok: false, error: '缺少原绑定标签页地址' });
+        return;
+      }
+
       case 'NAVIS_GET_SNAPSHOT': {
-        const tab = await getActiveTab();
-        if (!tab?.id || !/^https?:/i.test(tab.url || '')) {
-          sendResponse({ ok: false, error: '请切换到常规网页标签页（http/https）' });
+        const { tab, closed } = await resolveTargetTab(msg);
+        if (closed) {
+          sendResponse({ ok: false, tabClosed: true, error: '原绑定标签页已关闭' });
+          return;
+        }
+        if (!tab?.id) {
+          sendResponse({ ok: false, error: '未找到目标标签页' });
+          return;
+        }
+        const tabMeta = {
+          tabId: tab.id,
+          tabUrl: tab.url || '',
+          tabTitle: tab.title || '',
+          tabWindowId: tab.windowId ?? null,
+          tabActive: Boolean(tab.active),
+        };
+        if (!/^https?:/i.test(tab.url || '')) {
+          sendResponse({
+            ok: false,
+            ...tabMeta,
+            error: '请切换到常规网页标签页（http/https）',
+          });
           return;
         }
         const { snapshot } = await collectMultiFrameSnapshot(tab.id);
         const origin = new URL(tab.url).origin;
         const cachedIndex = await getCachedSiteIndex(origin);
         const guideState = await getGuideState();
-        sendResponse({ ok: true, tabId: tab.id, snapshot, siteIndex: cachedIndex, guideState });
+        sendResponse({ ok: true, ...tabMeta, snapshot, siteIndex: cachedIndex, guideState });
         return;
       }
 
       case 'NAVIS_CRAWL_SITE': {
-        const tab = await getActiveTab();
+        const { tab, closed } = await resolveTargetTab(msg);
+        if (closed) {
+          sendResponse({ ok: false, tabClosed: true, error: '原绑定标签页已关闭' });
+          return;
+        }
         if (!tab?.id || !/^https?:/i.test(tab.url || '')) {
           sendResponse({ ok: false, error: '当前标签页不支持站点扫描' });
           return;
@@ -477,10 +751,18 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       }
 
       case 'NAVIS_CAPTURE_VISIBLE_TAB': {
-        const tab = await getActiveTab();
+        const { tab, closed } = await resolveTargetTab(msg);
+        if (closed) {
+          sendResponse({ ok: false, tabClosed: true, error: '原绑定标签页已关闭' });
+          return;
+        }
         if (!tab?.id || tab.windowId == null) {
           sendResponse({ ok: false, error: '未找到活动标签页' });
           return;
+        }
+        if (msg.pinnedMode && !tab.active) {
+          await chrome.tabs.update(tab.id, { active: true });
+          await new Promise((r) => setTimeout(r, 120));
         }
         const dataUrl = await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'png' });
         sendResponse({ ok: true, dataUrl });
@@ -488,7 +770,11 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       }
 
       case 'NAVIS_START_GUIDE': {
-        const tab = await getActiveTab();
+        const { tab, closed } = await resolveTargetTab(msg);
+        if (closed) {
+          sendResponse({ ok: false, tabClosed: true, error: '原绑定标签页已关闭' });
+          return;
+        }
         if (!tab?.id) {
           sendResponse({ ok: false, error: '未找到活动标签页' });
           return;
@@ -501,7 +787,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       }
 
       case 'NAVIS_GUIDE_ACTION': {
-        const tab = await getActiveTab();
+        const { tab, closed } = await resolveTargetTab(msg);
         let state = await getGuideState();
         if (msg.action === 'next') state = advanceStep(state);
         else if (msg.action === 'prev') state = prevStep(state);
@@ -509,7 +795,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         else if (msg.action === 'stop') state = stopGuide(state);
 
         await saveGuideState(state);
-        if (tab?.id) {
+        if (!closed && tab?.id) {
           if (state.active) await highlightCurrentStepOnTab(tab.id, state);
           else await clearTabHighlights(tab.id);
         }
@@ -518,30 +804,30 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       }
 
       case 'NAVIS_HIGHLIGHT_SINGLE_STEP': {
-        const tab = await getActiveTab();
+        const { tab, closed } = await resolveTargetTab(msg);
+        if (closed) {
+          sendResponse({ ok: false, tabClosed: true, error: '原绑定标签页已关闭' });
+          return;
+        }
         if (!tab?.id) {
           sendResponse({ ok: false, error: '未找到活动标签页' });
           return;
         }
-        await ensureContentScripts(tab.id);
-        const frames = await getAllFramesSafe(tab.id);
-        const targetFrameId = resolveStepFrameId(msg.step, frames);
-        const res = await chrome.tabs.sendMessage(
-          tab.id,
-          {
-            type: 'NAVIS_HIGHLIGHT_STEP',
-            step: msg.step,
-            stepIndex: msg.stepIndex ?? 0,
-            totalSteps: msg.totalSteps ?? 1,
-          },
-          { frameId: targetFrameId }
-        );
-        sendResponse({ ok: true, highlight: res });
+        const res = await highlightStepAcrossFrames(tab.id, msg.step, {
+          stepIndex: msg.stepIndex ?? 0,
+          totalSteps: msg.totalSteps ?? 1,
+          preferredFrameId: msg.step?.frame_id ?? null,
+        });
+        sendResponse({ ok: true, highlight: res, foundTarget: Boolean(res?.foundTarget) });
         return;
       }
 
       case 'NAVIS_NAVIGATE_AND_GUIDE': {
-        const tab = await getActiveTab();
+        const { tab, closed } = await resolveTargetTab(msg);
+        if (closed) {
+          sendResponse({ ok: false, tabClosed: true, error: '原绑定标签页已关闭' });
+          return;
+        }
         if (!tab?.id || !msg.url) {
           sendResponse({ ok: false, error: '无效的导航目标' });
           return;
@@ -577,28 +863,51 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       }
 
       case 'NAVIS_APPLY_VALUE': {
-        const tab = await getActiveTab();
+        const { tab, closed } = await resolveTargetTab(msg);
+        if (closed) {
+          sendResponse({ ok: false, tabClosed: true, error: '原绑定标签页已关闭' });
+          return;
+        }
         if (!tab?.id) {
           sendResponse({ ok: false, error: '未找到活动标签页' });
           return;
         }
         await ensureContentScripts(tab.id);
-        const res = await chrome.tabs.sendMessage(
-          tab.id,
-          {
-            type: 'NAVIS_APPLY_VALUE',
-            selector: msg.selector,
-            value: msg.value,
-            valueLabel: msg.valueLabel || '',
-          },
-          { frameId: msg.frameId ?? 0 }
-        );
-        sendResponse(res);
+        const frames = await getAllFramesSafe(tab.id);
+        const pref = Number.isInteger(Number(msg.frameId)) ? Number(msg.frameId) : 0;
+        const frameOrder = [];
+        for (const fid of [pref, 0, ...frames.map((f) => f.frameId)]) {
+          if (Number.isInteger(fid) && !frameOrder.includes(fid)) frameOrder.push(fid);
+        }
+        let lastRes = { ok: false, error: '未找到目标表单元素' };
+        for (const fid of frameOrder) {
+          try {
+            const res = await chrome.tabs.sendMessage(
+              tab.id,
+              {
+                type: 'NAVIS_APPLY_VALUE',
+                selector: msg.selector,
+                fieldLabel: msg.fieldLabel || msg.title || '',
+                value: msg.value,
+                valueLabel: msg.valueLabel || '',
+              },
+              { frameId: fid }
+            );
+            if (res?.ok) {
+              sendResponse(res);
+              return;
+            }
+            if (res) lastRes = res;
+          } catch {
+            // unreachable frame
+          }
+        }
+        sendResponse(lastRes);
         return;
       }
 
       case 'NAVIS_SET_LANGUAGE': {
-        await broadcastLanguageToActiveTab(msg.language);
+        await broadcastLanguageToActiveTab(msg.language, msg);
         sendResponse({ ok: true });
         return;
       }
@@ -663,6 +972,13 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         return;
       }
 
+      case 'NAVIS_SCHOLAR_CANCEL_TAB': {
+        const settings = await getSavedSettings(msg.settings);
+        const res = await cancelScholarTabGeneration(settings, msg.tabId);
+        sendResponse({ ok: true, ...res });
+        return;
+      }
+
       case 'NAVIS_SCHOLAR_SYNC_WEB_CONTEXT': {
         const settings = await getSavedSettings(msg.settings);
         const res = await saveScholarWebContext(settings, msg.tabId, msg.webContext || {});
@@ -671,37 +987,30 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       }
 
       case 'NAVIS_LOCATE_SELECTOR': {
-        const tab = await getActiveTab();
+        const { tab, closed } = await resolveTargetTab(msg);
+        if (closed) {
+          sendResponse({ ok: false, tabClosed: true, error: '原绑定标签页已关闭' });
+          return;
+        }
         if (!tab?.id || !/^https?:/i.test(tab.url || '')) {
           sendResponse({ ok: false, error: '当前标签页不支持元素定位' });
           return;
         }
-        await ensureContentScripts(tab.id);
         const targetFrameId = Number.isInteger(msg.frameId) ? msg.frameId : 0;
         const stepPayload = {
           title: msg.title || 'Locate Resource',
+          field_label: msg.fieldLabel || msg.title || '',
           instruction: msg.instruction || '',
           selector: msg.selector,
           frame_id: targetFrameId,
           action_type: 'inspect',
         };
-        let hl;
-        try {
-          hl = await chrome.tabs.sendMessage(
-            tab.id,
-            { type: 'NAVIS_HIGHLIGHT_STEP', step: stepPayload, stepIndex: 0, totalSteps: 1 },
-            { frameId: targetFrameId }
-          );
-        } catch {
-          hl = await chrome.tabs
-            .sendMessage(
-              tab.id,
-              { type: 'NAVIS_HIGHLIGHT_STEP', step: stepPayload, stepIndex: 0, totalSteps: 1 },
-              { frameId: 0 }
-            )
-            .catch(() => ({ ok: false }));
-        }
-        sendResponse({ ok: Boolean(hl?.ok ?? true), highlight: hl });
+        const hl = await highlightStepAcrossFrames(tab.id, stepPayload, {
+          stepIndex: 0,
+          totalSteps: 1,
+          preferredFrameId: targetFrameId,
+        });
+        sendResponse({ ok: Boolean(hl?.ok ?? true), highlight: hl, foundTarget: Boolean(hl?.foundTarget) });
         return;
       }
 
@@ -780,7 +1089,11 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       }
 
       case 'NAVIS_EXTRACT_AND_IMPORT': {
-        const tab = await getActiveTab();
+        const { tab, closed } = await resolveTargetTab(msg);
+        if (closed) {
+          sendResponse({ ok: false, tabClosed: true, error: '原绑定标签页已关闭' });
+          return;
+        }
         if (!tab?.id || !/^https?:/i.test(tab.url || '')) {
           sendResponse({ ok: false, error: '请切换到常规网页标签页（http/https）' });
           return;
@@ -791,15 +1104,21 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         let contentText = '';
         let contentType = 'text/plain';
 
-        if (msg.kind === 'table') {
+        let pagesCaptured = 0;
+        let dataRowCount = 0;
+        let truncatedByLimit = false;
+
+        if (msg.kind === 'table' || msg.kind === 'table_all_pages') {
+          const isAllPages = msg.kind === 'table_all_pages';
           const ext = await chrome.tabs.sendMessage(
             tab.id,
             {
-              type: 'NAVIS_EXTRACT_TABLE',
+              type: isAllPages ? 'NAVIS_EXTRACT_TABLE_ALL_PAGES' : 'NAVIS_EXTRACT_TABLE',
               selector: msg.selector,
               index: msg.index,
               filename: msg.filename,
-              maxRows: msg.maxRows || 5000,
+              maxPages: msg.maxPages || 30,
+              maxRows: msg.maxRows || (isAllPages ? 20000 : 5000),
             },
             { frameId }
           );
@@ -810,6 +1129,9 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
           filename = ext.filename || filename || 'page_table.csv';
           contentText = ext.csvText;
           contentType = 'text/csv';
+          pagesCaptured = Number(ext.pagesCaptured || 1);
+          dataRowCount = Number(ext.dataRowCount || ext.rowCount || 0);
+          truncatedByLimit = Boolean(ext.truncatedByLimit);
         } else if (msg.kind === 'sequence') {
           const ext = await chrome.tabs.sendMessage(
             tab.id,
@@ -897,8 +1219,29 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
           sourceUrl: msg.sourceUrl || tab.url || '',
           contentType,
           scope: msg.scope || 'scratch',
+          mode: msg.mode || 'overwrite',
         });
-        sendResponse({ ok: true, tabId: targetTabId, createdTab, ...imported });
+        sendResponse({
+          ok: true,
+          tabId: targetTabId,
+          createdTab,
+          pagesCaptured,
+          dataRowCount,
+          truncatedByLimit,
+          ...imported,
+        });
+        return;
+      }
+
+      case 'NAVIS_SCHOLAR_OPEN_WORKSPACE_PATH': {
+        const settings = await getSavedSettings(msg.settings);
+        const res = await openScholarWorkspacePath(settings, msg.tabId, {
+          scope: msg.scope || 'output',
+          relativePath: msg.relativePath || '',
+          fileUri: msg.fileUri || '',
+          reveal: Boolean(msg.reveal),
+        });
+        sendResponse({ ok: true, ...res });
         return;
       }
 
@@ -918,6 +1261,46 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
           relativePath: msg.relativePath,
         });
         sendResponse({ ok: true, ...res });
+        return;
+      }
+
+      // ---------------------------------------------------------------
+      // External Read-Only File Authorization Bridge (Desktop <-> Browser)
+      // ---------------------------------------------------------------
+      case 'NAVIS_EXT_READ_PENDING': {
+        const settings = await getSavedSettings(msg.settings);
+        const data = await fetchPendingExternalRead(settings, msg.tabId || null);
+        sendResponse({ ok: true, ...data });
+        return;
+      }
+
+      case 'NAVIS_EXT_READ_RESPOND': {
+        const settings = await getSavedSettings(msg.settings);
+        const targetTabId = String(msg.tabId || '').trim();
+        if (!targetTabId) {
+          sendResponse({ ok: false, error: '缺少目标对话标签页 ID' });
+          return;
+        }
+        const data = await respondExternalRead(settings, targetTabId, {
+          requestId: msg.requestId || null,
+          approved: Boolean(msg.approved),
+          scope: msg.scope || (msg.approved ? 'once' : 'denied'),
+        });
+        sendResponse({ ok: true, ...data });
+        return;
+      }
+
+      case 'NAVIS_EXT_READ_REVOKE': {
+        const settings = await getSavedSettings(msg.settings);
+        const targetTabId = String(msg.tabId || '').trim();
+        if (!targetTabId) {
+          sendResponse({ ok: false, error: '缺少目标对话标签页 ID' });
+          return;
+        }
+        const data = await revokeExternalReadGrant(settings, targetTabId, {
+          grantId: msg.grantId || null,
+        });
+        sendResponse({ ok: true, ...data });
         return;
       }
 
@@ -947,7 +1330,11 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
           sendResponse({ ok: false, error: '无效的论文链接' });
           return;
         }
-        await chrome.tabs.create({ url: msg.url, active: true });
+        const openOpts = { url: msg.url, active: true };
+        if (msg.windowId != null && Number.isInteger(Number(msg.windowId))) {
+          openOpts.windowId = Number(msg.windowId);
+        }
+        await chrome.tabs.create(openOpts);
         sendResponse({ ok: true });
         return;
       }
@@ -976,7 +1363,9 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       }
 
       case 'NAVIS_FULLTEXT_SUBMIT_CURRENT': {
-        const tab = await getActiveTab();
+        // Non-OA fulltext submission always targets the active tab in THIS extension window
+        // (even when the chat is pinned to another database tab).
+        const { tab } = await resolveTargetTab({ windowId: msg.windowId });
         if (!tab?.id || !/^https?:/i.test(tab.url || '')) {
           sendResponse({ ok: false, error: '请先切换到包含论文 PDF 或全文的网页标签页（http/https）' });
           return;

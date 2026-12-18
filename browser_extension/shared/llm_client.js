@@ -2,6 +2,7 @@
 
 export const DEFAULT_LLM_SETTINGS = {
   backend: 'scholar_navis', // 'scholar_navis' | 'openai' | 'gemini'
+  tabMode: 'pinned', // 'pinned' (default) | 'follow'
   scholarBaseUrl: 'http://127.0.0.1:48600',
   scholarApiKey: '',
   scholarProviderId: '',
@@ -403,6 +404,7 @@ export async function importScholarWorkspaceFile(settings, tabId, payload = {}, 
     source_url: payload.sourceUrl ?? payload.source_url ?? '',
     content_type: payload.contentType ?? payload.content_type ?? '',
     scope: payload.scope || 'scratch',
+    mode: payload.mode || 'overwrite',
   };
   const res = await fetchImpl(
     `${base}/api/chat/tabs/${encodeURIComponent(tabId)}/workspace/import`,
@@ -414,6 +416,34 @@ export async function importScholarWorkspaceFile(settings, tabId, payload = {}, 
   );
   if (!res.ok) {
     throw new Error(`导入文件到工作区失败 (${res.status}): ${await readErrorBody(res)}`);
+  }
+  return res.json();
+}
+
+export async function openScholarWorkspacePath(
+  settings,
+  tabId,
+  { scope = 'output', relativePath = '', fileUri = '', reveal = false } = {},
+  fetchImpl = fetch
+) {
+  const cfg = { ...DEFAULT_LLM_SETTINGS, ...settings };
+  const base = trimSlash(cfg.scholarBaseUrl);
+  const body = {
+    scope: String(scope || 'output'),
+    relative_path: String(relativePath || ''),
+    file_uri: String(fileUri || ''),
+    reveal: Boolean(reveal),
+  };
+  const res = await fetchImpl(
+    `${base}/api/chat/tabs/${encodeURIComponent(tabId)}/workspace/open`,
+    {
+      method: 'POST',
+      headers: buildScholarHeaders(cfg, true),
+      body: JSON.stringify(body),
+    }
+  );
+  if (!res.ok) {
+    throw new Error(`打开本地文件或目录失败 (${res.status}): ${await readErrorBody(res)}`);
   }
   return res.json();
 }
@@ -960,6 +990,72 @@ export async function cancelScholarFulltext(settings, tabId, options = {}, fetch
   );
   if (!res.ok) {
     throw new Error(`取消全文请求失败 (${res.status}): ${await readErrorBody(res)}`);
+  }
+  return res.json();
+}
+
+// =========================================================================
+// External Read-Only File Authorization Bridge (Desktop <-> Extension Sync)
+// =========================================================================
+export async function fetchPendingExternalRead(settings, tabId = null, fetchImpl = fetch) {
+  const cfg = { ...DEFAULT_LLM_SETTINGS, ...settings };
+  const base = trimSlash(cfg.scholarBaseUrl);
+  const query = tabId ? `?tab_id=${encodeURIComponent(tabId)}` : '';
+  const res = await fetchImpl(`${base}/api/external-read/pending${query}`, {
+    headers: buildScholarHeaders(cfg, false),
+  });
+  if (!res.ok) {
+    throw new Error(`获取只读授权列表失败 (${res.status}): ${await readErrorBody(res)}`);
+  }
+  return res.json();
+}
+
+export async function respondExternalRead(
+  settings,
+  tabId,
+  { requestId = null, approved = false, scope = 'once' } = {},
+  fetchImpl = fetch
+) {
+  const cfg = { ...DEFAULT_LLM_SETTINGS, ...settings };
+  const base = trimSlash(cfg.scholarBaseUrl);
+  const res = await fetchImpl(
+    `${base}/api/chat/tabs/${encodeURIComponent(tabId)}/external-read/respond`,
+    {
+      method: 'POST',
+      headers: buildScholarHeaders(cfg, true),
+      body: JSON.stringify({
+        request_id: requestId || null,
+        approved: Boolean(approved),
+        scope: String(scope || (approved ? 'once' : 'denied')),
+      }),
+    }
+  );
+  if (!res.ok) {
+    throw new Error(`提交只读授权决定失败 (${res.status}): ${await readErrorBody(res)}`);
+  }
+  return res.json();
+}
+
+export async function revokeExternalReadGrant(
+  settings,
+  tabId,
+  { grantId = null } = {},
+  fetchImpl = fetch
+) {
+  const cfg = { ...DEFAULT_LLM_SETTINGS, ...settings };
+  const base = trimSlash(cfg.scholarBaseUrl);
+  const res = await fetchImpl(
+    `${base}/api/chat/tabs/${encodeURIComponent(tabId)}/external-read/revoke`,
+    {
+      method: 'POST',
+      headers: buildScholarHeaders(cfg, true),
+      body: JSON.stringify({
+        grant_id: grantId || null,
+      }),
+    }
+  );
+  if (!res.ok) {
+    throw new Error(`撤销只读授权失败 (${res.status}): ${await readErrorBody(res)}`);
   }
   return res.json();
 }

@@ -23,6 +23,9 @@
       toastSelected: '已选择: {label}',
       toastCheckboxUpdated: '已更新选项状态',
       toastAppliedValue: '已填入建议值',
+      notFoundWarn: '当前页面未找到目标元素（可能已切换页面或需先展开对应区域）',
+      openTargetPageBtn: '前往对应页面',
+      scrollToTargetBtn: '滚回目标位置',
     },
     en: {
       stepBadge: 'Step {cur} / {total}',
@@ -39,6 +42,9 @@
       toastSelected: 'Selected: {label}',
       toastCheckboxUpdated: 'Updated option state',
       toastAppliedValue: 'Applied suggested value',
+      notFoundWarn: 'Target element not found on this page (you may have navigated away or need to expand a section)',
+      openTargetPageBtn: 'Go to Target Page',
+      scrollToTargetBtn: 'Scroll to Target',
     },
   };
 
@@ -76,12 +82,15 @@
   let spotlightRing = null;
   let bubbleEl = null;
 
-  let activeTargetEl = null;
+  let activeTargetEl = null; // underlying control / element for interaction & value fill
+  let activeVisualEl = null; // visible on-screen element (e.g. Select2/Chosen wrapper) for spotlight
   let activeStepData = null;
   let activeTotalSteps = 0;
   let activeStepIndex = 0;
   let trackingRaf = null;
   let mutationObserver = null;
+  let resizeObserver = null;
+  let settleTimers = [];
   let expandedElements = [];
 
   try {
@@ -253,6 +262,16 @@
       .btn-apply:hover {
         background: #115e59;
       }
+      .warn-box {
+        background: #fef3c7;
+        border: 1px solid #f59e0b;
+        color: #92400e;
+        border-radius: 8px;
+        padding: 6px 8px;
+        margin-bottom: 10px;
+        font-size: 12px;
+        line-height: 1.45;
+      }
       .toast {
         position: fixed;
         bottom: 18px;
@@ -309,6 +328,11 @@
           background: #f1f5f9;
           color: #0f172a;
         }
+        .warn-box {
+          background: rgba(245, 158, 11, 0.16);
+          border-color: rgba(245, 158, 11, 0.5);
+          color: #fcd34d;
+        }
       }
     `;
 
@@ -362,9 +386,17 @@
       cancelAnimationFrame(trackingRaf);
       trackingRaf = null;
     }
+    for (const tid of settleTimers) {
+      clearTimeout(tid);
+    }
+    settleTimers = [];
     if (mutationObserver) {
       mutationObserver.disconnect();
       mutationObserver = null;
+    }
+    if (resizeObserver) {
+      resizeObserver.disconnect();
+      resizeObserver = null;
     }
     window.removeEventListener('scroll', scheduleReposition, true);
     window.removeEventListener('resize', scheduleReposition, true);
@@ -372,6 +404,7 @@
     document.removeEventListener('change', handleTargetInteraction, true);
 
     activeTargetEl = null;
+    activeVisualEl = null;
     activeStepData = null;
     restoreExpandedAncestors();
 
@@ -380,6 +413,260 @@
       hostEl = null;
       shadowRoot = null;
     }
+  }
+
+  function escapeAttrVal(str) {
+    return String(str || '').replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+  }
+
+  function isVisiblyRendered(el) {
+    if (!el || el.nodeType !== 1 || !document.contains(el)) return false;
+    if (el.closest && el.closest(`#${HOST_ID}`)) return false;
+    const style = window.getComputedStyle(el);
+    if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') {
+      return false;
+    }
+    const rect = el.getBoundingClientRect();
+    return rect.width > 2 && rect.height > 2;
+  }
+
+  /**
+   * Resolve the on-screen visual box for an element.
+   * For hidden underlying controls (Select2, Chosen, Bootstrap-Select, TomSelect,
+   * ElementUI, AntD, custom checkbox/radio/file inputs), returns the visible UI wrapper
+   * while keeping `activeTargetEl` pointed at the real form control for value filling.
+   */
+  function resolveVisualTarget(el) {
+    if (!el || el.nodeType !== 1 || !document.contains(el)) return null;
+    if (isVisiblyRendered(el) && !el.classList?.contains('select2-hidden-accessible')) {
+      return el;
+    }
+
+    // 1. Direct sibling wrappers (Select2, Chosen, TomSelect, NiceSelect, Selectize, Choices)
+    const wrapperSelector =
+      '.select2, .select2-container, .chosen-container, .ts-wrapper, .nice-select, .selectize-control, .choices, .bootstrap-select';
+    let sib = el.nextElementSibling;
+    for (let i = 0; i < 3 && sib; i++, sib = sib.nextElementSibling) {
+      if (sib.matches?.(wrapperSelector) && isVisiblyRendered(sib)) {
+        return sib;
+      }
+    }
+
+    // 2. ID-based Select2 / Chosen / <label for="..."> links
+    if (el.id) {
+      try {
+        const chosen = document.getElementById(`${el.id}_chosen`);
+        if (isVisiblyRendered(chosen)) return chosen;
+
+        const s2 = document
+          .querySelector(`[aria-labelledby="select2-${escapeAttrVal(el.id)}-container"]`)
+          ?.closest('.select2-container');
+        if (isVisiblyRendered(s2)) return s2;
+
+        const lbl = document.querySelector(`label[for="${escapeAttrVal(el.id)}"]`);
+        if (isVisiblyRendered(lbl)) return lbl;
+      } catch {
+        // ignore
+      }
+    }
+
+    // 3. Ancestor component wrappers (Bootstrap-Select, ElementUI, AntD, Vue-Select, custom checkbox)
+    const ancWrap = el.closest?.(
+      '.bootstrap-select, .choices, .selectize-control, .ts-wrapper, .el-select, .ant-select, .v-select, .multiselect, .el-checkbox, .ant-checkbox-wrapper, .custom-control, .form-check'
+    );
+    if (isVisiblyRendered(ancWrap)) return ancWrap;
+
+    // 4. Parent-scoped Select2/Chosen sibling wrapper
+    if (el.parentElement) {
+      const siblingWrap = el.parentElement.querySelector(
+        ':scope > .select2-container, :scope > .chosen-container, :scope > .ts-wrapper, :scope > .dropdown-toggle'
+      );
+      if (isVisiblyRendered(siblingWrap)) return siblingWrap;
+    }
+
+    // 5. Reasonable visible form field container (never a full-page wrapper)
+    const fieldWrap = el.closest?.('.input-group, .form-group, .form-item, .field, label');
+    if (isVisiblyRendered(fieldWrap)) {
+      const r = fieldWrap.getBoundingClientRect();
+      if (r.width <= window.innerWidth * 0.75 && r.height <= window.innerHeight * 0.45) {
+        return fieldWrap;
+      }
+    }
+
+    return null;
+  }
+
+  function normText(s) {
+    return String(s || '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .toLowerCase();
+  }
+
+  function getLabelTextForControl(el) {
+    if (!el) return '';
+    const parts = [];
+    if (el.id) {
+      try {
+        const lbl = document.querySelector(`label[for="${escapeAttrVal(el.id)}"]`);
+        if (lbl) parts.push(lbl.textContent || '');
+      } catch {
+        // ignore
+      }
+    }
+    const wrapLbl = el.closest?.('label');
+    if (wrapLbl) parts.push(wrapLbl.textContent || '');
+    parts.push(el.getAttribute?.('aria-label') || '');
+    parts.push(el.getAttribute?.('placeholder') || '');
+    parts.push(el.getAttribute?.('title') || '');
+    parts.push(el.getAttribute?.('name') || '');
+    parts.push(el.id || '');
+    const td = el.closest?.('td');
+    if (td?.previousElementSibling) parts.push(td.previousElementSibling.textContent || '');
+    const fg = el.closest?.('.form-group, .form-item, .field');
+    const fgLbl = fg?.querySelector?.('label, .control-label, .field-label');
+    if (fgLbl) parts.push(fgLbl.textContent || '');
+    return normText(parts.join(' '));
+  }
+
+  function extractSelectorHints(selector) {
+    const raw = String(selector || '');
+    const hints = { id: '', name: '', testId: '', href: '', tag: '' };
+    const idMatch = /#([A-Za-z0-9_\\:-]+)/.exec(raw);
+    if (idMatch) hints.id = idMatch[1].replace(/\\/g, '');
+    const nameMatch = /\[name=["']?([^"'\]]+)["']?\]/i.exec(raw);
+    if (nameMatch) hints.name = nameMatch[1].replace(/\\/g, '');
+    const testMatch = /\[data-test(?:id)?=["']?([^"'\]]+)["']?\]/i.exec(raw);
+    if (testMatch) hints.testId = testMatch[1].replace(/\\/g, '');
+    const hrefMatch = /\[href=["']?([^"'\]]+)["']?\]/i.exec(raw);
+    if (hrefMatch) hints.href = hrefMatch[1].replace(/\\/g, '');
+    const tagMatch = /(?:^|[\s>+~])(select|input|textarea|button|a)(?=[#.\[:\s]|$)/i.exec(raw);
+    if (tagMatch) hints.tag = tagMatch[1].toLowerCase();
+    return hints;
+  }
+
+  /**
+   * Multi-stage target element resolver:
+   * 1) Exact CSS selector via querySelectorAll -> prefers visibly rendered match over hidden mobile/modal duplicates.
+   * 2) Attribute & label/placeholder/option/href fuzzy scoring across visible elements.
+   * Returns { controlEl, visualEl }.
+   */
+  function resolveElementSmart(step) {
+    if (!step || typeof step !== 'object') return { controlEl: null, visualEl: null };
+    const selector = String(step.selector || '').trim();
+
+    // Stage 1: Exact CSS selector (prefer visible match if multiple elements match)
+    if (selector) {
+      try {
+        const matches = Array.from(document.querySelectorAll(selector)).filter(
+          (el) => !el.closest?.(`#${HOST_ID}`)
+        );
+        if (matches.length > 0) {
+          for (const cand of matches) {
+            const vis = resolveVisualTarget(cand);
+            if (vis) return { controlEl: cand, visualEl: vis };
+          }
+          // Matched only hidden element(s): return first so expandAncestors can reveal dropdown menus
+          return { controlEl: matches[0], visualEl: null };
+        }
+      } catch {
+        // Invalid CSS selector -> proceed to Stage 2
+      }
+    }
+
+    // Stage 2: Structured hints from selector + step metadata (field_label / title / value_label / href)
+    const hints = extractSelectorHints(selector);
+    const labelHint = normText(step.field_label || step.title || '');
+    const valHint = normText(step.value_label || step.value || '');
+    const targetUrl = String(step.target_url || step.url || hints.href || '').trim();
+
+    // Direct ID / name / testid lookup (even if selector chain had stale :nth-of-type)
+    if (hints.id) {
+      const byId = document.getElementById(hints.id);
+      const vis = resolveVisualTarget(byId);
+      if (byId && vis) return { controlEl: byId, visualEl: vis };
+    }
+    if (hints.name) {
+      try {
+        const byName = Array.from(
+          document.querySelectorAll(`[name="${escapeAttrVal(hints.name)}"]`)
+        ).filter((el) => !el.closest?.(`#${HOST_ID}`));
+        for (const cand of byName) {
+          const vis = resolveVisualTarget(cand);
+          if (vis) return { controlEl: cand, visualEl: vis };
+        }
+      } catch {
+        // ignore
+      }
+    }
+
+    // Fuzzy candidate scoring among visible interactive controls/links
+    const isNavAction =
+      ['click', 'navigate'].includes(String(step.action_type || '').toLowerCase()) ||
+      hints.tag === 'a' ||
+      Boolean(targetUrl);
+    const candidateSel = isNavAction
+      ? 'a[href], button, [role="menuitem"], [role="button"], summary'
+      : 'select, input:not([type="hidden"]), textarea, button';
+
+    const candidates = Array.from(document.querySelectorAll(candidateSel)).filter(
+      (el) => !el.closest?.(`#${HOST_ID}`)
+    );
+
+    let best = null;
+    let bestScore = 0;
+    for (const cand of candidates) {
+      const vis = resolveVisualTarget(cand);
+      if (!vis) continue;
+      let score = 0;
+      const tag = cand.tagName.toLowerCase();
+      if (hints.tag && tag === hints.tag) score += 15;
+
+      if (isNavAction) {
+        const href = cand.getAttribute('href') || '';
+        const text = normText(cand.innerText || cand.textContent || cand.getAttribute('aria-label'));
+        if (targetUrl && href) {
+          try {
+            const aPath = new URL(href, window.location.href).pathname.replace(/\/+$/, '');
+            const bPath = new URL(targetUrl, window.location.href).pathname.replace(/\/+$/, '');
+            if (aPath && bPath && aPath === bPath) score += 90;
+          } catch {
+            if (href === targetUrl) score += 85;
+          }
+        }
+        if (labelHint && text) {
+          if (text === labelHint) score += 75;
+          else if (labelHint.length >= 3 && (text.includes(labelHint) || labelHint.includes(text))) {
+            score += 45;
+          }
+        }
+      } else {
+        const candLabel = getLabelTextForControl(cand);
+        const ph = normText(cand.getAttribute('placeholder'));
+        const nm = normText(cand.getAttribute('name') || cand.id);
+        if (labelHint) {
+          if (ph && (ph === labelHint || (labelHint.length >= 4 && ph.includes(labelHint)))) score += 80;
+          if (nm && (nm === labelHint || (labelHint.length >= 4 && nm.includes(labelHint)))) score += 75;
+          if (candLabel && labelHint.length >= 3 && candLabel.includes(labelHint)) score += 60;
+        }
+        if (tag === 'select' && valHint) {
+          const matchedOpt = findSelectOption(cand, step.value, step.value_label);
+          if (matchedOpt) score += 45;
+        }
+      }
+
+      if (score > bestScore) {
+        bestScore = score;
+        best = { controlEl: cand, visualEl: vis };
+      }
+    }
+
+    // Require strong confidence (>= 60) so we never highlight a wrong element on a different page
+    if (best && bestScore >= 60) {
+      return best;
+    }
+
+    return { controlEl: null, visualEl: null };
   }
 
   function dispatchHoverChain(el) {
@@ -475,6 +762,32 @@
     const tag = el.tagName.toUpperCase();
 
     if (tag === 'SELECT') {
+      if (el.multiple) {
+        const rawTokens = String(valueLabel || value || '')
+          .split(/[;,\n]+/)
+          .map((s) => s.trim())
+          .filter(Boolean);
+        const tokens = rawTokens.length > 0 ? rawTokens : [String(value || '').trim()].filter(Boolean);
+        const matchedLabels = [];
+        for (const tok of tokens) {
+          const m = findSelectOption(el, tok, tok);
+          if (m) {
+            m.selected = true;
+            matchedLabels.push(m.textContent.trim() || m.value);
+          }
+        }
+        if (matchedLabels.length === 0) {
+          return { ok: false, error: ot('errOptionNotFound', { val: String(valueLabel || value || '') }) };
+        }
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+        el.dispatchEvent(new CustomEvent('select2:select', { bubbles: true }));
+        el.dispatchEvent(new CustomEvent('chosen:updated', { bubbles: true }));
+        const label = matchedLabels.join(', ');
+        showToast(ot('toastSelected', { label }));
+        return { ok: true, applied: matchedLabels, label };
+      }
+
       const matched = findSelectOption(el, value, valueLabel);
       if (!matched) {
         return { ok: false, error: ot('errOptionNotFound', { val: String(valueLabel || value || '') }) };
@@ -483,6 +796,8 @@
       matched.selected = true;
       el.dispatchEvent(new Event('input', { bubbles: true }));
       el.dispatchEvent(new Event('change', { bubbles: true }));
+      el.dispatchEvent(new CustomEvent('select2:select', { bubbles: true }));
+      el.dispatchEvent(new CustomEvent('chosen:updated', { bubbles: true }));
       const label = matched.textContent.trim() || String(valueLabel || matched.value);
       showToast(ot('toastSelected', { label }));
       return { ok: true, applied: matched.value, label };
@@ -496,6 +811,11 @@
         showToast(ot('toastCheckboxUpdated'));
         return { ok: true, applied: el.checked };
       }
+      try {
+        el.focus();
+      } catch {
+        // ignore
+      }
       const proto = tag === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
       const descriptor = Object.getOwnPropertyDescriptor(proto, 'value');
       if (descriptor && descriptor.set) {
@@ -505,6 +825,7 @@
       }
       el.dispatchEvent(new Event('input', { bubbles: true }));
       el.dispatchEvent(new Event('change', { bubbles: true }));
+      el.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true, key: 'Enter' }));
       showToast(ot('toastAppliedValue'));
       return { ok: true, applied: el.value };
     }
@@ -564,6 +885,26 @@
     inst.className = 'instruction';
     inst.textContent = activeStepData.instruction || '';
     bubbleEl.appendChild(inst);
+
+    if (!activeVisualEl || !document.contains(activeVisualEl)) {
+      const warnBox = document.createElement('div');
+      warnBox.className = 'warn-box';
+      warnBox.textContent = ot('notFoundWarn');
+      const targetUrl = String(activeStepData.target_url || activeStepData.url || '').trim();
+      if (targetUrl && /^https?:/i.test(targetUrl)) {
+        const goBtn = document.createElement('button');
+        goBtn.className = 'btn btn-primary';
+        goBtn.style.marginTop = '6px';
+        goBtn.style.display = 'inline-block';
+        goBtn.textContent = ot('openTargetPageBtn');
+        goBtn.addEventListener('click', () => {
+          window.location.href = targetUrl;
+        });
+        warnBox.appendChild(document.createElement('br'));
+        warnBox.appendChild(goBtn);
+      }
+      bubbleEl.appendChild(warnBox);
+    }
 
     const hasSuggested =
       (activeStepData.value !== undefined && activeStepData.value !== null && String(activeStepData.value) !== '') ||
@@ -636,13 +977,62 @@
     bubbleEl.appendChild(actions);
   }
 
+  function computeBubblePosition(rect, vw, vh, bw, bh, margin = 12) {
+    const candidates = [
+      // Below target
+      { top: rect.bottom + margin, left: Math.min(Math.max(margin, rect.left), Math.max(margin, vw - bw - margin)) },
+      // Above target
+      { top: rect.top - bh - margin, left: Math.min(Math.max(margin, rect.left), Math.max(margin, vw - bw - margin)) },
+      // Right of target
+      { top: Math.min(Math.max(margin, rect.top), Math.max(margin, vh - bh - margin)), left: rect.right + margin },
+      // Left of target
+      { top: Math.min(Math.max(margin, rect.top), Math.max(margin, vh - bh - margin)), left: rect.left - bw - margin },
+    ];
+
+    const fitsViewport = (c) =>
+      c.top >= margin && c.left >= margin && c.top + bh <= vh - margin && c.left + bw <= vw - margin;
+    const overlapArea = (c) => {
+      const ix = Math.max(0, Math.min(c.left + bw, rect.right) - Math.max(c.left, rect.left));
+      const iy = Math.max(0, Math.min(c.top + bh, rect.bottom) - Math.max(c.top, rect.top));
+      return ix * iy;
+    };
+
+    for (const c of candidates) {
+      if (fitsViewport(c) && overlapArea(c) === 0) {
+        return c;
+      }
+    }
+
+    // Fallback: clamp candidates inside viewport and pick least overlap with target
+    let best = null;
+    let bestOverlap = Infinity;
+    for (const c of candidates) {
+      const clamped = {
+        top: Math.min(Math.max(margin, c.top), Math.max(margin, vh - bh - margin)),
+        left: Math.min(Math.max(margin, c.left), Math.max(margin, vw - bw - margin)),
+      };
+      const ov = overlapArea(clamped);
+      if (ov < bestOverlap) {
+        bestOverlap = ov;
+        best = clamped;
+      }
+    }
+    return best || { top: margin, left: Math.max(margin, vw - bw - margin) };
+  }
+
   function positionOverlay() {
     if (!hostEl || !spotlightRing || !bubbleEl) return;
 
     const vw = window.innerWidth;
     const vh = window.innerHeight;
 
-    if (!activeTargetEl || !document.contains(activeTargetEl)) {
+    // Re-resolve visual target if DOM dynamically wrapped/re-rendered the control
+    if (activeTargetEl && (!activeVisualEl || !isVisiblyRendered(activeVisualEl))) {
+      activeVisualEl = resolveVisualTarget(activeTargetEl);
+    }
+
+    const visualEl = activeVisualEl;
+    if (!visualEl || !document.contains(visualEl)) {
       [backdropTop, backdropBottom, backdropLeft, backdropRight].forEach((p) => {
         p.style.display = 'none';
       });
@@ -652,14 +1042,25 @@
       return;
     }
 
-    const rect = activeTargetEl.getBoundingClientRect();
-    if (rect.width === 0 && rect.height === 0) {
+    const rect = visualEl.getBoundingClientRect();
+    const outOfView =
+      rect.width <= 2 ||
+      rect.height <= 2 ||
+      rect.bottom <= 4 ||
+      rect.top >= vh - 4 ||
+      rect.right <= 4 ||
+      rect.left >= vw - 4;
+
+    if (outOfView) {
       spotlightRing.style.display = 'none';
       [backdropTop, backdropBottom, backdropLeft, backdropRight].forEach((p) => {
         p.style.display = 'none';
       });
-      bubbleEl.style.top = '18px';
-      bubbleEl.style.left = `${Math.max(12, vw - 344)}px`;
+      const bubbleRect = bubbleEl.getBoundingClientRect();
+      const bw = bubbleRect.width || 320;
+      const bh = bubbleRect.height || 170;
+      bubbleEl.style.top = `${Math.max(12, vh - bh - 18)}px`;
+      bubbleEl.style.left = `${Math.max(12, vw - bw - 18)}px`;
       return;
     }
 
@@ -686,23 +1087,12 @@
     spotlightRing.style.width = `${width}px`;
     spotlightRing.style.height = `${height}px`;
 
-    // Position floating bubble avoiding viewport clipping
     const bubbleRect = bubbleEl.getBoundingClientRect();
     const bw = bubbleRect.width || 320;
     const bh = bubbleRect.height || 170;
-    const margin = 12;
-
-    let bTop = bottom + margin;
-    if (bTop + bh > vh - margin) {
-      const aboveTop = top - bh - margin;
-      bTop = aboveTop >= margin ? aboveTop : Math.max(margin, vh - bh - margin);
-    }
-    let bLeft = left;
-    if (bLeft + bw > vw - margin) {
-      bLeft = Math.max(margin, vw - bw - margin);
-    }
-    bubbleEl.style.top = `${bTop}px`;
-    bubbleEl.style.left = `${bLeft}px`;
+    const pos = computeBubblePosition({ top, left, right, bottom }, vw, vh, bw, bh, 12);
+    bubbleEl.style.top = `${pos.top}px`;
+    bubbleEl.style.left = `${pos.left}px`;
   }
 
   function scheduleReposition() {
@@ -731,30 +1121,24 @@
     activeStepIndex = stepIndex;
     activeTotalSteps = totalSteps;
 
-    let targetEl = null;
-    if (step?.selector) {
-      try {
-        targetEl = document.querySelector(step.selector);
-      } catch {
-        targetEl = null;
+    let { controlEl, visualEl } = resolveElementSmart(step);
+
+    if (step?.parent_selectors?.length || (controlEl && !visualEl)) {
+      expandAncestors(step.parent_selectors || [], controlEl);
+      const retried = resolveElementSmart(step);
+      if (retried.visualEl) {
+        controlEl = retried.controlEl;
+        visualEl = retried.visualEl;
+      } else if (controlEl) {
+        visualEl = resolveVisualTarget(controlEl);
       }
     }
 
-    if (step?.parent_selectors?.length || targetEl) {
-      expandAncestors(step.parent_selectors || [], targetEl);
-      if (!targetEl && step?.selector) {
-        try {
-          targetEl = document.querySelector(step.selector);
-        } catch {
-          targetEl = null;
-        }
-      }
-    }
-
-    activeTargetEl = targetEl;
-    if (activeTargetEl) {
+    activeTargetEl = controlEl;
+    activeVisualEl = visualEl;
+    if (activeVisualEl) {
       try {
-        activeTargetEl.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' });
+        activeVisualEl.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' });
       } catch {
         // ignore
       }
@@ -762,13 +1146,22 @@
 
     renderBubbleContent();
     positionOverlay();
-    setTimeout(positionOverlay, 280);
+    // Multiple settle ticks track smooth-scroll deceleration & async widget layout
+    settleTimers = [120, 350, 680].map((ms) => setTimeout(positionOverlay, ms));
 
     window.addEventListener('scroll', scheduleReposition, true);
     window.addEventListener('resize', scheduleReposition, true);
     document.addEventListener('click', handleTargetInteraction, true);
     document.addEventListener('change', handleTargetInteraction, true);
 
+    if (typeof ResizeObserver !== 'undefined' && activeVisualEl) {
+      try {
+        resizeObserver = new ResizeObserver(scheduleReposition);
+        resizeObserver.observe(activeVisualEl);
+      } catch {
+        // ignore
+      }
+    }
     if (document.body) {
       mutationObserver = new MutationObserver(scheduleReposition);
       mutationObserver.observe(document.body, { childList: true, subtree: true, attributes: true });
@@ -788,10 +1181,20 @@
       return false;
     }
 
+    if (msg.type === 'NAVIS_PROBE_TARGET') {
+      try {
+        const res = resolveElementSmart(msg.step || {});
+        sendResponse({ ok: true, foundTarget: Boolean(res.visualEl || res.controlEl) });
+      } catch {
+        sendResponse({ ok: false, foundTarget: false });
+      }
+      return false;
+    }
+
     if (msg.type === 'NAVIS_HIGHLIGHT_STEP') {
       try {
         highlightStep(msg.step, msg.stepIndex ?? 0, msg.totalSteps ?? 1);
-        sendResponse({ ok: true, foundTarget: Boolean(activeTargetEl) });
+        sendResponse({ ok: true, foundTarget: Boolean(activeVisualEl) });
       } catch (err) {
         sendResponse({ ok: false, error: err?.message || String(err) });
       }
@@ -806,11 +1209,17 @@
 
     if (msg.type === 'NAVIS_APPLY_VALUE') {
       try {
-        const el = msg.selector ? document.querySelector(msg.selector) : null;
-        if (el) {
-          el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        const { controlEl, visualEl } = resolveElementSmart({
+          selector: msg.selector,
+          field_label: msg.fieldLabel || msg.title || '',
+          value: msg.value,
+          value_label: msg.valueLabel || '',
+        });
+        const scrollTarget = visualEl || controlEl;
+        if (scrollTarget) {
+          scrollTarget.scrollIntoView({ behavior: 'smooth', block: 'center' });
         }
-        sendResponse(applyValueToElement(el, msg.value, msg.valueLabel));
+        sendResponse(applyValueToElement(controlEl, msg.value, msg.valueLabel));
       } catch (err) {
         sendResponse({ ok: false, error: err?.message || String(err) });
       }

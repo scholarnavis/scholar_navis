@@ -378,9 +378,10 @@ class ChatGenerationTask(BackgroundTask):
         if hasattr(self, 'main_llm') and self.main_llm: self.main_llm.cancel()
         if hasattr(self, 'trans_llm') and self.trans_llm: self.trans_llm.cancel()
         try:
-            from src.core import fulltext_bridge
+            from src.core import external_read_bridge, fulltext_bridge
             if getattr(self, "conversation_id", ""):
                 fulltext_bridge.cancel_conversation(self.conversation_id)
+                external_read_bridge.cancel_conversation(self.conversation_id)
         except Exception:
             pass
 
@@ -412,23 +413,49 @@ class ChatGenerationTask(BackgroundTask):
         "Answer in the user's language."
     )
 
-    def _vision_provider(self):
-        """用户在设置里选择的多模态 provider 配置；未选择返回 None。"""
+    def _vision_target(self):
+        """解析识图回退目标 ``(provider_conf, model_name)``；完全跟随主模型时返回 ``(None, "")``。"""
         config = getattr(self, "config", None)
         if config is None:
-            return None
-        pid = str(config.user_settings.get("vision_llm_id") or "").strip()
+            return None, ""
+        main_name, _, _ = self._main_model_facts()
+        if hasattr(config, "resolve_media_target"):
+            return config.resolve_media_target(
+                "vision_llm_id",
+                "vision_model_name",
+                main_config=self.main_config,
+                main_model=main_name,
+            )
+        pid = str((config.user_settings or {}).get("vision_llm_id") or "").strip()
         if not pid:
-            return None
+            chosen = str((config.user_settings or {}).get("vision_model_name") or "").strip()
+            if chosen and self.main_config and chosen != main_name:
+                return self.main_config, chosen
+            return None, ""
         for conf in config.load_llm_configs():
             if str(conf.get("id") or "") == pid:
-                return conf
-        return None
+                model = self._vision_model_name(config, conf)
+                if model and not (pid == str((self.main_config or {}).get("id") or "") and model == main_name):
+                    return conf, model
+                return None, ""
+        return None, ""
+
+    def _vision_provider(self):
+        """用户在设置里选择的多模态回退 provider 配置；完全跟随主模型时返回 None。"""
+        conf, _ = self._vision_target()
+        return conf
 
     @staticmethod
     def _vision_model_name(config, conf) -> str:
+        if not conf:
+            return ""
         pid = str(conf.get("id") or "")
-        chosen = config.user_settings.get(f"vision_model_name_{pid}") if config else ""
+        settings = (config.user_settings or {}) if config else {}
+        vision_pid = str(settings.get("vision_llm_id") or "").strip()
+        if not vision_pid:
+            chosen = str(settings.get("vision_model_name") or "").strip()
+            return chosen or str(conf.get("model_name") or "").strip()
+        chosen = settings.get(f"vision_model_name_{pid}")
         return str(chosen or conf.get("model_name") or "").strip()
 
     @staticmethod
@@ -478,9 +505,7 @@ class ChatGenerationTask(BackgroundTask):
         declared = (self.main_config or {}).get("vision_mode")
         supported, source = caps.resolve_vision_support(name, base_url, explicit=declared)
 
-        vision_conf = self._vision_provider()
-        vision_model = (self._vision_model_name(self.config, vision_conf)
-                        if vision_conf else "")
+        vision_conf, vision_model = self._vision_target()
 
         # 选了独立 provider 才叫"可用"：若多模态选择指回主模型的同一个 provider
         # 与同一个模型，转述等于把图片再发给一个已记录为读不了图的模型，必然失败。
@@ -1280,8 +1305,9 @@ class ChatGenerationTask(BackgroundTask):
                 conversation_id=self.conversation_id,
                 tab_name=self.tab_name,
             )
-            # 付费墙全文的同轮会合通道：通知 -> 用户下载并选择 PDF -> 唤醒本线程。
+            # 付费墙全文与工作区外只读授权的同轮会合通道。
             agent.fulltext_waiter = self._wait_for_fulltext
+            agent.external_read_waiter = self._wait_for_external_read
             if self.deep_mode or deep_plan_confirmed is not None:
                 # 深度研究：分解为并行子任务 -> 用户确认计划 -> 独立 Agent 执行
                 # -> 分节汇总。确认轮（哨兵）直接跳过分解、执行已确认的计划。
@@ -1578,6 +1604,36 @@ class ChatGenerationTask(BackgroundTask):
             timeout=fulltext_bridge.DEFAULT_TIMEOUT,
             cancel_check=self.is_cancelled)
 
+    def _wait_for_external_read(self, request: dict):
+        """将工作区外只读文件/目录授权请求加入同轮队列并挂起本线程，桌面端与浏览器扩展同步弹窗。"""
+        from src.core import external_read_bridge
+
+        req_data = dict(request or {})
+        request_id = str(req_data.get("request_id") or "").strip() or f"er_{uuid.uuid4().hex[:12]}"
+        req_data["request_id"] = request_id
+        handle = external_read_bridge.begin(
+            self.conversation_id,
+            request_id=request_id,
+            metadata=req_data,
+        )
+        if handle is None:
+            return False, external_read_bridge.SCOPE_DENIED, "no conversation context"
+        self._emit_state(TaskState.PROCESSING, -1, "", payload={
+            "event": "external_read_request",
+            "mode": "wait",
+            "data": req_data,
+        })
+        self.send_log(
+            "INFO",
+            f"Waiting for user read-only authorization ({request_id}): {req_data.get('resolved_path') or req_data.get('path')}",
+        )
+        return external_read_bridge.wait(
+            self.conversation_id,
+            handle,
+            timeout=external_read_bridge.DEFAULT_TIMEOUT,
+            cancel_check=self.is_cancelled,
+        )
+
     def _run_deep_agent(self, agent, search_query, rag_messages, system_prompt,
                         candidate_tools, llm_content, skill_mgr, mcp_mgr,
                         planner, sources_map, evidence_store=None,
@@ -1716,6 +1772,7 @@ class ChatGenerationTask(BackgroundTask):
             # 条通道，子 Agent 只能写"本次未能取回全文"——而通知 + 同轮等待的能力
             # 明明就在。请求在 runtime 侧串行化，不会同时冒出两个。
             sub_agent.fulltext_waiter = self._wait_for_fulltext
+            sub_agent.external_read_waiter = self._wait_for_external_read
             buffer = []
             try:
                 text = sub_agent.run(
@@ -2001,13 +2058,18 @@ class ExportChatTask(BackgroundTask):
         tabs = self.kwargs.get("tabs")
         path = self.kwargs.get("path")
         tab_name = self.kwargs.get("tab_name")
+        include_workspace_files = bool(self.kwargs.get("include_workspace_files", True))
         if not history and not tabs:
             return {"success": False, "msg": "No valid chat records to export."}
 
         try:
             from src.core.chat_archive import write_archive
             export_tabs = tabs if tabs else [{"name": tab_name, "messages": history}]
-            stats = write_archive(path, export_tabs)
+            stats = write_archive(
+                path,
+                export_tabs,
+                include_workspace_files=include_workspace_files,
+            )
             return {"success": True, "path": path, "stats": stats}
         except Exception as e:
             self.send_log("ERROR", f"Export task failed: {str(e)}")
@@ -2040,14 +2102,22 @@ class ImportChatHistoryTask(BackgroundTask):
                     "msg": "Unsupported format. Please import a .schat, .sqlite3, "
                            ".db or .json archive."}
 
+        include_workspace_files = bool(self.kwargs.get("include_workspace_files", True))
         try:
-            tabs, placeholders = self._parse_lossless(path)
+            tabs, placeholders = self._parse_lossless(
+                path, include_workspace_files=include_workspace_files
+            )
             tabs = [t for t in tabs if t["messages"]]
             if not tabs:
                 return {"success": False,
                         "msg": "No chat messages could be parsed from this file."}
-            return {"success": True, "tabs": tabs, "lossless": True,
-                    "placeholders": placeholders}
+            return {
+                "success": True,
+                "tabs": tabs,
+                "lossless": True,
+                "placeholders": placeholders,
+                "include_workspace_files": include_workspace_files,
+            }
         except Exception as e:
             self.send_log("ERROR", f"Import task failed: {str(e)}")
             return {"success": False, "msg": str(e)}
@@ -2086,13 +2156,13 @@ class ImportChatHistoryTask(BackgroundTask):
         source["content"] = text
         return source
 
-    def _parse_lossless(self, path):
+    def _parse_lossless(self, path, *, include_workspace_files: bool = True):
         """解析归档：容器判别、标签页抽取、资产解包统一在 chat_archive。"""
         from src.core import chat_assets
         from src.core.chat_archive import (extract_tabs, read_archive,
                                            remap_attachment_paths)
 
-        payload, meta = read_archive(path)
+        payload, meta = read_archive(path, include_workspace_files=include_workspace_files)
         attachment_map = meta.get("attachment_map") or {}
         placeholders = meta.get("asset_placeholders") or {}
 
@@ -2105,10 +2175,17 @@ class ImportChatHistoryTask(BackgroundTask):
                     remap_attachment_paths(messages, attachment_map)
                 annotated += chat_assets.annotate_messages(
                     messages, placeholders, detect_missing=True)
-            tabs.append({"name": self._tab_name(entry.get("name")),
-                         "tags": entry.get("tags") or [],
-                         "messages": messages,
-                         "evidence": entry.get("evidence") or {}})
+            tab_dict = {
+                "name": self._tab_name(entry.get("name")),
+                "tags": entry.get("tags") or [],
+                "messages": messages,
+                "evidence": entry.get("evidence") or {},
+            }
+            if isinstance(entry.get("web_guide_context"), dict) and entry.get("web_guide_context"):
+                tab_dict["web_guide_context"] = entry["web_guide_context"]
+            if include_workspace_files and isinstance(entry.get("workspace_files_entries"), list):
+                tab_dict["workspace_files_entries"] = entry["workspace_files_entries"]
+            tabs.append(tab_dict)
         return tabs, annotated
 
 class DownloadImageTask(BackgroundTask):

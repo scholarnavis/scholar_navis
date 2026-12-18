@@ -18,7 +18,10 @@ if len(sys.argv) >= 3 and sys.argv[1] == "--run-python-sandbox":
 
 # Headless standard MCP Server (stdio JSON-RPC 2.0 for Claude Code / Cursor / Antigravity).
 # Runs without loading Qt or acquiring the GUI single-instance lock.
+# Supports both source runs (python main.py --mcp-server) and PyInstaller frozen bundles
+# (ScholarNavis.exe --mcp-server / Scholar Navis --mcp-server).
 if len(sys.argv) >= 2 and sys.argv[1] == "--mcp-server":
+    multiprocessing.freeze_support()
     os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
     from src.api.mcp_server import run_stdio_server
 
@@ -395,7 +398,8 @@ class AppController(QObject):
 
         self.splash.close()
 
-        QTimer.singleShot(500, self.main_window.check_first_run)
+        # 首次启动欢迎与免责声明统一由 MainWindow.__init__ 的 perform_startup_checks
+        # 单一入口触发（内含 _welcome_checked 防重入），此处不再重复调度。
         QTimer.singleShot(450, self._start_embedded_api_server)
         QTimer.singleShot(1500, lambda: MCPManager.get_instance().bootstrap_servers())
 

@@ -8,14 +8,18 @@ import {
   cancelScholarFulltext,
   clearScholarTab,
   createScholarTab,
+  fetchPendingExternalRead,
   fetchPendingFulltext,
   fetchScholarTabState,
   fetchScholarTabs,
   fetchScholarWorkspaceFile,
   fetchScholarWorkspaceFiles,
   importScholarWorkspaceFile,
+  openScholarWorkspacePath,
   requestChatCompletion,
   requestChatCompletionStream,
+  respondExternalRead,
+  revokeExternalReadGrant,
   saveScholarWebContext,
   sendScholarTabMessage,
   sendScholarTabMessageStream,
@@ -387,6 +391,7 @@ test('llm_client workspace import & listing helpers target /workspace endpoints 
       contentText: 'a,b\n1,2\n',
       sourceUrl: 'https://example.org/page',
       contentType: 'text/csv',
+      mode: 'append',
     },
     mockFetch
   );
@@ -396,6 +401,7 @@ test('llm_client workspace import & listing helpers target /workspace endpoints 
   assert.equal(calls[0].headers.Authorization, 'Bearer ws-key');
   assert.equal(calls[0].body.filename, 'table.csv');
   assert.equal(calls[0].body.scope, 'scratch');
+  assert.equal(calls[0].body.mode, 'append');
 
   const listAll = await fetchScholarWorkspaceFiles(settings, 'tab-ws', mockFetch);
   assert.equal(listAll.ok, true);
@@ -404,6 +410,61 @@ test('llm_client workspace import & listing helpers target /workspace endpoints 
   const listScratch = await fetchScholarWorkspaceFiles(settings, 'tab-ws', { scope: 'scratch' }, mockFetch);
   assert.equal(listScratch.ok, true);
   assert.equal(calls[2].url, 'http://127.0.0.1:48600/api/chat/tabs/tab-ws/workspace/files?scope=scratch');
+});
+
+test('llm_client openScholarWorkspacePath targets POST /workspace/open cleanly', async () => {
+  const seen = [];
+  const res = await openScholarWorkspacePath(
+    {
+      backend: 'scholar_navis',
+      scholarBaseUrl: 'http://127.0.0.1:48600/',
+      scholarApiKey: 'open-key',
+    },
+    'tab-open',
+    { scope: 'output', relativePath: 'report.csv', reveal: true },
+    async (url, init = {}) => {
+      seen.push({ url, method: init.method, body: JSON.parse(init.body) });
+      return { ok: true, status: 200, json: async () => ({ ok: true, is_dir: false }) };
+    }
+  );
+  assert.equal(res.ok, true);
+  assert.equal(seen[0].url, 'http://127.0.0.1:48600/api/chat/tabs/tab-open/workspace/open');
+  assert.equal(seen[0].method, 'POST');
+  assert.deepEqual(seen[0].body, {
+    scope: 'output',
+    relative_path: 'report.csv',
+    file_uri: '',
+    reveal: true,
+  });
+});
+
+test('llm_client external read-only authorization helpers hit pending/respond/revoke endpoints cleanly', async () => {
+  const seen = [];
+  const settings = {
+    backend: 'scholar_navis',
+    scholarBaseUrl: 'http://127.0.0.1:48600/',
+    scholarApiKey: 'ext-key',
+  };
+  const mockFetch = async (url, init = {}) => {
+    seen.push({ url, method: init.method || 'GET', body: init.body ? JSON.parse(init.body) : null });
+    return { ok: true, status: 200, json: async () => ({ ok: true, pending: [], grants: [] }) };
+  };
+
+  await fetchPendingExternalRead(settings, 'tab-ext', mockFetch);
+  await respondExternalRead(
+    settings,
+    'tab-ext',
+    { requestId: 'er_1', approved: true, scope: 'session_dir' },
+    mockFetch
+  );
+  await revokeExternalReadGrant(settings, 'tab-ext', { grantId: 'gr_1' }, mockFetch);
+
+  assert.equal(seen[0].url, 'http://127.0.0.1:48600/api/external-read/pending?tab_id=tab-ext');
+  assert.equal(seen[0].method, 'GET');
+  assert.equal(seen[1].url, 'http://127.0.0.1:48600/api/chat/tabs/tab-ext/external-read/respond');
+  assert.deepEqual(seen[1].body, { request_id: 'er_1', approved: true, scope: 'session_dir' });
+  assert.equal(seen[2].url, 'http://127.0.0.1:48600/api/chat/tabs/tab-ext/external-read/revoke');
+  assert.deepEqual(seen[2].body, { grant_id: 'gr_1' });
 });
 
 test('llm_client fetchScholarWorkspaceFile encodes scope/path and handles errors', async () => {

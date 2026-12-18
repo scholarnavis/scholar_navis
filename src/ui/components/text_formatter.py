@@ -2560,8 +2560,9 @@ class TextFormatter:
                 ToastManager().show(f"File not found: {source_name or file_path}", "error")
             return
 
-        # 3.5 本地文件链接（含工作区写入的结果文件）：图片/PDF/文本走各自内置查看器，
-        #     其余交由系统默认程序，缺失文件给出明确提示
+        # 3.5 本地文件/目录链接（含工作区写入的结果文件与 outputs/ 目录）：
+        #     目录直接用系统文件管理器打开；带 ?reveal=1 时定位文件所在目录；
+        #     图片/PDF/文本走各自内置查看器，其余交由系统默认程序，缺失路径给出明确提示
         if scheme == "file":
             try:
                 file_path = url.toLocalFile()
@@ -2576,6 +2577,24 @@ class TextFormatter:
                         f"File not found: {os.path.basename(file_path) if file_path else url.toString()}",
                         "error",
                     )
+                    return
+
+                want_reveal = query.queryItemValue("reveal").strip().lower() in ("1", "true", "yes")
+                if os.path.isdir(file_path):
+                    if not open_with_system(os.path.abspath(file_path)):
+                        ToastManager().show(
+                            f"Failed to open folder: {os.path.basename(file_path) or file_path}",
+                            "error",
+                        )
+                    return
+
+                if want_reveal:
+                    from src.core.platform_env import reveal_in_file_manager
+                    if not reveal_in_file_manager(os.path.abspath(file_path)):
+                        ToastManager().show(
+                            f"Failed to reveal file: {os.path.basename(file_path)}",
+                            "error",
+                        )
                     return
 
                 from src.core.image_utils import is_image_file

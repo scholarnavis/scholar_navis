@@ -16,14 +16,56 @@ import {
 import { createSvgIcon } from '../shared/icons.js';
 import { DEFAULT_LLM_SETTINGS } from '../shared/llm_client.js';
 import { renderMarkdownSafe } from '../shared/markdown_renderer.js';
+import {
+  DEFAULT_TAB_MODE,
+  TAB_MODE_FOLLOW,
+  TAB_MODE_PINNED,
+  applyDefaultModeToBinding,
+  buildConversationKey,
+  buildPersistedTabBinding,
+  createConversationBinding,
+  handlePinnedTabRemoved,
+  handleTabUpdatedForBinding,
+  hydrateBindingFromWebContext,
+  isConversationBlocked,
+  lockConversationBinding,
+  normalizeBinding,
+  normalizeTabMode,
+  rebindPinnedTab,
+  resolveTargetParams,
+  shouldRefreshOnTabActivated,
+  shouldRefreshOnTabUpdated,
+  urlsMatchForRebind,
+} from '../shared/tab_binding.js';
 
 const SETTINGS_KEY = 'navis_llm_settings';
 const THEME_KEY = 'navis_theme';
 const PRIVACY_ACCEPTED_KEY = 'navis_privacy_accepted_v1';
 const SCHOLAR_TAB_KEY = 'navis_scholar_tab_id';
+const SCHOLAR_TAB_BY_WIN_KEY = 'navis_scholar_tab_by_window_v1';
+const CONV_BINDINGS_KEY = 'navis_conv_tab_bindings_v1';
 const SCHOLAR_LIT_TOOLS_KEY = 'navis_scholar_use_literature';
 const SCHOLAR_OTHER_TOOLS_KEY = 'navis_scholar_use_other';
 const STANDALONE_HISTORY_KEY = 'navis_standalone_history';
+
+const TAB_SCOPED_BG_TYPES = new Set([
+  'NAVIS_GET_SNAPSHOT',
+  'NAVIS_CRAWL_SITE',
+  'NAVIS_CAPTURE_VISIBLE_TAB',
+  'NAVIS_START_GUIDE',
+  'NAVIS_GUIDE_ACTION',
+  'NAVIS_HIGHLIGHT_SINGLE_STEP',
+  'NAVIS_NAVIGATE_AND_GUIDE',
+  'NAVIS_APPLY_VALUE',
+  'NAVIS_SET_LANGUAGE',
+  'NAVIS_LOCATE_SELECTOR',
+  'NAVIS_EXTRACT_AND_IMPORT',
+]);
+
+const WINDOW_SCOPED_BG_TYPES = new Set([
+  'NAVIS_OPEN_URL',
+  'NAVIS_FULLTEXT_SUBMIT_CURRENT',
+]);
 
 const state = {
   privacyAccepted: false,
@@ -31,6 +73,10 @@ const state = {
   currentView: 'privacy',
   langPref: 'auto',
   resolvedLang: resolveLanguage('auto'),
+  currentWindowId: null,
+  activeBrowserTabId: null,
+  lastResolvedTabMeta: null,
+  convBindings: {},
   snapshot: null,
   siteIndex: null,
   guideState: null,
@@ -38,6 +84,7 @@ const state = {
   settings: { ...DEFAULT_LLM_SETTINGS },
   history: [], // { role, content, ... }
   busy: false,
+  remoteGenerating: false,
   activeStreamPort: null,
   attachedImages: [], // [{ name, dataUrl }]
   selectedScholarTabId: null,
@@ -50,6 +97,7 @@ const state = {
   workspaceScratchFiles: [],
   workspaceOutputFiles: [],
   workspaceSyncKey: '',
+  dataDrawerTab: 'page',
   activePreview: null,
   activePreviewObjectUrl: null,
   lastRenderedSyncKey: '',
@@ -57,6 +105,10 @@ const state = {
   lastPlan: null,
   pendingFulltext: [],
   submittingFulltext: false,
+  pendingExternalRead: [],
+  externalReadGrants: [],
+  externalReadGrantsVersion: -1,
+  respondingExternalRead: false,
   pollTimer: null,
 };
 
@@ -69,6 +121,8 @@ const els = {
   settingsView: document.getElementById('settingsView'),
   aboutView: document.getElementById('aboutView'),
   pageDomain: document.getElementById('pageDomain'),
+  chipTabMode: document.getElementById('chipTabMode'),
+  btnOpenBoundTab: document.getElementById('btnOpenBoundTab'),
   chipMenus: document.getElementById('chipMenus'),
   chipForms: document.getElementById('chipForms'),
   chipFrames: document.getElementById('chipFrames'),
@@ -81,8 +135,11 @@ const els = {
   btnNewScholarTab: document.getElementById('btnNewScholarTab'),
   btnSyncWebCtx: document.getElementById('btnSyncWebCtx'),
   btnCrawlSite: document.getElementById('btnCrawlSite'),
+  btnOpenOutputDir: document.getElementById('btnOpenOutputDir'),
   btnRefreshDom: document.getElementById('btnRefreshDom'),
   btnCloseData: document.getElementById('btnCloseData'),
+  tabDataPage: document.getElementById('tabDataPage'),
+  tabDataWorkspace: document.getElementById('tabDataWorkspace'),
   btnImportPageText: document.getElementById('btnImportPageText'),
   btnImportSelection: document.getElementById('btnImportSelection'),
   dataFilterInput: document.getElementById('dataFilterInput'),
@@ -98,6 +155,11 @@ const els = {
   indexDrawer: document.getElementById('indexDrawer'),
   indexFilterInput: document.getElementById('indexFilterInput'),
   indexList: document.getElementById('indexList'),
+  pinnedClosedBanner: document.getElementById('pinnedClosedBanner'),
+  pinnedClosedTitle: document.getElementById('pinnedClosedTitle'),
+  pinnedClosedUrl: document.getElementById('pinnedClosedUrl'),
+  btnReopenPinnedTab: document.getElementById('btnReopenPinnedTab'),
+  btnPinnedNewChat: document.getElementById('btnPinnedNewChat'),
   fulltextBanner: document.getElementById('fulltextBanner'),
   fulltextBadge: document.getElementById('fulltextBadge'),
   fulltextPaperTitle: document.getElementById('fulltextPaperTitle'),
@@ -107,10 +169,20 @@ const els = {
   btnFulltextPickPdf: document.getElementById('btnFulltextPickPdf'),
   fulltextPdfInput: document.getElementById('fulltextPdfInput'),
   btnFulltextSkip: document.getElementById('btnFulltextSkip'),
+  externalReadBanner: document.getElementById('externalReadBanner'),
+  extReadBadge: document.getElementById('extReadBadge'),
+  extReadPath: document.getElementById('extReadPath'),
+  extReadMeta: document.getElementById('extReadMeta'),
+  extReadReason: document.getElementById('extReadReason'),
+  btnExtReadOnce: document.getElementById('btnExtReadOnce'),
+  btnExtReadFile: document.getElementById('btnExtReadFile'),
+  btnExtReadDir: document.getElementById('btnExtReadDir'),
+  btnExtReadDeny: document.getElementById('btnExtReadDeny'),
   btnSettingsToggle: document.getElementById('btnSettingsToggle'),
   btnCloseSettings: document.getElementById('btnCloseSettings'),
   cfgLanguage: document.getElementById('cfgLanguage'),
   cfgTheme: document.getElementById('cfgTheme'),
+  cfgTabMode: document.getElementById('cfgTabMode'),
   cfgBackend: document.getElementById('cfgBackend'),
   panelScholar: document.getElementById('panelScholar'),
   panelOpenai: document.getElementById('panelOpenai'),
@@ -203,6 +275,8 @@ function closeAllDrawers() {
   els.btnIndexToggle?.classList.remove('active');
   els.btnDataToggle?.classList.remove('active');
   els.chipData?.classList.remove('active');
+  els.chipIndex?.classList.remove('active');
+  els.guideBar?.classList.remove('guide-bar-compact');
 }
 
 function toggleDrawer(target) {
@@ -213,6 +287,7 @@ function toggleDrawer(target) {
   closeAllDrawers();
   if (!willOpen) return;
   drawer.classList.remove('hidden');
+  els.guideBar?.classList.add('guide-bar-compact');
   if (isData) {
     els.btnDataToggle?.classList.add('active');
     els.chipData?.classList.add('active');
@@ -220,8 +295,18 @@ function toggleDrawer(target) {
     syncWorkspaceFiles({ quiet: true });
   } else {
     els.btnIndexToggle?.classList.add('active');
+    els.chipIndex?.classList.add('active');
     renderIndexList();
   }
+}
+
+function setDataDrawerTab(tab) {
+  state.dataDrawerTab = tab === 'workspace' ? 'workspace' : 'page';
+  els.tabDataPage?.classList.toggle('active', state.dataDrawerTab === 'page');
+  els.tabDataPage?.setAttribute('aria-selected', state.dataDrawerTab === 'page' ? 'true' : 'false');
+  els.tabDataWorkspace?.classList.toggle('active', state.dataDrawerTab === 'workspace');
+  els.tabDataWorkspace?.setAttribute('aria-selected', state.dataDrawerTab === 'workspace' ? 'true' : 'false');
+  renderDataDrawer();
 }
 
 function showView(viewName) {
@@ -288,6 +373,7 @@ async function applyLanguage(pref, { persist = true, notifyOverlay = true } = {}
   applyStaticI18nToDom();
   updateStatusChips();
   updateScholarSyncUi();
+  renderTabModeUi();
   renderScholarTabOptions();
   renderIndexList();
   renderDataDrawer();
@@ -314,9 +400,14 @@ async function applyLanguage(pref, { persist = true, notifyOverlay = true } = {}
 
 function setSendButtonState(busy, label = null) {
   const isBusy = Boolean(busy);
-  els.btnSend.disabled = isBusy;
-  els.btnSend.classList.toggle('hidden', isBusy);
-  els.btnStopGeneration?.classList.toggle('hidden', !isBusy);
+  const isGenerating = isBusy || Boolean(state.remoteGenerating);
+  const blocked = isConversationBlocked(getCurrentBinding());
+  els.btnSend.disabled = isGenerating || blocked;
+  els.btnSend.classList.toggle('hidden', isGenerating);
+  els.btnStopGeneration?.classList.toggle('hidden', !isGenerating);
+  if (els.btnStopGeneration && !isGenerating) {
+    els.btnStopGeneration.disabled = false;
+  }
   const icon = createSvgIcon(isBusy ? 'loader' : 'send', {
     size: 13,
     className: isBusy ? 'svg-spin' : '',
@@ -372,17 +463,77 @@ async function captureVisibleTabImage() {
   return true;
 }
 
-function abortActiveStream() {
+async function abortActiveStream() {
+  if (els.btnStopGeneration) {
+    els.btnStopGeneration.disabled = true;
+  }
   const port = state.activeStreamPort;
-  if (!port) return;
-  try {
-    port.postMessage({ type: 'NAVIS_ABORT_STREAM' });
-  } catch {
+  const tabId = isScholarBackend() ? state.selectedScholarTabId : null;
+
+  if (port) {
+    port._abortRequested = true;
     try {
-      port.disconnect();
+      port.postMessage({
+        type: 'NAVIS_ABORT_STREAM',
+        tabId,
+        settings: state.settings,
+      });
     } catch {
-      // ignore
+      try {
+        port.disconnect();
+      } catch {
+        // ignore
+      }
     }
+    // Safety net: if the port fails to settle within 2.5s (e.g. MV3 worker restarted),
+    // disconnect it and cancel the Scholar Navis tab directly so UI never stays stuck.
+    setTimeout(async () => {
+      if (state.activeStreamPort === port) {
+        try {
+          port.disconnect();
+        } catch {
+          // ignore
+        }
+        state.activeStreamPort = null;
+        if (tabId) {
+          await sendBg({
+            type: 'NAVIS_SCHOLAR_CANCEL_TAB',
+            settings: state.settings,
+            tabId,
+          }).catch(() => {});
+        }
+        state.busy = false;
+        state.remoteGenerating = false;
+        setSendButtonState(false, msg('btn_send'));
+        if (tabId) {
+          await loadScholarTab(tabId, { forceRender: true }).catch(() => {});
+        }
+      }
+    }, 2500);
+    return;
+  }
+
+  // No local stream port, but Desktop Scholar Navis tab is currently generating:
+  // send an explicit cancel request and refresh synced state immediately.
+  if (tabId) {
+    await sendBg({
+      type: 'NAVIS_SCHOLAR_CANCEL_TAB',
+      settings: state.settings,
+      tabId,
+    }).catch(() => {});
+    state.remoteGenerating = false;
+    setSendButtonState(false, msg('btn_send'));
+    await new Promise((r) => setTimeout(r, 150));
+    const tabState = await loadScholarTab(tabId, { forceRender: true }).catch(() => null);
+    if (tabState?.is_generating) {
+      await new Promise((r) => setTimeout(r, 300));
+      await loadScholarTab(tabId, { forceRender: true }).catch(() => null);
+    }
+    await refreshScholarTabs({ autoLoad: false }).catch(() => {});
+    showBannerNotice(msg('notice_generation_stopped'), 2500);
+  } else {
+    state.remoteGenerating = false;
+    setSendButtonState(false, msg('btn_send'));
   }
 }
 
@@ -402,9 +553,343 @@ function openSettingsView(open) {
   }
 }
 
+function getDefaultTabMode() {
+  return normalizeTabMode(state.settings?.tabMode || DEFAULT_TAB_MODE);
+}
+
+function getCurrentConvKey() {
+  return buildConversationKey({
+    isScholar: isScholarBackend(),
+    scholarTabId: state.selectedScholarTabId,
+    windowId: state.currentWindowId,
+  });
+}
+
+function getStandaloneHistoryKey() {
+  return state.currentWindowId != null
+    ? `${STANDALONE_HISTORY_KEY}:win:${state.currentWindowId}`
+    : STANDALONE_HISTORY_KEY;
+}
+
+function getCurrentBinding() {
+  const key = getCurrentConvKey();
+  const raw = state.convBindings?.[key];
+  if (raw) {
+    return normalizeBinding(raw, getDefaultTabMode(), state.currentWindowId);
+  }
+  return createConversationBinding(getDefaultTabMode(), state.currentWindowId);
+}
+
+async function persistConvBindings() {
+  await chrome.storage.local.set({ [CONV_BINDINGS_KEY]: state.convBindings || {} });
+}
+
+async function saveCurrentBinding(binding, overrideKey = null) {
+  const key = overrideKey || getCurrentConvKey();
+  state.convBindings = { ...(state.convBindings || {}), [key]: binding };
+  await persistConvBindings();
+  return binding;
+}
+
+async function saveSelectedScholarTabForWindow(tabId) {
+  const stored = await chrome.storage.local.get(SCHOLAR_TAB_BY_WIN_KEY);
+  const map = { ...(stored[SCHOLAR_TAB_BY_WIN_KEY] || {}) };
+  if (state.currentWindowId != null) {
+    if (tabId) map[String(state.currentWindowId)] = tabId;
+    else delete map[String(state.currentWindowId)];
+  }
+  await chrome.storage.local.set({
+    [SCHOLAR_TAB_BY_WIN_KEY]: map,
+    [SCHOLAR_TAB_KEY]: tabId || '',
+  });
+}
+
+function formatShortHost(urlStr, fallbackTitle = '') {
+  try {
+    const u = new URL(String(urlStr || ''));
+    if (u.hostname) return u.hostname;
+  } catch {
+    // ignore
+  }
+  const clean = String(fallbackTitle || urlStr || '').trim();
+  return clean.length > 18 ? `${clean.slice(0, 18)}…` : clean || 'Tab';
+}
+
+function renderTabModeUi() {
+  const binding = getCurrentBinding();
+  const blocked = isConversationBlocked(binding);
+
+  if (els.chipTabMode) {
+    els.chipTabMode.className = 'chip chip-mode';
+    if (binding.mode === TAB_MODE_FOLLOW) {
+      els.chipTabMode.classList.add('mode-follow');
+      els.chipTabMode.textContent = msg('tab_mode_chip_follow');
+      els.chipTabMode.title = msg('tab_mode_chip_follow_title');
+    } else if (blocked) {
+      els.chipTabMode.classList.add('mode-closed');
+      els.chipTabMode.textContent = msg('tab_mode_chip_pinned_closed');
+      els.chipTabMode.title = msg('tab_mode_chip_pinned_closed_title');
+    } else if (binding.locked && binding.boundTabId != null) {
+      const host = formatShortHost(binding.boundTabUrl, binding.boundTabTitle);
+      const isInBackground =
+        state.activeBrowserTabId != null && Number(state.activeBrowserTabId) !== Number(binding.boundTabId);
+      els.chipTabMode.classList.add('mode-pinned', 'clickable');
+      els.chipTabMode.textContent = msg(
+        isInBackground ? 'tab_mode_chip_pinned_bg' : 'tab_mode_chip_pinned_active',
+        { host }
+      );
+      els.chipTabMode.title = msg('tab_mode_chip_pinned_locked_title', {
+        title: binding.boundTabTitle || host,
+        url: binding.boundTabUrl || '',
+      });
+    } else {
+      els.chipTabMode.classList.add('mode-pinned');
+      els.chipTabMode.textContent = msg('tab_mode_chip_pinned_idle');
+      els.chipTabMode.title = msg('tab_mode_chip_pinned_title');
+    }
+  }
+
+  if (els.btnOpenBoundTab) {
+    const canOpenBound = Boolean(
+      binding.locked && binding.mode === TAB_MODE_PINNED && binding.boundTabUrl
+    );
+    els.btnOpenBoundTab.classList.toggle('hidden', !canOpenBound);
+    if (canOpenBound) {
+      const isInBackground =
+        !blocked &&
+        binding.boundTabId != null &&
+        state.activeBrowserTabId != null &&
+        Number(state.activeBrowserTabId) !== Number(binding.boundTabId);
+      els.btnOpenBoundTab.textContent = msg(
+        blocked ? 'btn_open_bound_tab' : isInBackground ? 'btn_focus_bound_tab' : 'btn_open_bound_tab'
+      );
+      els.btnOpenBoundTab.classList.toggle('mini-btn-primary', blocked || isInBackground);
+      els.btnOpenBoundTab.title = msg('btn_open_bound_tab_title');
+    }
+  }
+
+  if (els.pinnedClosedBanner) {
+    els.pinnedClosedBanner.classList.toggle('hidden', !blocked);
+    if (blocked) {
+      if (els.pinnedClosedTitle) {
+        els.pinnedClosedTitle.textContent =
+          binding.boundTabTitle || formatShortHost(binding.boundTabUrl, '');
+      }
+      if (els.pinnedClosedUrl) {
+        els.pinnedClosedUrl.textContent = binding.boundTabUrl || '';
+      }
+      if (els.btnReopenPinnedTab) {
+        els.btnReopenPinnedTab.disabled = !binding.boundTabUrl;
+      }
+    }
+  }
+
+  if (els.userInput) {
+    els.userInput.disabled = blocked;
+    els.userInput.placeholder = blocked ? msg('ph_input_pinned_closed') : msg('composer_placeholder');
+  }
+  if (els.btnSend && !state.busy) {
+    els.btnSend.disabled = blocked;
+  }
+  if (els.btnCaptureScreen) els.btnCaptureScreen.disabled = blocked;
+  if (els.btnCrawlSite) els.btnCrawlSite.disabled = blocked;
+  if (els.btnSyncWebCtx) els.btnSyncWebCtx.disabled = blocked;
+}
+
+async function verifyActivePinnedBinding() {
+  const binding = getCurrentBinding();
+  if (!binding.locked || binding.mode !== TAB_MODE_PINNED) {
+    renderTabModeUi();
+    return binding;
+  }
+  if (binding.boundTabClosed || binding.boundTabId == null) {
+    renderTabModeUi();
+    return binding;
+  }
+  const check = await sendBg({ type: 'NAVIS_CHECK_TAB_EXISTS', tabId: binding.boundTabId });
+  if (check?.ok && !check.exists) {
+    const updated = {
+      ...binding,
+      boundTabId: null,
+      boundTabClosed: true,
+      updatedAt: Date.now(),
+    };
+    await saveCurrentBinding(updated);
+    state.snapshot = null;
+    updateStatusChips();
+    renderTabModeUi();
+    return updated;
+  }
+  if (check?.ok && check.tab) {
+    const { binding: nextB, changed } = handleTabUpdatedForBinding(
+      binding,
+      check.tab,
+      state.currentWindowId
+    );
+    if (changed) {
+      await saveCurrentBinding(nextB);
+    }
+    renderTabModeUi();
+    return nextB;
+  }
+  renderTabModeUi();
+  return binding;
+}
+
+async function openOrFocusBoundTabDirect({ tabId = null, url = '', windowId = null }) {
+  const winId = windowId != null && Number.isInteger(Number(windowId)) ? Number(windowId) : null;
+  if (tabId != null && Number.isInteger(Number(tabId)) && Number(tabId) >= 0) {
+    try {
+      const existing = await chrome.tabs.update(Number(tabId), { active: true });
+      if (existing?.windowId != null) {
+        await chrome.windows.update(existing.windowId, { focused: true }).catch(() => {});
+      }
+      return {
+        ok: true,
+        action: 'focused',
+        tab: {
+          id: existing.id,
+          url: existing.url || '',
+          title: existing.title || '',
+          windowId: existing.windowId ?? null,
+          active: true,
+        },
+      };
+    } catch {
+      // fall through to URL lookup / reopen
+    }
+  }
+  const targetUrl = String(url || '').trim();
+  if (!targetUrl) return { ok: false, error: 'Missing bound tab URL' };
+  const tabs = await chrome.tabs.query(winId != null ? { windowId: winId } : {});
+  const matches = (tabs || []).filter((t) => urlsMatchForRebind(t.url, targetUrl));
+  const picked = matches.find((t) => t.active) || matches[0] || null;
+  if (picked?.id != null) {
+    const focused = await chrome.tabs.update(picked.id, { active: true });
+    if (focused?.windowId != null) {
+      await chrome.windows.update(focused.windowId, { focused: true }).catch(() => {});
+    }
+    return {
+      ok: true,
+      action: 'focused',
+      tab: {
+        id: focused.id,
+        url: focused.url || targetUrl,
+        title: focused.title || '',
+        windowId: focused.windowId ?? null,
+        active: true,
+      },
+    };
+  }
+  const createOpts = { url: targetUrl, active: true };
+  if (winId != null) createOpts.windowId = winId;
+  const created = await chrome.tabs.create(createOpts);
+  return {
+    ok: true,
+    action: 'opened',
+    tab: {
+      id: created.id,
+      url: created.url || created.pendingUrl || targetUrl,
+      title: created.title || '',
+      windowId: created.windowId ?? null,
+      active: Boolean(created.active),
+    },
+  };
+}
+
+async function handleReopenPinnedTab() {
+  const binding = getCurrentBinding();
+  if (!binding.locked || binding.mode !== TAB_MODE_PINNED || !binding.boundTabUrl) return;
+  const payload = {
+    tabId: binding.boundTabClosed ? null : binding.boundTabId,
+    url: binding.boundTabUrl,
+    windowId: state.currentWindowId,
+  };
+  let res = await sendBg({
+    type: 'NAVIS_OPEN_OR_FOCUS_BOUND_TAB',
+    ...payload,
+  });
+  // Fallback if an older MV3 Service Worker is still cached before user clicks Reload in chrome://extensions
+  if (!res?.ok && /Unknown message type/i.test(String(res?.error || '')) && chrome?.tabs?.create) {
+    try {
+      res = await openOrFocusBoundTabDirect(payload);
+    } catch (err) {
+      res = { ok: false, error: err?.message || String(err) };
+    }
+  }
+  if (!res?.ok || !res.tab?.id) {
+    showBannerNotice(msg('err_reopen_pinned_failed', { err: res?.error || 'Unknown error' }), 4000);
+    return;
+  }
+  const wasClosed = binding.boundTabClosed || binding.boundTabId == null;
+  const updated = rebindPinnedTab(binding, res.tab);
+  await saveCurrentBinding(updated);
+  state.activeBrowserTabId = res.tab.id;
+  renderTabModeUi();
+  showBannerNotice(
+    msg(res.action === 'opened' || wasClosed ? 'notice_pinned_tab_reopened' : 'notice_pinned_tab_focused'),
+    2600
+  );
+  setTimeout(() => {
+    refreshSnapshot().catch(() => {});
+  }, res.action === 'opened' ? 500 : 120);
+}
+
+async function hydrateBindingFromSavedTabState(tabState) {
+  if (!tabState || !tabState.id) return;
+  const key = buildConversationKey({
+    isScholar: true,
+    scholarTabId: tabState.id,
+    windowId: state.currentWindowId,
+  });
+  const existing = state.convBindings?.[key] || null;
+  const { binding: nextB, changed, needsUrlLookup } = hydrateBindingFromWebContext(existing, tabState, {
+    defaultMode: getDefaultTabMode(),
+    windowId: state.currentWindowId,
+  });
+  let finalBinding = nextB;
+  if (changed) {
+    await saveCurrentBinding(finalBinding, key);
+  }
+  if (needsUrlLookup && finalBinding.boundTabUrl) {
+    const found = await sendBg({
+      type: 'NAVIS_FIND_TAB_BY_URL',
+      url: finalBinding.boundTabUrl,
+      windowId: state.currentWindowId,
+    });
+    if (found?.ok && found.found && found.tab?.id != null) {
+      finalBinding = rebindPinnedTab(finalBinding, found.tab);
+      await saveCurrentBinding(finalBinding, key);
+      if (tabState.id === state.selectedScholarTabId) {
+        renderTabModeUi();
+        await refreshSnapshot();
+        return;
+      }
+    }
+  }
+  if (tabState.id === state.selectedScholarTabId) {
+    renderTabModeUi();
+  }
+}
+
 function sendBg(msgPayload) {
+  let payload = msgPayload;
+  if (msgPayload && typeof msgPayload === 'object') {
+    if (TAB_SCOPED_BG_TYPES.has(msgPayload.type)) {
+      const routing = resolveTargetParams(getCurrentBinding(), state.currentWindowId);
+      payload = {
+        ...routing,
+        ...msgPayload,
+      };
+    } else if (WINDOW_SCOPED_BG_TYPES.has(msgPayload.type) && msgPayload.windowId == null) {
+      payload = {
+        ...msgPayload,
+        windowId: state.currentWindowId,
+      };
+    }
+  }
   return new Promise((resolve) => {
-    chrome.runtime.sendMessage(msgPayload, (res) => {
+    chrome.runtime.sendMessage(payload, (res) => {
       if (chrome.runtime.lastError) {
         resolve({ ok: false, error: chrome.runtime.lastError.message });
       } else {
@@ -459,6 +944,10 @@ function sendBgStream(msgPayload, { onStatus, onClearStatus, onChunk } = {}) {
 
     port.onDisconnect.addListener(() => {
       if (!settled) {
+        if (port._abortRequested) {
+          finish(resolve, { aborted: true });
+          return;
+        }
         const errMsg = chrome.runtime.lastError?.message || 'Stream disconnected';
         finish(reject, new Error(errMsg));
       }
@@ -493,15 +982,29 @@ function suggestTabName() {
   }
 }
 
-function buildCurrentWebContext(userQuery = '') {
-  if (!state.snapshot && !state.siteIndex) return null;
-  return summarizeWebContextForTab({
+function buildCurrentWebContext(userQuery = '', bindingOverride = null) {
+  const binding = bindingOverride || getCurrentBinding();
+  const persistedBinding = buildPersistedTabBinding(binding);
+  if (!state.snapshot && !state.siteIndex) {
+    if (!persistedBinding) return null;
+    return {
+      url: persistedBinding.boundUrl || '',
+      title: persistedBinding.boundTitle || '',
+      tabBinding: persistedBinding,
+      updatedAt: new Date().toISOString(),
+    };
+  }
+  const ctx = summarizeWebContextForTab({
     pageSnapshot: state.snapshot,
     siteIndex: state.siteIndex,
     guideState: state.guideState,
     lastPlan: state.lastPlan,
     userQuery,
   });
+  if (ctx && persistedBinding) {
+    ctx.tabBinding = persistedBinding;
+  }
+  return ctx;
 }
 
 // =========================================================================
@@ -511,6 +1014,8 @@ function renderFormattedMarkdown(container, rawText) {
   renderMarkdownSafe(container, rawText, {
     copyLabel: msg('btn_copy_code'),
     copiedLabel: msg('btn_copied_code'),
+    lang: state.resolvedLang,
+    errorDetailsLabel: msg('error_panel_details'),
   });
 }
 
@@ -560,13 +1065,20 @@ function updateStatusChips() {
   if (els.chipData) {
     els.chipData.textContent = msg('chip_data', { n: pageDataCount + wsCount });
   }
+  if (els.tabDataPage) {
+    els.tabDataPage.textContent = msg('data_tab_page', { n: pageDataCount });
+  }
+  if (els.tabDataWorkspace) {
+    els.tabDataWorkspace.textContent = msg('data_tab_workspace', { n: wsCount });
+  }
 
   if (!snap) {
     els.pageDomain.textContent = msg('page_unreadable');
-    els.chipMenus.textContent = msg('chip_menus', { n: 0 });
-    els.chipForms.textContent = msg('chip_forms', { n: 0 });
-    els.chipFrames.textContent = msg('chip_frames', { n: 0 });
-    els.chipIndex.textContent = msg('chip_index_unknown');
+    if (els.chipMenus) els.chipMenus.textContent = msg('chip_menus', { n: 0 });
+    if (els.chipForms) els.chipForms.textContent = msg('chip_forms', { n: 0 });
+    if (els.chipFrames) els.chipFrames.textContent = msg('chip_frames', { n: 0 });
+    if (els.chipIndex) els.chipIndex.textContent = msg('chip_index_unknown');
+    if (els.btnRefreshDom) els.btnRefreshDom.title = msg('btn_refresh_title');
     return;
   }
 
@@ -577,14 +1089,22 @@ function updateStatusChips() {
     els.pageDomain.textContent = snap.topTitle || snap.topUrl || '';
   }
 
-  els.chipMenus.textContent = msg('chip_menus', { n: (snap.menus || []).length });
-  els.chipForms.textContent = msg('chip_forms', { n: (snap.forms || []).length });
-  els.chipFrames.textContent = msg('chip_frames', { n: snap.frameCount || 0 });
+  const menuN = (snap.menus || []).length;
+  const formN = (snap.forms || []).length;
+  const frameN = snap.frameCount || 0;
+  if (els.chipMenus) els.chipMenus.textContent = msg('chip_menus', { n: menuN });
+  if (els.chipForms) els.chipForms.textContent = msg('chip_forms', { n: formN });
+  if (els.chipFrames) els.chipFrames.textContent = msg('chip_frames', { n: frameN });
+  if (els.btnRefreshDom) {
+    els.btnRefreshDom.title = `${msg('btn_refresh_title')} (${msg('chip_menus', { n: menuN })} · ${msg('chip_forms', { n: formN })} · ${msg('chip_frames', { n: frameN })})`;
+  }
 
   if (state.siteIndex?.toolCount) {
     const expiredTag = state.siteIndex.expired ? msg('chip_index_expired_suffix') : '';
-    els.chipIndex.textContent = `${msg('chip_index_count', { n: state.siteIndex.toolCount })}${expiredTag}`;
-  } else {
+    if (els.chipIndex) {
+      els.chipIndex.textContent = `${msg('chip_index_count', { n: state.siteIndex.toolCount })}${expiredTag}`;
+    }
+  } else if (els.chipIndex) {
     els.chipIndex.textContent = msg('chip_index_unscanned');
   }
 }
@@ -606,9 +1126,12 @@ function updateScholarSyncUi() {
   els.scholarToolsHint?.classList.toggle('hidden', isScholar);
 
   if (!isScholar) {
+    els.btnOpenOutputDir?.classList.add('hidden');
     renderDataDrawer();
     return;
   }
+
+  els.btnOpenOutputDir?.classList.toggle('hidden', !state.scholarConnected);
 
   if (!state.scholarConnected) {
     els.scholarSyncBadge.className = 'sync-badge disconnected';
@@ -913,7 +1436,40 @@ async function dispatchWorkspaceToolQuery(promptKey, targetPath) {
   handleSendQuery(msg(promptKey, { path: targetPath }));
 }
 
-async function applyImportSuccess(res) {
+async function openLocalWorkspaceTarget({
+  scope = 'output',
+  relativePath = '',
+  fileUri = '',
+  reveal = false,
+  displayName = '',
+} = {}) {
+  if (!isScholarBackend() || !state.scholarConnected) {
+    showBannerNotice(msg('err_open_requires_scholar'), 4000);
+    return;
+  }
+  const tabId = state.selectedScholarTabId;
+  if (!tabId) {
+    showBannerNotice(msg('err_open_requires_scholar'), 4000);
+    return;
+  }
+  const res = await sendBg({
+    type: 'NAVIS_SCHOLAR_OPEN_WORKSPACE_PATH',
+    settings: state.settings,
+    tabId,
+    scope,
+    relativePath,
+    fileUri,
+    reveal,
+  });
+  if (!res?.ok) {
+    showBannerNotice(msg('err_open_local_failed', { err: res?.error || 'Unknown error' }), 4500);
+    return;
+  }
+  const label = displayName || relativePath || (scope === 'scratch' ? 'scratch/' : 'outputs/');
+  showBannerNotice(msg('notice_opened_local', { name: label }), 3000);
+}
+
+async function applyImportSuccess(res, bgPayload = {}) {
   if (res.createdTab?.id) {
     state.selectedScholarTabId = res.createdTab.id;
     await chrome.storage.local.set({ [SCHOLAR_TAB_KEY]: res.createdTab.id });
@@ -925,10 +1481,21 @@ async function applyImportSuccess(res) {
   updateStatusChips();
   renderDataDrawer();
   await syncWorkspaceFiles({ quiet: true });
-  showBannerNotice(
-    msg('data_imported_notice', { path: res.file?.relative_path || res.file?.filename || '' }),
-    4000
-  );
+  const targetPath = res.file?.relative_path || res.file?.filename || '';
+  if (bgPayload.kind === 'table_all_pages' && Number(res.pagesCaptured || 0) > 1) {
+    showBannerNotice(
+      msg('data_imported_pages_notice', {
+        pages: res.pagesCaptured,
+        rows: res.dataRowCount || res.file?.line_count || 0,
+        path: targetPath,
+      }),
+      5000
+    );
+  } else if (bgPayload.mode === 'append') {
+    showBannerNotice(msg('data_appended_notice', { path: targetPath }), 4000);
+  } else {
+    showBannerNotice(msg('data_imported_notice', { path: targetPath }), 4000);
+  }
 }
 
 async function runWorkspaceImport(btnEl, bgPayload) {
@@ -939,7 +1506,8 @@ async function runWorkspaceImport(btnEl, bgPayload) {
   const origNodes = btnEl ? Array.from(btnEl.childNodes).map((n) => n.cloneNode(true)) : null;
   if (btnEl) {
     btnEl.disabled = true;
-    btnEl.textContent = msg('btn_importing');
+    btnEl.textContent =
+      bgPayload.kind === 'table_all_pages' ? msg('btn_importing_pages') : msg('btn_importing');
   }
   try {
     const res = await sendBg({
@@ -953,7 +1521,7 @@ async function runWorkspaceImport(btnEl, bgPayload) {
       showFriendlyActionError('err_import_failed', res?.error || 'Unknown error');
       return;
     }
-    await applyImportSuccess(res);
+    await applyImportSuccess(res, bgPayload);
   } finally {
     if (btnEl) {
       btnEl.disabled = !isScholarBackend();
@@ -993,77 +1561,194 @@ function renderDataDrawer() {
     els.dataDrawerBody.appendChild(notice);
   }
 
+  const activeTab = state.dataDrawerTab === 'workspace' ? 'workspace' : 'page';
   let matchedTotal = 0;
 
-  // 0. Generated Workspace Outputs (outputs/)
-  const outputFiles = (state.workspaceOutputFiles || []).filter((f) =>
-    matchesFilter(f.relative_path, f.filename, f.format)
-  );
-  if (scholarOn && outputFiles.length > 0) {
-    matchedTotal += outputFiles.length;
-    const outSec = document.createElement('div');
-    outSec.className = 'data-section';
-    outSec.appendChild(
-      createSectionTitle('bar-chart', msg('data_sec_outputs', { n: outputFiles.length }))
-    );
-
-    for (const file of [...outputFiles].reverse()) {
-      const row = document.createElement('div');
-      row.className = 'data-item data-item-output';
-
-      const info = document.createElement('div');
-      info.className = 'data-item-info';
-      const title = document.createElement('div');
-      title.className = 'data-item-title';
-      title.textContent = file.relative_path || '';
-      const meta = document.createElement('div');
-      meta.className = 'data-item-meta';
-      meta.textContent = formatBytesHuman(file.size_bytes);
-      info.appendChild(title);
-      info.appendChild(meta);
-
-      const actions = document.createElement('div');
-      actions.className = 'data-item-actions';
-      if (isPreviewableFile(file)) {
-        const prevBtn = document.createElement('button');
-        prevBtn.className = 'mini-btn';
-        prevBtn.textContent = msg('btn_preview');
-        prevBtn.addEventListener('click', () => openWorkspaceFilePreview(file, 'output'));
-        actions.appendChild(prevBtn);
-      }
-      const saveBtn = document.createElement('button');
-      saveBtn.className = 'mini-btn mini-btn-primary';
-      saveBtn.textContent = msg('btn_save_file');
-      saveBtn.addEventListener('click', () => downloadWorkspaceFile(file, 'output'));
-      actions.appendChild(saveBtn);
-
-      row.appendChild(info);
-      row.appendChild(actions);
-      outSec.appendChild(row);
+  const makeSectionHeaderWithFolder = (iconName, label, scopeName) => {
+    const head = document.createElement('div');
+    head.className = 'data-section-head';
+    head.appendChild(createSectionTitle(iconName, label));
+    if (scholarOn && state.scholarConnected && state.selectedScholarTabId) {
+      const openDirBtn = document.createElement('button');
+      openDirBtn.type = 'button';
+      openDirBtn.className = 'text-btn';
+      openDirBtn.textContent = msg('btn_open_folder');
+      openDirBtn.addEventListener('click', () =>
+        openLocalWorkspaceTarget({
+          scope: scopeName,
+          relativePath: '',
+          displayName: scopeName === 'output' ? 'outputs/' : 'scratch/',
+        })
+      );
+      head.appendChild(openDirBtn);
     }
-    els.dataDrawerBody.appendChild(outSec);
-  }
+    return head;
+  };
 
-  // 1. Imported Workspace Inputs & Scratch Files (scratch/)
   const scratchAll = getMergedScratchFiles();
-  const scratchFiles = scratchAll.filter((f) =>
-    matchesFilter(f.relative_path, f.filename, f.format, f.source_url)
+  const existingScratchPaths = new Set(
+    scratchAll.map((f) => String(f.relative_path || f.filename || '').trim())
   );
-  if (scholarOn && (!q || scratchFiles.length > 0)) {
-    matchedTotal += scratchFiles.length;
-    const wsSec = document.createElement('div');
-    wsSec.className = 'data-section';
-    wsSec.appendChild(
-      createSectionTitle('database', msg('data_sec_workspace', { n: scratchFiles.length }))
-    );
 
-    if (scratchFiles.length === 0) {
-      const emptyWs = document.createElement('div');
-      emptyWs.className = 'data-empty';
-      emptyWs.textContent = msg('data_empty_workspace');
-      wsSec.appendChild(emptyWs);
-    } else {
-      for (const file of [...scratchFiles].reverse()) {
+  // =========================================================================
+  // Tab A: Workspace Files (outputs/ & scratch/)
+  // =========================================================================
+  if (activeTab === 'workspace') {
+    const outputFiles = (state.workspaceOutputFiles || []).filter((f) =>
+      matchesFilter(f.relative_path, f.filename, f.format)
+    );
+    if (scholarOn && outputFiles.length > 0) {
+      matchedTotal += outputFiles.length;
+      const outSec = document.createElement('div');
+      outSec.className = 'data-section';
+      outSec.appendChild(
+        makeSectionHeaderWithFolder('bar-chart', msg('data_sec_outputs', { n: outputFiles.length }), 'output')
+      );
+
+      for (const file of [...outputFiles].reverse()) {
+        const row = document.createElement('div');
+        row.className = 'data-item data-item-output';
+
+        const info = document.createElement('div');
+        info.className = 'data-item-info';
+        const title = document.createElement('div');
+        title.className = 'data-item-title';
+        title.textContent = file.relative_path || '';
+        const meta = document.createElement('div');
+        meta.className = 'data-item-meta';
+        meta.textContent = formatBytesHuman(file.size_bytes);
+        info.appendChild(title);
+        info.appendChild(meta);
+
+        const actions = document.createElement('div');
+        actions.className = 'data-item-actions';
+        if (state.scholarConnected && state.selectedScholarTabId) {
+          const openBtn = document.createElement('button');
+          openBtn.className = 'mini-btn';
+          openBtn.textContent = msg('btn_open_local');
+          openBtn.addEventListener('click', () =>
+            openLocalWorkspaceTarget({
+              scope: 'output',
+              relativePath: file.relative_path || file.filename || '',
+              fileUri: file.file_uri || '',
+              displayName: file.relative_path || file.filename || '',
+            })
+          );
+          actions.appendChild(openBtn);
+        }
+        if (isPreviewableFile(file)) {
+          const prevBtn = document.createElement('button');
+          prevBtn.className = 'mini-btn';
+          prevBtn.textContent = msg('btn_preview');
+          prevBtn.addEventListener('click', () => openWorkspaceFilePreview(file, 'output'));
+          actions.appendChild(prevBtn);
+        }
+        const saveBtn = document.createElement('button');
+        saveBtn.className = 'mini-btn mini-btn-primary';
+        saveBtn.textContent = msg('btn_save_file');
+        saveBtn.addEventListener('click', () => downloadWorkspaceFile(file, 'output'));
+        actions.appendChild(saveBtn);
+
+        row.appendChild(info);
+        row.appendChild(actions);
+        outSec.appendChild(row);
+      }
+      els.dataDrawerBody.appendChild(outSec);
+    }
+
+    const scratchFiles = scratchAll.filter((f) =>
+      matchesFilter(f.relative_path, f.filename, f.format, f.source_url)
+    );
+    if (scholarOn && (!q || scratchFiles.length > 0)) {
+      matchedTotal += scratchFiles.length;
+      const wsSec = document.createElement('div');
+      wsSec.className = 'data-section';
+      wsSec.appendChild(
+        makeSectionHeaderWithFolder('database', msg('data_sec_workspace', { n: scratchFiles.length }), 'scratch')
+      );
+
+      if (scratchFiles.length === 0) {
+        const emptyWs = document.createElement('div');
+        emptyWs.className = 'data-empty';
+        emptyWs.textContent = msg('data_empty_workspace');
+        wsSec.appendChild(emptyWs);
+      } else {
+        for (const file of [...scratchFiles].reverse()) {
+          const row = document.createElement('div');
+          row.className = 'data-item';
+
+          const info = document.createElement('div');
+          info.className = 'data-item-info';
+          const title = document.createElement('div');
+          title.className = 'data-item-title';
+          title.textContent = file.relative_path || file.filename || '';
+          const meta = document.createElement('div');
+          meta.className = 'data-item-meta';
+          const parts = [file.format || inferExtFromFile(file).replace('.', '') || 'file', formatBytesHuman(file.size_bytes)];
+          if (file.line_count != null) parts.push(`${file.line_count} L`);
+          meta.textContent = parts.join(' · ');
+          info.appendChild(title);
+          info.appendChild(meta);
+
+          const targetPath = file.relative_path || file.filename || '';
+          const actions = document.createElement('div');
+          actions.className = 'data-item-actions';
+
+          if (isPreviewableFile(file)) {
+            const prevBtn = document.createElement('button');
+            prevBtn.className = 'mini-btn';
+            prevBtn.textContent = msg('btn_preview');
+            prevBtn.addEventListener('click', () => openWorkspaceFilePreview(file, 'scratch'));
+            actions.appendChild(prevBtn);
+          }
+
+          const pyBtn = document.createElement('button');
+          pyBtn.className = 'mini-btn mini-btn-teal';
+          pyBtn.textContent = msg('btn_analyze_python');
+          pyBtn.addEventListener('click', () =>
+            dispatchWorkspaceToolQuery('prompt_analyze_workspace_file', targetPath)
+          );
+          actions.appendChild(pyBtn);
+
+          if (isPlotCapableFile(file)) {
+            const plotBtn = document.createElement('button');
+            plotBtn.className = 'mini-btn';
+            plotBtn.textContent = msg('btn_plot_python');
+            plotBtn.addEventListener('click', () =>
+              dispatchWorkspaceToolQuery('prompt_plot_workspace_file', targetPath)
+            );
+            actions.appendChild(plotBtn);
+          }
+
+          const saveBtn = document.createElement('button');
+          saveBtn.className = 'mini-btn';
+          saveBtn.textContent = msg('btn_save_file');
+          saveBtn.addEventListener('click', () => downloadWorkspaceFile(file, 'scratch'));
+          actions.appendChild(saveBtn);
+
+          row.appendChild(info);
+          row.appendChild(actions);
+          wsSec.appendChild(row);
+        }
+      }
+      els.dataDrawerBody.appendChild(wsSec);
+    }
+
+    // Active synchronized external read-only grants for this conversation
+    const activeGrants = (state.externalReadGrants || []).filter((g) => {
+      if (state.selectedScholarTabId && g.conversation_id && g.conversation_id !== state.selectedScholarTabId) {
+        return false;
+      }
+      return matchesFilter(g.path, g.name, g.scope);
+    });
+    if (scholarOn && activeGrants.length > 0) {
+      matchedTotal += activeGrants.length;
+      const grantSec = document.createElement('div');
+      grantSec.className = 'data-section';
+      grantSec.appendChild(
+        createSectionTitle('code', msg('data_sec_ext_grants', { n: activeGrants.length }))
+      );
+      for (const g of activeGrants) {
         const row = document.createElement('div');
         row.className = 'data-item';
 
@@ -1071,59 +1756,41 @@ function renderDataDrawer() {
         info.className = 'data-item-info';
         const title = document.createElement('div');
         title.className = 'data-item-title';
-        title.textContent = file.relative_path || file.filename || '';
+        title.textContent = g.path || g.name || '';
         const meta = document.createElement('div');
         meta.className = 'data-item-meta';
-        const parts = [file.format || inferExtFromFile(file).replace('.', '') || 'file', formatBytesHuman(file.size_bytes)];
-        if (file.line_count != null) parts.push(`${file.line_count} L`);
-        meta.textContent = parts.join(' · ');
+        meta.textContent =
+          g.scope === 'session_dir' ? msg('ext_grant_scope_dir') : msg('ext_grant_scope_file');
         info.appendChild(title);
         info.appendChild(meta);
 
-        const targetPath = file.relative_path || file.filename || '';
         const actions = document.createElement('div');
         actions.className = 'data-item-actions';
-
-        if (isPreviewableFile(file)) {
-          const prevBtn = document.createElement('button');
-          prevBtn.className = 'mini-btn';
-          prevBtn.textContent = msg('btn_preview');
-          prevBtn.addEventListener('click', () => openWorkspaceFilePreview(file, 'scratch'));
-          actions.appendChild(prevBtn);
-        }
-
-        const pyBtn = document.createElement('button');
-        pyBtn.className = 'mini-btn mini-btn-teal';
-        pyBtn.textContent = msg('btn_analyze_python');
-        pyBtn.addEventListener('click', () =>
-          dispatchWorkspaceToolQuery('prompt_analyze_workspace_file', targetPath)
-        );
-        actions.appendChild(pyBtn);
-
-        if (isPlotCapableFile(file)) {
-          const plotBtn = document.createElement('button');
-          plotBtn.className = 'mini-btn';
-          plotBtn.textContent = msg('btn_plot_python');
-          plotBtn.addEventListener('click', () =>
-            dispatchWorkspaceToolQuery('prompt_plot_workspace_file', targetPath)
-          );
-          actions.appendChild(plotBtn);
-        }
-
-        const saveBtn = document.createElement('button');
-        saveBtn.className = 'mini-btn';
-        saveBtn.textContent = msg('btn_save_file');
-        saveBtn.addEventListener('click', () => downloadWorkspaceFile(file, 'scratch'));
-        actions.appendChild(saveBtn);
+        const revBtn = document.createElement('button');
+        revBtn.className = 'mini-btn';
+        revBtn.textContent = msg('btn_revoke_grant');
+        revBtn.addEventListener('click', () => handleRevokeExternalReadGrant(g));
+        actions.appendChild(revBtn);
 
         row.appendChild(info);
         row.appendChild(actions);
-        wsSec.appendChild(row);
+        grantSec.appendChild(row);
       }
+      els.dataDrawerBody.appendChild(grantSec);
     }
-    els.dataDrawerBody.appendChild(wsSec);
+
+    if (q && matchedTotal === 0) {
+      const emptyFiltered = document.createElement('div');
+      emptyFiltered.className = 'data-empty';
+      emptyFiltered.textContent = msg('data_empty_filtered');
+      els.dataDrawerBody.appendChild(emptyFiltered);
+    }
+    return;
   }
 
+  // =========================================================================
+  // Tab B: Page Resources (Downloads, Tables & Sequences, Accessions)
+  // =========================================================================
   const snap = state.snapshot;
   const downloads = (snap?.downloads || []).filter((dl) =>
     matchesFilter(dl.label, dl.filename, dl.url, dl.ext)
@@ -1221,9 +1888,29 @@ function renderDataDrawer() {
           : `Table #${(tbl.index ?? 0) + 1}`);
       const meta = document.createElement('div');
       meta.className = 'data-item-meta';
-      meta.textContent = msg('data_table_meta', { rows: tbl.rowCount || 0, cols: tbl.colCount || 0 });
+      const pager = tbl.pagination || {};
+      if (pager.hasPagination && pager.totalPages) {
+        meta.textContent = msg('data_table_pages_meta', {
+          rows: tbl.rowCount || 0,
+          cols: tbl.colCount || 0,
+          cur: pager.currentPage || 1,
+          total: pager.totalPages,
+        });
+      } else if (pager.hasPagination) {
+        meta.textContent = msg('data_table_paginated_meta', {
+          rows: tbl.rowCount || 0,
+          cols: tbl.colCount || 0,
+        });
+      } else {
+        meta.textContent = msg('data_table_meta', { rows: tbl.rowCount || 0, cols: tbl.colCount || 0 });
+      }
       info.appendChild(title);
       info.appendChild(meta);
+
+      const defaultCsvName = `page_table_${(tbl.index ?? 0) + 1}.csv`;
+      const alreadyExists =
+        existingScratchPaths.has(`inputs/${defaultCsvName}`) ||
+        existingScratchPaths.has(defaultCsvName);
 
       const actions = document.createElement('div');
       actions.className = 'data-item-actions';
@@ -1242,6 +1929,44 @@ function renderDataDrawer() {
         });
         actions.appendChild(locBtn);
       }
+
+      if (pager.hasPagination) {
+        const allPagesBtn = document.createElement('button');
+        allPagesBtn.className = 'mini-btn mini-btn-teal';
+        allPagesBtn.textContent = msg('btn_import_all_pages');
+        allPagesBtn.disabled = !scholarOn;
+        allPagesBtn.addEventListener('click', () => {
+          runWorkspaceImport(allPagesBtn, {
+            type: 'NAVIS_EXTRACT_AND_IMPORT',
+            kind: 'table_all_pages',
+            selector: tbl.selector,
+            index: tbl.index,
+            frameId: tbl.frameId ?? 0,
+            filename: `page_table_${(tbl.index ?? 0) + 1}_all.csv`,
+          });
+        });
+        actions.appendChild(allPagesBtn);
+      }
+
+      if (alreadyExists) {
+        const appendBtn = document.createElement('button');
+        appendBtn.className = 'mini-btn';
+        appendBtn.textContent = msg('btn_append_page');
+        appendBtn.disabled = !scholarOn;
+        appendBtn.addEventListener('click', () => {
+          runWorkspaceImport(appendBtn, {
+            type: 'NAVIS_EXTRACT_AND_IMPORT',
+            kind: 'table',
+            mode: 'append',
+            selector: tbl.selector,
+            index: tbl.index,
+            frameId: tbl.frameId ?? 0,
+            filename: defaultCsvName,
+          });
+        });
+        actions.appendChild(appendBtn);
+      }
+
       const impBtn = document.createElement('button');
       impBtn.className = 'mini-btn mini-btn-primary';
       impBtn.textContent = msg('btn_import_workspace');
@@ -1250,10 +1975,11 @@ function renderDataDrawer() {
         runWorkspaceImport(impBtn, {
           type: 'NAVIS_EXTRACT_AND_IMPORT',
           kind: 'table',
+          mode: 'overwrite',
           selector: tbl.selector,
           index: tbl.index,
           frameId: tbl.frameId ?? 0,
-          filename: `page_table_${(tbl.index ?? 0) + 1}.csv`,
+          filename: defaultCsvName,
         });
       });
       actions.appendChild(impBtn);
@@ -1440,11 +2166,158 @@ function renderFulltextBanner() {
   }
 }
 
+function getActivePendingExternalReadItem() {
+  const list = Array.isArray(state.pendingExternalRead) ? state.pendingExternalRead : [];
+  if (list.length === 0) return null;
+  if (state.selectedScholarTabId) {
+    const matched = list.find((it) => it.conversation_id === state.selectedScholarTabId);
+    if (matched) return matched;
+  }
+  return list[0];
+}
+
+function renderExternalReadBanner() {
+  if (!els.externalReadBanner) return;
+  const list = Array.isArray(state.pendingExternalRead) ? state.pendingExternalRead : [];
+  const item = getActivePendingExternalReadItem();
+  if (!item || !isScholarBackend()) {
+    els.externalReadBanner.classList.add('hidden');
+    return;
+  }
+  els.externalReadBanner.classList.remove('hidden');
+  if (els.extReadBadge) {
+    els.extReadBadge.textContent = msg('ext_read_badge', { n: list.length });
+  }
+  if (els.extReadPath) {
+    els.extReadPath.textContent = item.path || item.name || '-';
+  }
+  const isDir = String(item.target_type || '').toLowerCase() === 'directory';
+  const metaParts = [isDir ? msg('ext_read_meta_dir') : msg('ext_read_meta_file')];
+  if (!isDir && Number(item.size_bytes || 0) > 0) {
+    metaParts.push(formatBytesHuman(item.size_bytes));
+  }
+  if (els.extReadMeta) {
+    els.extReadMeta.textContent = metaParts.join(' · ');
+  }
+  if (els.extReadReason) {
+    const r = String(item.reason || '').trim();
+    els.extReadReason.textContent = r ? msg('ext_read_reason', { reason: r }) : '';
+    els.extReadReason.classList.toggle('hidden', !r);
+  }
+  if (els.btnExtReadFile) {
+    els.btnExtReadFile.classList.toggle('hidden', isDir);
+    els.btnExtReadFile.disabled = state.respondingExternalRead;
+  }
+  if (els.btnExtReadOnce) {
+    els.btnExtReadOnce.disabled = state.respondingExternalRead;
+  }
+  if (els.btnExtReadDir) {
+    els.btnExtReadDir.disabled = state.respondingExternalRead;
+  }
+  if (els.btnExtReadDeny) {
+    els.btnExtReadDeny.disabled = state.respondingExternalRead;
+  }
+}
+
+async function pollPendingExternalRead() {
+  if (!state.privacyAccepted || !isScholarBackend()) {
+    if (state.pendingExternalRead.length > 0 || state.externalReadGrants.length > 0) {
+      state.pendingExternalRead = [];
+      state.externalReadGrants = [];
+      renderExternalReadBanner();
+    }
+    return;
+  }
+  try {
+    const res = await sendBg({
+      type: 'NAVIS_EXT_READ_PENDING',
+      settings: state.settings,
+      tabId: null,
+    });
+    if (res?.ok) {
+      if (Array.isArray(res.pending)) {
+        state.pendingExternalRead = res.pending;
+        renderExternalReadBanner();
+      }
+      if (Array.isArray(res.grants)) {
+        const nextVer = Number(res.grants_version ?? -1);
+        const changed = nextVer !== state.externalReadGrantsVersion;
+        state.externalReadGrants = res.grants;
+        state.externalReadGrantsVersion = nextVer;
+        if (changed && els.dataDrawer && !els.dataDrawer.classList.contains('hidden')) {
+          renderDataDrawer();
+        }
+      }
+    }
+  } catch {
+    // quiet on offline polling
+  }
+}
+
+async function handleRespondExternalRead(approved, scope) {
+  const item = getActivePendingExternalReadItem();
+  if (!item || state.respondingExternalRead) return;
+  state.respondingExternalRead = true;
+  renderExternalReadBanner();
+  try {
+    const res = await sendBg({
+      type: 'NAVIS_EXT_READ_RESPOND',
+      settings: state.settings,
+      tabId: item.conversation_id,
+      requestId: item.request_id,
+      approved: Boolean(approved),
+      scope: approved ? scope : 'denied',
+    });
+    if (!res?.ok) {
+      showFriendlyActionError('err_ext_read_failed', res?.error || 'unknown error');
+      return;
+    }
+    const label = item.name || item.path || item.request_id;
+    showBannerNotice(
+      approved
+        ? msg('ext_read_approved_notice', { name: label })
+        : msg('ext_read_denied_notice', { name: label }),
+      4000
+    );
+    await pollPendingExternalRead();
+  } catch (err) {
+    showFriendlyActionError('err_ext_read_failed', err?.message || String(err));
+  } finally {
+    state.respondingExternalRead = false;
+    renderExternalReadBanner();
+  }
+}
+
+async function handleRevokeExternalReadGrant(grant) {
+  if (!grant || !isScholarBackend()) return;
+  const tabId = grant.conversation_id || state.selectedScholarTabId;
+  if (!tabId) return;
+  try {
+    const res = await sendBg({
+      type: 'NAVIS_EXT_READ_REVOKE',
+      settings: state.settings,
+      tabId,
+      grantId: grant.grant_id || null,
+    });
+    if (res?.ok) {
+      showBannerNotice(msg('ext_grant_revoked_notice'), 3500);
+      await pollPendingExternalRead();
+      renderDataDrawer();
+    }
+  } catch {
+    // ignore
+  }
+}
+
 async function pollPendingFulltext() {
   if (!state.privacyAccepted || !isScholarBackend()) {
     if (state.pendingFulltext.length > 0) {
       state.pendingFulltext = [];
       renderFulltextBanner();
+    }
+    if (state.pendingExternalRead.length > 0) {
+      state.pendingExternalRead = [];
+      renderExternalReadBanner();
     }
     return;
   }
@@ -1461,6 +2334,7 @@ async function pollPendingFulltext() {
   } catch {
     // quiet on offline polling
   }
+  await pollPendingExternalRead();
 }
 
 async function handleSubmitCurrentPageFulltext() {
@@ -1588,15 +2462,60 @@ async function handleSkipPendingFulltext() {
 
 async function refreshSnapshot() {
   if (!state.privacyAccepted) return;
+  const binding = getCurrentBinding();
+  if (isConversationBlocked(binding)) {
+    state.snapshot = null;
+    state.lastResolvedTabMeta = null;
+    updateStatusChips();
+    renderTabModeUi();
+    return;
+  }
   const res = await sendBg({ type: 'NAVIS_GET_SNAPSHOT' });
+  if (res?.tabClosed && binding.locked && binding.mode === TAB_MODE_PINNED) {
+    const closedBinding = {
+      ...binding,
+      boundTabId: null,
+      boundTabClosed: true,
+      updatedAt: Date.now(),
+    };
+    await saveCurrentBinding(closedBinding);
+    state.snapshot = null;
+    state.lastResolvedTabMeta = null;
+    updateStatusChips();
+    renderTabModeUi();
+    return;
+  }
+  if (res?.tabId != null) {
+    state.lastResolvedTabMeta = {
+      id: res.tabId,
+      url: res.tabUrl || res.snapshot?.topUrl || '',
+      title: res.tabTitle || res.snapshot?.topTitle || '',
+      windowId: res.tabWindowId ?? state.currentWindowId,
+      active: Boolean(res.tabActive),
+    };
+    if (res.tabActive && (res.tabWindowId == null || res.tabWindowId === state.currentWindowId)) {
+      state.activeBrowserTabId = res.tabId;
+    }
+  }
   if (res.ok) {
     state.snapshot = res.snapshot;
     state.siteIndex = res.siteIndex || null;
     state.guideState = res.guideState || null;
+    if (binding.locked && binding.mode === TAB_MODE_PINNED && state.lastResolvedTabMeta) {
+      const { binding: nextB, changed } = handleTabUpdatedForBinding(
+        binding,
+        state.lastResolvedTabMeta,
+        state.currentWindowId
+      );
+      if (changed) {
+        await saveCurrentBinding(nextB);
+      }
+    }
   } else {
     state.snapshot = null;
   }
   updateStatusChips();
+  renderTabModeUi();
   renderIndexList();
   if (els.dataDrawer && !els.dataDrawer.classList.contains('hidden')) {
     renderDataDrawer();
@@ -1618,6 +2537,7 @@ function readSettingsForm() {
   return {
     ...state.settings,
     backend: els.cfgBackend.value,
+    tabMode: normalizeTabMode(els.cfgTabMode?.value || state.settings?.tabMode || DEFAULT_TAB_MODE),
     scholarBaseUrl: els.cfgScholarUrl.value.trim() || DEFAULT_LLM_SETTINGS.scholarBaseUrl,
     scholarApiKey: els.cfgScholarKey.value.trim(),
     scholarProviderId: '',
@@ -1633,6 +2553,9 @@ function readSettingsForm() {
 
 function populateSettingsForm(cfg) {
   els.cfgBackend.value = cfg.backend || 'scholar_navis';
+  if (els.cfgTabMode) {
+    els.cfgTabMode.value = normalizeTabMode(cfg.tabMode || DEFAULT_TAB_MODE);
+  }
   els.cfgScholarUrl.value = cfg.scholarBaseUrl || DEFAULT_LLM_SETTINGS.scholarBaseUrl;
   els.cfgScholarKey.value = cfg.scholarApiKey || '';
   els.cfgOpenaiUrl.value = cfg.openaiBaseUrl || DEFAULT_LLM_SETTINGS.openaiBaseUrl;
@@ -1645,15 +2568,38 @@ function populateSettingsForm(cfg) {
 }
 
 async function loadSettings() {
+  try {
+    const win = await chrome.windows.getCurrent();
+    state.currentWindowId = win?.id ?? null;
+  } catch {
+    state.currentWindowId = null;
+  }
+  try {
+    const activeTabs = await chrome.tabs.query(
+      state.currentWindowId != null
+        ? { active: true, windowId: state.currentWindowId }
+        : { active: true, currentWindow: true }
+    );
+    if (activeTabs?.[0]?.id != null) {
+      state.activeBrowserTabId = activeTabs[0].id;
+    }
+  } catch {
+    // ignore
+  }
+
+  const standaloneWinKey = getStandaloneHistoryKey();
   const res = await chrome.storage.local.get([
     PRIVACY_ACCEPTED_KEY,
     LANG_KEY,
     SETTINGS_KEY,
     THEME_KEY,
     SCHOLAR_TAB_KEY,
+    SCHOLAR_TAB_BY_WIN_KEY,
+    CONV_BINDINGS_KEY,
     SCHOLAR_LIT_TOOLS_KEY,
     SCHOLAR_OTHER_TOOLS_KEY,
     STANDALONE_HISTORY_KEY,
+    standaloneWinKey,
   ]);
 
   state.privacyAccepted = res[PRIVACY_ACCEPTED_KEY] === true;
@@ -1666,8 +2612,20 @@ async function loadSettings() {
     els.cfgTheme.value = state.theme;
   }
 
-  state.settings = { ...DEFAULT_LLM_SETTINGS, ...(res[SETTINGS_KEY] || {}) };
-  state.selectedScholarTabId = res[SCHOLAR_TAB_KEY] || null;
+  state.settings = {
+    ...DEFAULT_LLM_SETTINGS,
+    ...(res[SETTINGS_KEY] || {}),
+    tabMode: normalizeTabMode(res[SETTINGS_KEY]?.tabMode || DEFAULT_TAB_MODE),
+  };
+  state.convBindings =
+    res[CONV_BINDINGS_KEY] && typeof res[CONV_BINDINGS_KEY] === 'object'
+      ? { ...res[CONV_BINDINGS_KEY] }
+      : {};
+
+  const winTabMap = res[SCHOLAR_TAB_BY_WIN_KEY] || {};
+  const winScopedTab =
+    state.currentWindowId != null ? winTabMap[String(state.currentWindowId)] : null;
+  state.selectedScholarTabId = winScopedTab || res[SCHOLAR_TAB_KEY] || null;
 
   state.useLiteratureTools =
     typeof res[SCHOLAR_LIT_TOOLS_KEY] === 'boolean' ? res[SCHOLAR_LIT_TOOLS_KEY] : false;
@@ -1684,9 +2642,15 @@ async function loadSettings() {
   populateSettingsForm(state.settings);
   applyStaticI18nToDom();
   updateScholarSyncUi();
+  renderTabModeUi();
 
-  if (!isScholarBackend() && Array.isArray(res[STANDALONE_HISTORY_KEY])) {
-    state.history = res[STANDALONE_HISTORY_KEY];
+  const savedStandalone = Array.isArray(res[standaloneWinKey])
+    ? res[standaloneWinKey]
+    : Array.isArray(res[STANDALONE_HISTORY_KEY])
+      ? res[STANDALONE_HISTORY_KEY]
+      : null;
+  if (!isScholarBackend() && Array.isArray(savedStandalone)) {
+    state.history = savedStandalone;
     renderStandaloneHistory();
   }
 }
@@ -1888,8 +2852,20 @@ function createStreamingAssistantCard(initialStatusText = null) {
       statusText.textContent = msg('stream_answering');
     },
     appendChunk(reasoning = '', content = '') {
-      if (reasoning) {
-        accReasoning += reasoning;
+      let cleanReasoning = String(reasoning || '');
+      let extraContent = '';
+      if (cleanReasoning.includes('<error_panel')) {
+        cleanReasoning = cleanReasoning.replace(
+          /<error_panel\s+data=["'][^"']+["']\s*>\s*<\/error_panel>/gi,
+          (match) => {
+            extraContent += `\n\n${match}\n\n`;
+            return '';
+          }
+        );
+        cleanReasoning = cleanReasoning.replace(/<error_panel\b[^>]*$/gi, '');
+      }
+      if (cleanReasoning) {
+        accReasoning += cleanReasoning;
         thinkPanel.classList.remove('hidden');
         thinkBody.textContent = accReasoning;
         thinkBody.scrollTop = thinkBody.scrollHeight;
@@ -1898,8 +2874,9 @@ function createStreamingAssistantCard(initialStatusText = null) {
         }
         statusText.textContent = msg('stream_thinking_deep');
       }
-      if (content) {
-        accContent += content;
+      const mergedContent = `${content || ''}${extraContent}`;
+      if (mergedContent) {
+        accContent += mergedContent;
         if (!userClickedThink && !autoCollapsedThink) {
           thinkPanel.open = false;
           autoCollapsedThink = true;
@@ -2053,18 +3030,25 @@ function appendAssistantPlan(rawPlan, citedSources = [], reasoning = '') {
         const locBtn = document.createElement('button');
         locBtn.className = 'mini-btn';
         locBtn.textContent = msg('btn_locate');
-        locBtn.addEventListener('click', () => {
-          sendBg({
+        locBtn.addEventListener('click', async () => {
+          const hlRes = await sendBg({
             type: 'NAVIS_HIGHLIGHT_SINGLE_STEP',
             step: {
               title: rec.field_label || msg('field_param_fallback'),
+              field_label: rec.field_label || '',
               instruction: rec.reason || msg('field_suggest_instr', { val: displayLabel }),
               selector: rec.selector,
               frame_id: rec.frame_id ?? 0,
               value: rec.recommended_value,
               value_label: displayLabel,
+              target_url: rec.target_url || plan?.recommended_tool?.url || '',
             },
+            stepIndex: 0,
+            totalSteps: 1,
           });
+          if (hlRes?.ok && hlRes.foundTarget === false) {
+            showBannerNotice(msg('notice_locate_not_found'), 3800);
+          }
         });
         btnGroup.appendChild(locBtn);
 
@@ -2076,6 +3060,7 @@ function appendAssistantPlan(rawPlan, citedSources = [], reasoning = '') {
             const res = await sendBg({
               type: 'NAVIS_APPLY_VALUE',
               selector: rec.selector,
+              fieldLabel: rec.field_label || '',
               frameId: rec.frame_id ?? 0,
               value: rec.recommended_value,
               valueLabel: displayLabel,
@@ -2171,13 +3156,16 @@ function appendAssistantPlan(rawPlan, citedSources = [], reasoning = '') {
         const hlBtn = document.createElement('button');
         hlBtn.className = 'mini-btn';
         hlBtn.textContent = msg('btn_highlight_step');
-        hlBtn.addEventListener('click', () => {
-          sendBg({
+        hlBtn.addEventListener('click', async () => {
+          const hlRes = await sendBg({
             type: 'NAVIS_HIGHLIGHT_SINGLE_STEP',
             step,
             stepIndex: idx,
             totalSteps: plan.guide_steps.length,
           });
+          if (hlRes?.ok && hlRes.foundTarget === false) {
+            showBannerNotice(msg('notice_locate_not_found'), 3800);
+          }
         });
         sBtns.appendChild(hlBtn);
       }
@@ -2253,9 +3241,16 @@ function renderSyncedMessages(tabState) {
   }
 
   const msgs = Array.isArray(tabState?.messages) ? tabState.messages : [];
-  const syncKey = `${tabState?.id || ''}:${tabState?.sync_version || 0}:${msgs.length}:${Boolean(
-    tabState?.is_generating
-  )}:${tabState?.web_context?.updatedAt || ''}:${nextImports.length}`;
+  const isRemoteGen = Boolean(tabState?.is_generating);
+  if (state.remoteGenerating !== isRemoteGen) {
+    state.remoteGenerating = isRemoteGen;
+    if (!state.busy) {
+      setSendButtonState(false, msg('btn_send'));
+    }
+  }
+  const syncKey = `${tabState?.id || ''}:${tabState?.sync_version || 0}:${msgs.length}:${isRemoteGen}:${
+    tabState?.web_context?.updatedAt || ''
+  }:${nextImports.length}`;
   if (syncKey === state.lastRenderedSyncKey) {
     return;
   }
@@ -2323,6 +3318,7 @@ async function loadScholarTab(tabId, { activateInGui = false, forceRender = fals
   if (forceRender) {
     state.lastRenderedSyncKey = '';
   }
+  await hydrateBindingFromSavedTabState(res.tabState);
   renderSyncedMessages(res.tabState);
   const wsKey = `${res.tabState.id || ''}:${res.tabState.sync_version || 0}`;
   if (forceRender || wsKey !== state.workspaceSyncKey) {
@@ -2363,11 +3359,14 @@ async function refreshScholarTabs({ autoLoad = true, activateInGui = false } = {
   if (targetId !== state.selectedScholarTabId) {
     state.selectedScholarTabId = targetId;
     state.lastRenderedSyncKey = '';
-    await chrome.storage.local.set({ [SCHOLAR_TAB_KEY]: targetId || '' });
+    await saveSelectedScholarTabForWindow(targetId || '');
+    await verifyActivePinnedBinding();
+    await refreshSnapshot();
   }
 
   renderScholarTabOptions();
   updateScholarSyncUi();
+  renderTabModeUi();
   if (autoLoad && targetId) {
     await loadScholarTab(targetId, { activateInGui });
   }
@@ -2406,6 +3405,13 @@ async function handleSendQuery(overrideQuery = null) {
   const attachedImages = [...(state.attachedImages || [])];
   if (!query && attachedImages.length === 0) return;
 
+  // Enforce Pinned Mode guard before appending user message or dispatching to LLM
+  const activeBinding = await verifyActivePinnedBinding();
+  if (isConversationBlocked(activeBinding)) {
+    showBannerNotice(msg('notice_pinned_tab_closed'), 4000);
+    return;
+  }
+
   if (!overrideQuery) els.userInput.value = '';
   state.attachedImages = [];
   renderImagePreviews();
@@ -2420,8 +3426,17 @@ async function handleSendQuery(overrideQuery = null) {
   try {
     await refreshSnapshot();
 
+    // Re-check in case the pinned tab closed right during snapshot refresh
+    if (isConversationBlocked(getCurrentBinding())) {
+      streamCard.remove();
+      showBannerNotice(msg('notice_pinned_tab_closed'), 4000);
+      return;
+    }
+
+    const initTabMeta = state.lastResolvedTabMeta;
+
     if (isScholarBackend()) {
-      const webContext = buildCurrentWebContext(query);
+      let webContext = buildCurrentWebContext(query);
 
       if (
         !state.selectedScholarTabId ||
@@ -2437,9 +3452,23 @@ async function handleSendQuery(overrideQuery = null) {
           throw new Error(created.error || msg('err_create_sync_tab'));
         }
         state.selectedScholarTabId = created.tab.id;
-        await chrome.storage.local.set({ [SCHOLAR_TAB_KEY]: state.selectedScholarTabId });
+        await saveSelectedScholarTabForWindow(state.selectedScholarTabId);
         await refreshScholarTabs({ autoLoad: false });
       }
+
+      // Lock this Scholar conversation tab to a single mode (Pinned or Follow) on first turn
+      // and persist tabBinding inside web_guide_context so saved chats / .schat archives keep it.
+      let curBinding = getCurrentBinding();
+      if (!curBinding.locked) {
+        curBinding = lockConversationBinding(curBinding, {
+          defaultMode: getDefaultTabMode(),
+          windowId: state.currentWindowId,
+          tab: initTabMeta,
+        });
+        await saveCurrentBinding(curBinding);
+        renderTabModeUi();
+      }
+      webContext = buildCurrentWebContext(query, curBinding);
 
       const streamRes = await sendBgStream(
         {
@@ -2465,7 +3494,18 @@ async function handleSendQuery(overrideQuery = null) {
 
       if (streamRes?.aborted) {
         streamCard.remove();
-        await loadScholarTab(state.selectedScholarTabId, { forceRender: true }).catch(() => {});
+        state.remoteGenerating = false;
+        // Wait briefly for desktop cancel_generation() to finalize bubble & sync state
+        let afterState = await loadScholarTab(state.selectedScholarTabId, { forceRender: true }).catch(
+          () => null
+        );
+        if (afterState?.is_generating) {
+          await new Promise((r) => setTimeout(r, 280));
+          afterState = await loadScholarTab(state.selectedScholarTabId, { forceRender: true }).catch(
+            () => null
+          );
+        }
+        await refreshScholarTabs({ autoLoad: false }).catch(() => {});
         showBannerNotice(msg('notice_generation_stopped'), 2500);
         return;
       }
@@ -2511,6 +3551,17 @@ async function handleSendQuery(overrideQuery = null) {
     // Standalone OpenAI / Gemini mode (local to extension with SSE streaming)
     if (!state.snapshot) {
       throw new Error(msg('err_not_http_dom'));
+    }
+
+    const standaloneBinding = getCurrentBinding();
+    if (!standaloneBinding.locked) {
+      const locked = lockConversationBinding(standaloneBinding, {
+        defaultMode: getDefaultTabMode(),
+        windowId: state.currentWindowId,
+        tab: initTabMeta,
+      });
+      await saveCurrentBinding(locked);
+      renderTabModeUi();
     }
 
     const messages = buildGuideMessages({
@@ -2569,7 +3620,7 @@ async function handleSendQuery(overrideQuery = null) {
           ? plan
           : undefined,
     });
-    await chrome.storage.local.set({ [STANDALONE_HISTORY_KEY]: state.history.slice(-40) });
+    await chrome.storage.local.set({ [getStandaloneHistoryKey()]: state.history.slice(-40) });
     appendAssistantPlan(plan, [], acc.reasoning);
 
     if (plan.guide_steps?.length && plan.guide_steps[0].selector) {
@@ -2602,11 +3653,15 @@ async function acceptPrivacyAndActivate() {
   }
 
   showView('chat');
+  await verifyActivePinnedBinding();
   await refreshSnapshot();
   if (isScholarBackend()) {
     await refreshScholarTabs({ autoLoad: true, activateInGui: false });
+    await verifyActivePinnedBinding();
+    await refreshSnapshot();
     await pollPendingFulltext();
   }
+  renderTabModeUi();
   startPollingLoop();
 }
 
@@ -2715,14 +3770,27 @@ els.scholarTabSelect.addEventListener('change', async () => {
   state.workspaceSyncKey = '';
   closeDataPreview();
   state.lastRenderedSyncKey = '';
+  await saveSelectedScholarTabForWindow(nextId);
+  await verifyActivePinnedBinding();
+  await refreshSnapshot();
   updateStatusChips();
-  await chrome.storage.local.set({ [SCHOLAR_TAB_KEY]: nextId });
+  renderTabModeUi();
   await loadScholarTab(nextId, { activateInGui: true, forceRender: true });
 });
 
-els.btnNewScholarTab.addEventListener('click', async () => {
+async function createNewScholarTabAndSelect() {
   if (!state.privacyAccepted) return;
-  await refreshSnapshot();
+  // Query the current window's active tab directly for the new conversation tab
+  const snap = await sendBg({
+    type: 'NAVIS_GET_SNAPSHOT',
+    pinnedMode: false,
+    targetTabId: null,
+    windowId: state.currentWindowId,
+  });
+  if (snap?.ok) {
+    state.snapshot = snap.snapshot;
+    state.siteIndex = snap.siteIndex || null;
+  }
   const webContext = buildCurrentWebContext();
   const res = await sendBg({
     type: 'NAVIS_SCHOLAR_CREATE_TAB',
@@ -2736,10 +3804,15 @@ els.btnNewScholarTab.addEventListener('click', async () => {
   }
   state.selectedScholarTabId = res.tab.id;
   state.lastRenderedSyncKey = '';
-  await chrome.storage.local.set({ [SCHOLAR_TAB_KEY]: res.tab.id });
+  await saveSelectedScholarTabForWindow(res.tab.id);
+  await saveCurrentBinding(createConversationBinding(getDefaultTabMode(), state.currentWindowId));
+  await refreshSnapshot();
+  renderTabModeUi();
   await refreshScholarTabs({ autoLoad: true, activateInGui: true });
   showBannerNotice(msg('notice_tab_created', { name: res.tab.name }));
-});
+}
+
+els.btnNewScholarTab.addEventListener('click', () => createNewScholarTabAndSelect());
 
 els.btnSyncWebCtx.addEventListener('click', async () => {
   if (!state.privacyAccepted) return;
@@ -2793,6 +3866,30 @@ els.chkScholarOtherTools?.addEventListener('change', async () => {
 
 els.btnDataToggle?.addEventListener('click', () => toggleDrawer('data'));
 els.chipData?.addEventListener('click', () => toggleDrawer('data'));
+els.chipIndex?.addEventListener('click', () => toggleDrawer('index'));
+els.tabDataPage?.addEventListener('click', () => setDataDrawerTab('page'));
+els.tabDataWorkspace?.addEventListener('click', () => setDataDrawerTab('workspace'));
+els.btnOpenOutputDir?.addEventListener('click', () =>
+  openLocalWorkspaceTarget({ scope: 'output', relativePath: '', displayName: 'outputs/' })
+);
+els.chatContainer?.addEventListener('click', (e) => {
+  const link = e.target?.closest?.('a.navis-local-file-link');
+  if (!link) return;
+  e.preventDefault();
+  const fileUri = link.getAttribute('data-file-uri') || '';
+  const wsPath = link.getAttribute('data-workspace-path') || '';
+  const label = (link.textContent || '').trim();
+  if (fileUri) {
+    openLocalWorkspaceTarget({ fileUri, displayName: label });
+  } else if (wsPath) {
+    const isScratch = /^(inputs|scratch)\//i.test(wsPath);
+    openLocalWorkspaceTarget({
+      scope: isScratch ? 'scratch' : 'output',
+      relativePath: wsPath,
+      displayName: label || wsPath,
+    });
+  }
+});
 els.btnCloseData?.addEventListener('click', () => closeAllDrawers());
 els.dataFilterInput?.addEventListener('input', renderDataDrawer);
 els.btnClosePreview?.addEventListener('click', closeDataPreview);
@@ -2858,19 +3955,46 @@ els.btnSaveSettings.addEventListener('click', async () => {
   const nextLang = els.cfgLanguage?.value || state.langPref || 'auto';
   applyTheme(nextTheme);
   state.settings = cfg;
+  // Changing default mode only updates unlocked (unstarted) conversations;
+  // every started conversation keeps its own locked mode.
+  const curKey = getCurrentConvKey();
+  const curBinding = getCurrentBinding();
+  if (!curBinding.locked) {
+    state.convBindings = {
+      ...(state.convBindings || {}),
+      [curKey]: applyDefaultModeToBinding(curBinding, cfg.tabMode),
+    };
+  }
   await chrome.storage.local.set({
     [SETTINGS_KEY]: cfg,
     [THEME_KEY]: state.theme,
+    [CONV_BINDINGS_KEY]: state.convBindings || {},
   });
   await applyLanguage(nextLang, { persist: true, notifyOverlay: true });
   els.settingsStatus.className = 'settings-status ok';
   els.settingsStatus.textContent = msg('status_settings_saved');
   updateScholarSyncUi();
+  renderTabModeUi();
   if (isScholarBackend()) {
     state.lastRenderedSyncKey = '';
     await refreshScholarTabs({ autoLoad: true });
   } else {
     renderStandaloneHistory();
+  }
+  if (!getCurrentBinding().locked) {
+    await refreshSnapshot();
+  }
+});
+
+els.chipTabMode?.addEventListener('click', () => handleReopenPinnedTab());
+els.btnOpenBoundTab?.addEventListener('click', () => handleReopenPinnedTab());
+els.btnReopenPinnedTab?.addEventListener('click', () => handleReopenPinnedTab());
+
+els.btnPinnedNewChat?.addEventListener('click', async () => {
+  if (isScholarBackend()) {
+    await createNewScholarTabAndSelect();
+  } else {
+    els.btnClearChat?.click();
   }
 });
 
@@ -2937,6 +4061,10 @@ if (els.fulltextBanner) {
   });
 }
 els.btnFulltextSkip?.addEventListener('click', () => handleSkipPendingFulltext());
+els.btnExtReadOnce?.addEventListener('click', () => handleRespondExternalRead(true, 'once'));
+els.btnExtReadFile?.addEventListener('click', () => handleRespondExternalRead(true, 'session_file'));
+els.btnExtReadDir?.addEventListener('click', () => handleRespondExternalRead(true, 'session_dir'));
+els.btnExtReadDeny?.addEventListener('click', () => handleRespondExternalRead(false, 'denied'));
 els.btnStopGeneration?.addEventListener('click', () => abortActiveStream());
 els.btnCaptureScreen?.addEventListener('click', () => captureVisibleTabImage());
 els.btnUploadImage?.addEventListener('click', () => els.imageFileInput?.click());
@@ -2984,16 +4112,22 @@ els.btnClearChat.addEventListener('click', async () => {
     state.workspaceOutputFiles = [];
     state.workspaceSyncKey = '';
     closeDataPreview();
+    await saveCurrentBinding(createConversationBinding(getDefaultTabMode(), state.currentWindowId));
+    await refreshSnapshot();
     updateStatusChips();
+    renderTabModeUi();
     renderDataDrawer();
     await refreshScholarTabs({ autoLoad: true });
     return;
   }
 
   state.history = [];
-  await chrome.storage.local.remove(STANDALONE_HISTORY_KEY);
+  await chrome.storage.local.remove([getStandaloneHistoryKey(), STANDALONE_HISTORY_KEY]);
+  await saveCurrentBinding(createConversationBinding(getDefaultTabMode(), state.currentWindowId));
   clearChatMessagesDom();
   els.welcomeCard?.classList.remove('hidden');
+  await refreshSnapshot();
+  renderTabModeUi();
 });
 
 document.querySelectorAll('.prompt-chip').forEach((btn) => {
@@ -3010,7 +4144,22 @@ document.querySelectorAll('.prompt-chip').forEach((btn) => {
 chrome.runtime.onMessage.addListener((msgPayload) => {
   if (!state.privacyAccepted || !msgPayload || typeof msgPayload !== 'object') return;
   if (msgPayload.type === 'NAVIS_GUIDE_STATE_UPDATED') {
-    state.guideState = msgPayload.state;
+    const nextGuide = msgPayload.state;
+    const binding = getCurrentBinding();
+    const myTargetTabId =
+      binding.locked && binding.mode === TAB_MODE_PINNED
+        ? binding.boundTabId
+        : state.activeBrowserTabId;
+    const guideTabIds = Array.isArray(nextGuide?.tabIds) ? nextGuide.tabIds : [];
+    if (
+      nextGuide?.active &&
+      myTargetTabId != null &&
+      guideTabIds.length > 0 &&
+      !guideTabIds.includes(myTargetTabId)
+    ) {
+      return;
+    }
+    state.guideState = nextGuide;
     renderGuideBar();
   } else if (msgPayload.type === 'NAVIS_CRAWL_PROGRESS' && msgPayload.progress) {
     const { fetchedCount, maxPages, indexedCount } = msgPayload.progress;
@@ -3023,14 +4172,107 @@ chrome.runtime.onMessage.addListener((msgPayload) => {
   }
 });
 
-chrome.tabs.onActivated.addListener(() => {
+chrome.tabs.onActivated.addListener((activeInfo) => {
   if (!state.privacyAccepted) return;
-  refreshSnapshot();
-});
-chrome.tabs.onUpdated.addListener((_tabId, changeInfo, tab) => {
-  if (!state.privacyAccepted) return;
-  if (changeInfo.status === 'complete' && tab.active) {
+  // Multi-window isolation: ignore tab switches in other browser windows completely.
+  if (
+    state.currentWindowId != null &&
+    activeInfo?.windowId != null &&
+    Number(activeInfo.windowId) !== Number(state.currentWindowId)
+  ) {
+    return;
+  }
+  state.activeBrowserTabId = activeInfo?.tabId ?? null;
+  const binding = getCurrentBinding();
+  renderTabModeUi();
+  if (
+    shouldRefreshOnTabActivated(binding, {
+      activatedWindowId: activeInfo?.windowId,
+      currentWindowId: state.currentWindowId,
+    })
+  ) {
     refreshSnapshot();
+  }
+});
+
+chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
+  if (!state.privacyAccepted) return;
+  const binding = getCurrentBinding();
+  const { binding: nextB, changed, rebound } = handleTabUpdatedForBinding(
+    binding,
+    tab,
+    state.currentWindowId
+  );
+  if (changed) {
+    await saveCurrentBinding(nextB);
+    renderTabModeUi();
+    if (rebound) {
+      showBannerNotice(msg('notice_pinned_tab_reopened'), 3000);
+      if (changeInfo.status === 'complete') {
+        refreshSnapshot();
+      }
+      return;
+    }
+  }
+  if (
+    changeInfo.status === 'complete' &&
+    shouldRefreshOnTabUpdated(nextB, {
+      tabId,
+      tabWindowId: tab?.windowId,
+      tabActive: Boolean(tab?.active),
+      currentWindowId: state.currentWindowId,
+    })
+  ) {
+    refreshSnapshot();
+  }
+});
+
+chrome.tabs.onRemoved.addListener(async (removedTabId) => {
+  if (!state.privacyAccepted) return;
+  const currentKey = getCurrentConvKey();
+  let anyChanged = false;
+  let activeWasClosed = false;
+  const nextMap = { ...(state.convBindings || {}) };
+  for (const [k, raw] of Object.entries(nextMap)) {
+    const normalized = normalizeBinding(raw, getDefaultTabMode(), state.currentWindowId);
+    const { binding: nextB, changed } = handlePinnedTabRemoved(normalized, removedTabId);
+    if (changed) {
+      nextMap[k] = nextB;
+      anyChanged = true;
+      if (k === currentKey) {
+        activeWasClosed = true;
+      }
+    }
+  }
+  if (anyChanged) {
+    state.convBindings = nextMap;
+    await persistConvBindings();
+  }
+  if (activeWasClosed) {
+    state.snapshot = null;
+    state.lastResolvedTabMeta = null;
+    updateStatusChips();
+    renderTabModeUi();
+    showBannerNotice(msg('notice_pinned_tab_closed'), 4500);
+  }
+});
+
+chrome.storage.onChanged.addListener((changes, areaName) => {
+  if (areaName !== 'local') return;
+  if (changes[SETTINGS_KEY]?.newValue) {
+    state.settings = {
+      ...DEFAULT_LLM_SETTINGS,
+      ...changes[SETTINGS_KEY].newValue,
+      tabMode: normalizeTabMode(changes[SETTINGS_KEY].newValue.tabMode || DEFAULT_TAB_MODE),
+    };
+    const curBinding = getCurrentBinding();
+    if (!curBinding.locked) {
+      state.convBindings = {
+        ...(state.convBindings || {}),
+        [getCurrentConvKey()]: applyDefaultModeToBinding(curBinding, state.settings.tabMode),
+      };
+      renderTabModeUi();
+    }
   }
 });
 
@@ -3051,10 +4293,14 @@ chrome.tabs.onUpdated.addListener((_tabId, changeInfo, tab) => {
     return;
   }
   showView('chat');
+  await verifyActivePinnedBinding();
   await refreshSnapshot();
   if (isScholarBackend()) {
     await refreshScholarTabs({ autoLoad: true, activateInGui: false });
+    await verifyActivePinnedBinding();
+    await refreshSnapshot();
     await pollPendingFulltext();
   }
+  renderTabModeUi();
   startPollingLoop();
 })();

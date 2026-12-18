@@ -309,6 +309,69 @@ test('blocks unsafe XSS links and supports bare URLs', () => {
   assert.ok(root.textContent.includes('click'));
 });
 
+test('tags file:// and workspace relative links with navis-local-file-link for host OS opening', () => {
+  assert.equal(sanitizeHref('outputs/result.csv'), 'outputs/result.csv');
+  assert.equal(sanitizeHref('outputs/../secret.txt'), '');
+
+  const doc = createMockDocument();
+  const root = doc.createElement('div');
+  renderMarkdownSafe(
+    root,
+    'Saved [genes.csv](file:///tmp/scholar_workspace/outputs/tab/genes.csv) and [Open Output Folder](outputs/summary.md).',
+    { doc }
+  );
+  const links = root.querySelectorAll('a');
+  assert.equal(links.length, 2);
+  assert.equal(links[0].className, 'navis-local-file-link');
+  assert.equal(links[0].getAttribute('data-file-uri'), 'file:///tmp/scholar_workspace/outputs/tab/genes.csv');
+  assert.equal(links[1].className, 'navis-local-file-link');
+  assert.equal(links[1].getAttribute('data-workspace-path'), 'outputs/summary.md');
+});
+
+test('decodes <error_panel> base64 markers into localized error cards and hides incomplete streaming tags', () => {
+  const payload = {
+    title: 'Rate Limit Exceeded',
+    body: 'Too many requests were sent in a short time, or your account has reached its rate or quota limit.\n\nHow to fix:\n1. Wait a moment and retry;\n2. Check your API quota, balance, or concurrency limits on the provider dashboard;\n3. Or switch to another model or provider.\n\n{provider_block}',
+    details: 'HTTP 429: quota exhausted for model gemini-2.5-pro',
+    i18n: {
+      title_key: 'Rate Limit Exceeded',
+      body_key:
+        'Too many requests were sent in a short time, or your account has reached its rate or quota limit.\n\nHow to fix:\n1. Wait a moment and retry;\n2. Check your API quota, balance, or concurrency limits on the provider dashboard;\n3. Or switch to another model or provider.\n\n{provider_block}',
+      body_args: {
+        provider_block: {
+          key: 'Provider message: {provider}',
+          args: { provider: 'Quota exceeded' },
+        },
+      },
+    },
+  };
+  const b64 = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64');
+  const marker = `<error_panel data="${b64}"></error_panel>`;
+
+  const doc = createMockDocument();
+  const root = doc.createElement('div');
+  // Duplicate marker + partial streaming tail
+  renderMarkdownSafe(
+    root,
+    `Intro text.\n\n${marker}\n${marker}\n<error_panel data="eyJ0aXRsZSI6`,
+    { doc, lang: 'zh', errorDetailsLabel: '查看技术详情' }
+  );
+
+  const panels = root.querySelectorAll('.md-error-panel');
+  assert.equal(panels.length, 1);
+  assert.ok(panels[0].querySelector('.md-error-panel-title')?.textContent.includes('触发速率限制'));
+  assert.ok(panels[0].querySelector('.md-error-panel-body')?.textContent.includes('短时间内发送了过多请求'));
+  assert.ok(panels[0].querySelector('.md-error-panel-body')?.textContent.includes('服务端返回：Quota exceeded'));
+  assert.equal(panels[0].querySelector('.md-error-details-summary')?.textContent, '查看技术详情');
+  assert.ok(panels[0].querySelector('.md-error-details-pre')?.textContent.includes('HTTP 429'));
+  assert.ok(!root.textContent.includes('eyJ0aXRs'));
+
+  // Standalone cleanSyncedText also strips raw base64
+  const cleaned = cleanSyncedText(`Hello ${marker}`);
+  assert.ok(cleaned.includes('触发速率限制'));
+  assert.ok(!cleaned.includes(b64));
+});
+
 test('cleanSyncedText strips think blocks, desktop citation footer, and unwraps ref:// links safely', () => {
   const cleaned = cleanSyncedText(
     '<think>secret</think><mcp_process>Checking workspace files</mcp_process>\n[mcp_process]trace[/mcp_process]\n' +

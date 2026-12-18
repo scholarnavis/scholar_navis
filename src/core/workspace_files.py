@@ -244,6 +244,93 @@ def file_uri_for(local_path: str) -> str:
     return pathlib.Path(os.path.abspath(local_path)).as_uri()
 
 
+def folder_uri_for(
+    scope: str = SCOPE_OUTPUT,
+    *,
+    tab_name: Any = "",
+    conversation_id: str = "",
+) -> str:
+    """返回指定对话沙盒目录的 ``file://`` URI。"""
+    return file_uri_for(tab_dir(scope, tab_name, conversation_id=conversation_id))
+
+
+def resolve_open_target(
+    scope: str = SCOPE_OUTPUT,
+    relative_path: Any = "",
+    *,
+    tab_name: Any = "",
+    conversation_id: str = "",
+    file_uri: str = "",
+    create_dir: bool = False,
+) -> Tuple[str, bool]:
+    """严格校验待通过系统打开/定位的沙盒目标路径，返回 ``(abs_path, is_dir)``。
+
+    - 传入 ``file_uri`` 时，解码并验证其位于 ``scholar_workspace/outputs`` 或
+      ``scholar_workspace/scratch`` 之内（防任意本机路径执行）；
+    - 未传 ``relative_path`` 时返回当前对话对应的沙盒目录本身；
+    - 否则按 ``resolve_sandbox_path`` 校验单文件。
+    """
+    raw_uri = str(file_uri or "").strip()
+    if raw_uri:
+        from urllib.parse import unquote, urlparse
+
+        parsed = urlparse(raw_uri)
+        if parsed.scheme.lower() != "file":
+            raise SandboxViolationError("Only file:// URIs are accepted for workspace open.")
+        local_path = unquote(parsed.path or "")
+        # Windows file:///C:/... -> C:/...
+        if re.match(r"^/[A-Za-z]:/", local_path):
+            local_path = local_path[1:]
+        elif parsed.netloc and re.match(r"^[A-Za-z]:$", parsed.netloc):
+            local_path = f"{parsed.netloc}{local_path}"
+        if not local_path:
+            raise SandboxViolationError("Empty local path in file:// URI.")
+        cand = os.path.abspath(local_path)
+        allowed_roots = (os.path.abspath(outputs_root()), os.path.abspath(scratch_root()))
+        matched_root = None
+        for r in allowed_roots:
+            if safe_io.ensure_within(r, cand):
+                matched_root = r
+                break
+        if matched_root is None:
+            raise SandboxViolationError("Requested file URI is outside Scholar Navis workspace.")
+        _assert_no_symlink_along(matched_root, cand)
+        if not os.path.exists(cand):
+            raise FileNotFoundError(f"Workspace path does not exist: {os.path.basename(cand)}")
+        return cand, os.path.isdir(cand)
+
+    norm_scope = str(scope or SCOPE_OUTPUT).strip().lower()
+    s_root = scope_root(norm_scope)
+    t_root = tab_dir(norm_scope, tab_name, conversation_id=conversation_id)
+    _assert_no_symlink_along(s_root, t_root)
+
+    rel = str(relative_path or "").strip()
+    if not rel or rel in (".", "/"):
+        if create_dir and not os.path.exists(t_root):
+            os.makedirs(t_root, exist_ok=True)
+            _assert_no_symlink_along(s_root, t_root)
+        if not os.path.isdir(t_root):
+            raise FileNotFoundError(f"Workspace {norm_scope} directory does not exist yet.")
+        return os.path.abspath(t_root), True
+
+    # Strip leading scope prefix if caller passed "outputs/foo.csv" or "scratch/inputs/a.csv"
+    clean_rel = rel.replace("\\", "/").lstrip("/")
+    if norm_scope == SCOPE_OUTPUT and clean_rel.startswith("outputs/"):
+        clean_rel = clean_rel[len("outputs/"):]
+    elif norm_scope == SCOPE_SCRATCH and clean_rel.startswith("scratch/"):
+        clean_rel = clean_rel[len("scratch/"):]
+
+    _, target, _ = resolve_sandbox_path(
+        norm_scope,
+        clean_rel,
+        tab_name=tab_name,
+        conversation_id=conversation_id,
+    )
+    if not os.path.exists(target):
+        raise FileNotFoundError(f"Workspace file not found: {clean_rel}")
+    return target, os.path.isdir(target)
+
+
 def _count_files(root: str) -> int:
     if not os.path.isdir(root):
         return 0
@@ -335,19 +422,54 @@ def _sanitize_import_relative_path(raw_name: Any, subdir: str = "inputs") -> str
     return "/".join(safe_parts)
 
 
+def _merge_appended_bytes(existing: bytes, incoming: bytes, rel_posix: str) -> bytes:
+    """Append incoming bytes to existing bytes, deduplicating identical CSV/TSV headers."""
+    if not existing:
+        return incoming
+    ext = os.path.splitext(rel_posix)[1].lower()
+    if ext in (".csv", ".tsv"):
+        ex_text = existing.decode("utf-8", errors="replace")
+        in_text = incoming.decode("utf-8", errors="replace")
+        ex_lines = ex_text.splitlines()
+        in_lines = in_text.splitlines()
+        if ex_lines and in_lines:
+            # Skip duplicate header row when appending subsequent paginated table pages
+            if ex_lines[0].strip() and ex_lines[0].strip() == in_lines[0].strip():
+                in_lines = in_lines[1:]
+            # Also skip second sub-header row if table had a 2-row header
+            if len(ex_lines) >= 2 and in_lines and ex_lines[1].strip() == in_lines[0].strip():
+                in_lines = in_lines[1:]
+        if not in_lines:
+            return existing
+        sep = "" if ex_text.endswith("\n") else "\n"
+        merged = ex_text + sep + "\n".join(in_lines) + "\n"
+        return merged.encode("utf-8")
+    sep_b = b"" if existing.endswith(b"\n") else b"\n"
+    return existing + sep_b + incoming
+
+
 def import_file(
     relative_path: str,
     content: bytes,
     *,
     scope: str = SCOPE_SCRATCH,
     subdir: str = "inputs",
+    mode: str = "overwrite",
     source_url: str = "",
     content_type: str = "",
     tab_name: Any = "",
     conversation_id: str = "",
 ) -> Dict[str, Any]:
-    """将浏览器抓取/下载的原始数据原子写入对话沙盒（默认 ``scratch/<tab>/inputs/``）。"""
+    """将浏览器抓取/下载的原始数据原子写入对话沙盒（默认 ``scratch/<tab>/inputs/``）。
+
+    支持 ``mode="append"`` 用于翻页表格逐页追加合并（自动跳过重复 CSV/TSV 表头）。
+    """
     norm_scope = str(scope or SCOPE_SCRATCH).strip().lower()
+    norm_mode = str(mode or "overwrite").strip().lower()
+    if norm_mode not in ("overwrite", "append"):
+        raise SandboxViolationError(
+            f"Invalid import mode '{mode}'; expected 'overwrite' or 'append'."
+        )
     if not isinstance(content, (bytes, bytearray)):
         raise SandboxViolationError("Imported content must be bytes.")
     data = bytes(content)
@@ -359,8 +481,6 @@ def import_file(
         )
 
     sanitized_rel = _sanitize_import_relative_path(relative_path, subdir=subdir)
-    sha256_hex = hashlib.sha256(data).hexdigest()
-    sniff = sniff_data_preview(data, sanitized_rel)
 
     with _IO_LOCK:
         t_root, target, rel_posix = resolve_sandbox_path(
@@ -371,31 +491,47 @@ def import_file(
             raise SandboxViolationError(
                 f"File limit ({MAX_FILES_PER_DIR}) reached in {norm_scope} sandbox."
             )
+        final_data = data
+        if norm_mode == "append" and os.path.isfile(target):
+            with open(target, "rb") as f:
+                existing_bytes = f.read()
+            final_data = _merge_appended_bytes(existing_bytes, data, rel_posix)
+            if len(final_data) > MAX_FILE_BYTES:
+                raise SandboxViolationError(
+                    f"Resulting file size ({len(final_data)} bytes) exceeds limit ({MAX_FILE_BYTES} bytes)."
+                )
         os.makedirs(os.path.dirname(target), exist_ok=True)
         _assert_no_symlink_along(t_root, target)
         if not safe_io.ensure_within(t_root, target):
             raise SandboxViolationError("Target escaped sandbox after directory creation.")
-        safe_io.atomic_write_bytes(target, data)
+        safe_io.atomic_write_bytes(target, final_data)
 
+    sha256_hex = hashlib.sha256(final_data).hexdigest()
+    sniff = sniff_data_preview(final_data, sanitized_rel)
     uri = file_uri_for(target)
+    folder_uri = file_uri_for(t_root)
     display_name = os.path.basename(rel_posix)
     logger.info(
-        "Workspace file imported (%s/%s): %s (%d bytes, fmt=%s)",
+        "Workspace file imported (%s/%s, mode=%s): %s (%d bytes, fmt=%s)",
         norm_scope,
         os.path.basename(t_root),
+        norm_mode,
         rel_posix,
-        len(data),
+        len(final_data),
         sniff["format"],
     )
     out: Dict[str, Any] = {
         "status": "success",
         "scope": norm_scope,
+        "mode": norm_mode,
         "tab_folder": os.path.basename(t_root),
         "relative_path": rel_posix,
         "filename": display_name,
         "local_path": target,
         "file_uri": uri,
-        "size_bytes": len(data),
+        "folder_path": t_root,
+        "folder_uri": folder_uri,
+        "size_bytes": len(final_data),
         "sha256": sha256_hex,
         "source_url": str(source_url or "")[:1000],
         "content_type": str(content_type or "")[:120],
@@ -467,6 +603,7 @@ def write_file(
         safe_io.atomic_write_text(target, final_text)
 
     uri = file_uri_for(target)
+    folder_uri = file_uri_for(t_root)
     display_name = os.path.basename(rel_posix)
     logger.info(
         "Workspace file written (%s/%s): %s (%d bytes)",
@@ -483,11 +620,14 @@ def write_file(
         "relative_path": rel_posix,
         "local_path": target,
         "file_uri": uri,
+        "folder_path": t_root,
+        "folder_uri": folder_uri,
         "bytes_written": len(payload_bytes),
         "total_bytes": final_bytes,
     }
     if norm_scope == SCOPE_OUTPUT:
         out["markdown_link"] = f"[{display_name}]({uri})"
+        out["folder_markdown_link"] = f"[outputs/{os.path.basename(t_root)}/]({folder_uri})"
     return out
 
 
@@ -677,8 +817,14 @@ def list_files(
                     entries.append(item)
         listing[sc] = entries
 
+    out_dir = tab_dir(SCOPE_OUTPUT, tab_name, conversation_id=conversation_id)
+    scr_dir = tab_dir(SCOPE_SCRATCH, tab_name, conversation_id=conversation_id)
     return {
         "status": "success",
         "tab_folder": sanitize_tab_dir_name(tab_name, conversation_id=conversation_id),
+        "output_dir": out_dir,
+        "output_dir_uri": file_uri_for(out_dir),
+        "scratch_dir": scr_dir,
+        "scratch_dir_uri": file_uri_for(scr_dir),
         "files": listing,
     }

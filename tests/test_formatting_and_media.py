@@ -46,6 +46,64 @@ class TestFormattingAndMedia(unittest.TestCase):
         caps = media_capabilities("nonexistent-model-xyz-999")
         self.assertIsNone(caps)
 
+    def test_media_capabilities_nano_banana_and_known_media_families(self):
+        banana = media_capabilities("models/gemini-nano-banana-3")
+        self.assertIsNotNone(banana)
+        self.assertTrue(banana["image_output"])
+        self.assertTrue(banana["image_input"])
+        self.assertFalse(banana["video_output"])
+
+        banana_pro = media_capabilities("nano-banana-pro")
+        self.assertIsNotNone(banana_pro)
+        self.assertTrue(banana_pro["image_output"])
+        self.assertTrue(banana_pro["image_input"])
+
+        imagen = media_capabilities("models/imagen-4.0-generate-001")
+        self.assertIsNotNone(imagen)
+        self.assertTrue(imagen["image_output"])
+
+        veo = media_capabilities("models/veo-3.0-generate-001")
+        self.assertIsNotNone(veo)
+        self.assertTrue(veo["video_output"])
+
+    def test_attachment_menu_has_no_removed_kb_action(self):
+        from unittest.mock import patch
+        from PySide6.QtWidgets import QMenu
+        from src.tools.chat_conversation import ChatConversation
+
+        conv = ChatConversation("11223344556677881122334455667788")
+        ui = conv.get_ui_widget()
+        seen_actions = []
+
+        class _StubMenu(QMenu):
+            def exec(self, *args, **kwargs):
+                seen_actions.extend(a.text() for a in self.actions())
+                return None
+
+        try:
+            with patch("src.tools.chat_mixins.attachments.QMenu", _StubMenu):
+                conv.show_attachment_menu()
+
+            self.assertEqual(len(seen_actions), 2)
+        finally:
+            conv.shutdown()
+            ui.deleteLater()
+
+    def test_sidebar_height_fits_all_items_without_scrolling(self):
+        from PySide6.QtWidgets import QListWidget, QListWidgetItem
+        from src.ui.main_window import MainWindow
+
+        dummy = type("DummyWindow", (), {})()
+        dummy.sidebar = QListWidget()
+        for name in ("Chat Assistant", "Global Settings", "System Logs", "About"):
+            dummy.sidebar.addItem(QListWidgetItem(f"  {name}"))
+        try:
+            MainWindow._sync_sidebar_height(dummy)
+            self.assertGreaterEqual(dummy.sidebar.height(), 4 * 56)
+            self.assertEqual(dummy.sidebar.verticalScrollBar().value(), 0)
+        finally:
+            dummy.sidebar.deleteLater()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -276,6 +276,53 @@ class TestBrowserFulltextBridgeAndToolFocus(unittest.TestCase):
         with zipfile.ZipFile(built_path) as zf:
             self.assertIn("sidepanel/sidepanel.js", zf.namelist())
 
+    def test_chat_tool_close_all_tabs_resets_to_single_clean_tab(self):
+        from src.core import chat_session
+        from src.tools.chat_tool import ChatTool
+
+        cleared_ids = []
+        saved_manifests = []
+        with (
+            mock.patch.object(chat_session, "load_manifest", return_value=(None, [])),
+            mock.patch.object(chat_session, "save_manifest", side_effect=lambda *a, **kw: saved_manifests.append((a, kw))),
+            mock.patch.object(chat_session, "clear_tab", side_effect=lambda tid: cleared_ids.append(tid)),
+            mock.patch.object(chat_session, "save_tab"),
+            mock.patch.object(chat_session, "register_flush_hook"),
+        ):
+            tool = ChatTool()
+            widget = tool.get_ui_widget()
+            self.addCleanup(widget.deleteLater)
+            t1 = tool._tabs[0]["id"]
+            t2 = tool.add_tab("CottonGen", activate=False)
+            t3 = tool.add_tab("TAIR Search", activate=False)
+            self.assertEqual(len(tool._tabs), 3)
+            self.assertEqual(tool._tab_bar.count(), 3)
+
+            removed = tool.close_all_tabs(confirm=False)
+            self.assertEqual(removed, 3)
+            self.assertEqual(len(tool._tabs), 1)
+            self.assertEqual(tool._tab_bar.count(), 1)
+            self.assertIn(t2, cleared_ids)
+            self.assertIn(t3, cleared_ids)
+            self.assertIn(t1, cleared_ids)
+
+    def test_first_run_shows_single_unified_welcome_dialog_only_once(self):
+        from src.core.config_manager import ConfigManager
+        from src.ui.main_window import MainWindow
+
+        calls = []
+        mw = MainWindow.__new__(MainWindow)
+        mw.show_welcome_dialog = lambda *, mark_seen=False: (calls.append(mark_seen) or True)
+
+        with mock.patch.dict(
+            ConfigManager().user_settings,
+            {"agreement_accepted": False, "is_first_run": True},
+        ):
+            self.assertTrue(mw.perform_startup_checks())
+            self.assertFalse(mw.show_mandatory_disclaimer())
+            self.assertFalse(mw.check_first_run())
+        self.assertEqual(calls, [True])
+
 
 if __name__ == "__main__":
     unittest.main()

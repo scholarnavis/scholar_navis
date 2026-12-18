@@ -58,6 +58,83 @@ class TestI18n(unittest.TestCase):
                 translated = tr(key)
                 self.assertNotEqual(translated, key, f"Missing zh_CN translation for {key!r}")
 
+    def test_welcome_dialog_and_tabs_strings_localized(self):
+        keys = [
+            "Welcome to Scholar Navis",
+            "Local-First Scientific Research Workbench & Browser Co-Pilot",
+            "Core Capabilities",
+            "OA & Non-OA Full-Text + Evidence Gate:",
+            "Authenticated Browser Co-Pilot & 25 Bio Tools:",
+            "Built-In Python Sandbox & Standard MCP Server:",
+            "Quick Setup & Free API Keys",
+            "Delete All Tabs",
+            "Copy Stdio Config",
+            "Copy HTTP Config",
+            "Main Model:",
+            "Max Context (Input):",
+            "Not configured (set in Global Settings)",
+            "Follow main model provider",
+            "Follow main model",
+        ]
+        with use_language("zh_CN"):
+            for key in keys:
+                translated = tr(key)
+                self.assertNotEqual(translated, key, f"Missing zh_CN translation for {key!r}")
+
+    def test_api_keys_hint_template_localized(self):
+        from src.tools.settings_sections.env_section import EnvSectionMixin
+
+        tmpl = EnvSectionMixin._API_HINT_TEMPLATE
+        with use_language("zh_CN"):
+            zh = tr(tmpl)
+            self.assertNotEqual(zh, tmpl)
+            self.assertIn("NCBI 速率限制", zh)
+            self.assertIn("<b>必须</b>", zh)
+            self.assertNotIn("**必须**", zh)
+            self.assertIn("说明与 API 密钥", zh)
+            self.assertIn("申请 NCBI 密钥", zh)
+            self.assertIn("获取 OpenAlex API 密钥", zh)
+            self.assertIn("申请 S2 密钥", zh)
+
+    def test_unsaved_changes_and_common_dialogs_localized(self):
+        from tests._helpers import ensure_qapp
+        ensure_qapp()
+        from PySide6.QtWidgets import QPushButton
+        from src.ui.components.dialogs.common import UnsavedChangesDialog
+
+        keys = [
+            "Preparing the workspace...",
+            "OK",
+            "Unsaved Modifications",
+            "Revert Changes",
+            "Save Settings",
+            "Changes reverted to the last saved state.",
+            "Export Security",
+            "Encrypted Bundle Detected",
+            "Add Custom Model",
+            "Chat Typography",
+            "Restore Defaults",
+            "Apply",
+            "Discard Changes",
+            "Keep Editing",
+            "Parameters",
+            "Live preview",
+        ]
+        with use_language("zh_CN"):
+            for key in keys:
+                translated = tr(key)
+                self.assertNotEqual(translated, key, f"Missing zh_CN translation for {key!r}")
+
+            dlg = UnsavedChangesDialog(None)
+            try:
+                self.assertEqual(dlg.windowTitle(), "存在未保存的更改")
+                btn_texts = {b.text() for b in dlg.findChildren(QPushButton)}
+                self.assertIn("撤销更改", btn_texts)
+                self.assertIn("保存设置", btn_texts)
+                self.assertIn("关闭", btn_texts)
+            finally:
+                dlg.deleteLater()
+
 
 if __name__ == "__main__":
     unittest.main()

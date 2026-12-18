@@ -464,7 +464,7 @@ class SettingsTool(EnvSectionMixin, McpSectionMixin, LlmSectionMixin,
         self._is_loading = False
 
         if is_undo:
-            ToastManager().show("Changes reverted to the last saved state.", "info")
+            ToastManager().show(tr("Changes reverted to the last saved state."), "info")
             if hasattr(self, '_refresh_mcp_status'):
                 self._refresh_mcp_status()
 

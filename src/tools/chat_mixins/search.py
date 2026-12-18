@@ -33,24 +33,25 @@ class ChatSearchMixin:
     #: 命中滚动入视口时顶端预留的呼吸间距（px）
     _HIT_VIEW_MARGIN = 48
 
-    def setup_chat_search(self, row2_layout, top_bar):
+    def setup_chat_search(self, toolbar_layout, container_layout):
         """创建搜索按钮与搜索条并接线。
 
-        :param row2_layout: 顶栏第 2 行（KB 行），搜索按钮插入到收起按钮之前；
-        :param top_bar: 顶栏纵向布局，搜索条追加在其下（展开时占整行）。
+        :param toolbar_layout: 底部输入区工具栏，搜索按钮插入到「附件」之前；
+        :param container_layout: 对话页主纵向布局，搜索条按需在顶部展开（默认隐藏不占高度）。
         """
-        self.btn_toggle_search = QPushButton(tr(" Search"))
+        self.btn_toggle_search = QPushButton(tr("Search"))
         self.btn_toggle_search.setToolTip("Ctrl+F")
         self.btn_toggle_search.setCursor(Qt.PointingHandCursor)
-        # 与书签按钮一样固定宽度：KB 行没有可拉伸项时不能被布局拉成巨型按钮
         self.btn_toggle_search.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
-        self.btn_toggle_search.clicked.connect(self.open_chat_search)
-        # 插到最后一个控件（收起按钮）之前
-        row2_layout.insertWidget(row2_layout.count() - 1, self.btn_toggle_search)
+        self.btn_toggle_search.clicked.connect(self._toggle_chat_search)
+        # 插到「附件」按钮之前（若尚未找到则插在最左侧）
+        attach_btn = getattr(getattr(self, "input_container", None), "btn_attach", None)
+        insert_idx = toolbar_layout.indexOf(attach_btn) if attach_btn is not None else -1
+        toolbar_layout.insertWidget(insert_idx if insert_idx >= 0 else 0, self.btn_toggle_search)
 
         self.search_bar = SearchBar(placeholder=tr("Search conversation..."))
         self.search_bar.setVisible(False)
-        top_bar.addWidget(self.search_bar)
+        container_layout.insertWidget(0, self.search_bar)
         self.search_bar.sig_search_triggered.connect(self._on_chat_search_text)
         self.search_bar.sig_next.connect(self.chat_find_next)
         self.search_bar.sig_prev.connect(self.chat_find_prev)
@@ -80,17 +81,23 @@ class ChatSearchMixin:
 
     # ---------- 入口 ----------
 
+    def _toggle_chat_search(self):
+        if getattr(self, "search_bar", None) is not None and self.search_bar.isVisible():
+            self.close_chat_search()
+        else:
+            self.open_chat_search()
+
     def open_chat_search(self):
         logger.debug("Chat search opened")
-        self.btn_toggle_search.setVisible(False)
         self.search_bar.open_bar()
+        self._apply_chat_search_theme()
         if self.search_bar.text():
             self._run_chat_search(self.search_bar.text(), keep_index=True)
 
     def close_chat_search(self):
         logger.debug("Chat search closed")
         self.search_bar.close_bar()
-        self.btn_toggle_search.setVisible(True)
+        self._apply_chat_search_theme()
         self._clear_chat_matches()
 
     # ---------- 搜索执行 ----------
@@ -266,16 +273,30 @@ class ChatSearchMixin:
             sb.setValue(target)
 
     def _apply_chat_search_theme(self):
-        """搜索按钮随主题刷新（搜索条样式由 SearchBar 自管理）。"""
+        """搜索按钮随主题刷新（与底部工具栏按钮保持一致；展开搜索条时高亮）。"""
         btn = getattr(self, "btn_toggle_search", None)
         if btn is None:
             return
         tm = ThemeManager()
-        btn.setText(tr(" Search"))
-        btn.setIcon(tm.icon("search", "text_main"))
-        btn.setStyleSheet(f"""
-            QPushButton {{ background-color: {tm.color('btn_bg')}; color: {tm.color('text_main')};
-                           border: 1px solid {tm.color('border')}; padding: 4px 10px;
-                           border-radius: 4px; font-weight: {strong_weight_css()}; }}
-            QPushButton:hover {{ background-color: {tm.color('btn_hover')}; }}
-        """)
+        is_open = getattr(self, "search_bar", None) is not None and self.search_bar.isVisible()
+        btn.setText(tr("Search"))
+        btn.setIcon(tm.icon("search", "accent" if is_open else "text_muted"))
+        if is_open:
+            btn.setStyleSheet(f"""
+                QPushButton {{ background-color: {tm.color('btn_hover')}; color: {tm.color('accent')};
+                               border: 1px solid {tm.color('border')}; border-radius: 4px;
+                               padding: 4px 10px; font-family: {tm.font_family()};
+                               font-size: 13px; text-align: left; }}
+                QPushButton:hover {{ background-color: {tm.color('btn_hover')};
+                                     border: 1px solid {tm.color('accent')}; }}
+            """)
+        else:
+            btn.setStyleSheet(f"""
+                QPushButton {{ background-color: transparent; color: {tm.color('text_muted')};
+                               border: 1px solid transparent; border-radius: 4px;
+                               padding: 4px 10px; font-family: {tm.font_family()};
+                               font-size: 13px; text-align: left; }}
+                QPushButton:hover {{ background-color: {tm.color('btn_hover')};
+                                     border: 1px solid {tm.color('border')};
+                                     color: {tm.color('text_main')}; }}
+            """)

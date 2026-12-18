@@ -1,5 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 import {
   SUPPORTED_LANG_PREFS,
@@ -85,4 +90,19 @@ test('formatFriendlyError turns raw fetch/network/auth/timeout/tab errors into a
   const customErr = formatFriendlyError('当前页面没有选中的文本', { lang: 'zh' });
   assert.equal(customErr.isConnectionError, false);
   assert.equal(customErr.text, '当前页面没有选中的文本');
+});
+
+test('all msg() calls in sidepanel.js and data-i18n* attributes in sidepanel.html exist in zh & en', () => {
+  const js = fs.readFileSync(path.join(__dirname, '../sidepanel/sidepanel.js'), 'utf8');
+  const html = fs.readFileSync(path.join(__dirname, '../sidepanel/sidepanel.html'), 'utf8');
+  const missing = [];
+  for (const m of js.matchAll(/\bmsg\(\s*["']([a-zA-Z0-9_]+)["']/g)) {
+    const key = m[1];
+    if (!(key in TRANSLATIONS.zh) || !(key in TRANSLATIONS.en)) missing.push(`js:${key}`);
+  }
+  for (const m of html.matchAll(/data-i18n(?:-[a-z]+)?=["']([a-zA-Z0-9_]+)["']/g)) {
+    const key = m[1];
+    if (!(key in TRANSLATIONS.zh) || !(key in TRANSLATIONS.en)) missing.push(`html:${key}`);
+  }
+  assert.deepEqual(missing, []);
 });

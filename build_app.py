@@ -382,6 +382,7 @@ def build_frozen_bundle(app_name_safe: str, sys_os: str, build_dir: str) -> None
     submodules_to_collect = [
         "src.ui.components.dialogs",
         "src.tools",
+        "src.core.academic",
         "google.genai",
         # LiteLLM 的 Rust 原生扩展（_native）会在运行时从 Rust 侧动态导入
         # litellm.rust_bridge.host.model_cost 等 host 子模块，静态字节码分析无法发现。
@@ -617,6 +618,48 @@ except Exception:
         sys.exit(1)
 
     print(f"[+] Frozen bundle smoke test passed ({report_text}).")
+
+    # 第二项冒烟体检：验证冻结可执行文件在 --mcp-server 模式下可通过真实 OS stdio 管道
+    # 返回合法 UTF-8 JSON-RPC 2.0 响应（覆盖 Windows --windowed 管道恢复与工具注册）。
+    print("[*] Running frozen MCP stdio smoke test...")
+    mcp_payload = (
+        '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}\n'
+        '{"jsonrpc":"2.0","id":2,"method":"tools/list"}\n'
+    )
+    mcp_res = subprocess.run(
+        [exe_path, "--mcp-server"],
+        input=mcp_payload,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=60,
+        check=False,
+    )
+    mcp_frames = []
+    for raw_line in (mcp_res.stdout or "").splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        try:
+            mcp_frames.append(json.loads(line))
+        except Exception:
+            print("\n[-] Frozen MCP stdio smoke test emitted non-JSON stdout line:", line)
+            sys.exit(1)
+
+    mcp_tools = []
+    if len(mcp_frames) >= 2 and isinstance(mcp_frames[1].get("result"), dict):
+        mcp_tools = mcp_frames[1]["result"].get("tools") or []
+    if mcp_res.returncode != 0 or len(mcp_frames) < 2 or len(mcp_tools) < 25:
+        print("\n[-] Frozen MCP stdio smoke test FAILED! Aborting before packaging/publishing.")
+        print("returncode:", mcp_res.returncode, "frames:", len(mcp_frames), "tools:", len(mcp_tools))
+        if mcp_res.stdout:
+            print("stdout:", mcp_res.stdout[:1000])
+        if mcp_res.stderr:
+            print("stderr:", mcp_res.stderr[:1000])
+        sys.exit(1)
+
+    print(f"[+] Frozen MCP stdio smoke test passed ({len(mcp_tools)} tools exposed).")
 
 
 # --------------------------------------------------------------------------- #

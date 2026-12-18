@@ -222,17 +222,23 @@ class TestScholarNavisMCPServer(unittest.TestCase):
             self.assertEqual(batch_data[1]["id"], 12)
 
     def test_build_client_configs_and_markdown_fulltext_store_linking(self):
-        # 1. Source vs frozen MCP client config generation
+        # 1. Source / Linux source bundle vs frozen (Windows/macOS) MCP client config generation
         src_cfg = mcp_server.build_client_configs(
             host="0.0.0.0",
             port=48600,
             api_key="my-secret",
             frozen=False,
+            executable="/workspace/scholar_navis/.venv/bin/python",
             project_dir="/workspace/scholar_navis",
         )
         self.assertEqual(src_cfg["http_url"], "http://127.0.0.1:48600/mcp")
-        self.assertEqual(src_cfg["stdio"]["mcpServers"]["scholar-navis"]["command"], "uv")
-        self.assertIn("--mcp-server", src_cfg["stdio"]["mcpServers"]["scholar-navis"]["args"])
+        self.assertEqual(
+            src_cfg["stdio"]["mcpServers"]["scholar-navis"],
+            {
+                "command": "/workspace/scholar_navis/.venv/bin/python",
+                "args": ["/workspace/scholar_navis/main.py", "--mcp-server"],
+            },
+        )
         self.assertEqual(
             src_cfg["http"]["mcpServers"]["scholar-navis-http"]["headers"]["Authorization"],
             "Bearer my-secret",
@@ -250,6 +256,15 @@ class TestScholarNavisMCPServer(unittest.TestCase):
             {"command": "/opt/ScholarNavis/ScholarNavis", "args": ["--mcp-server"]},
         )
         self.assertNotIn("headers", frozen_cfg["http"]["mcpServers"]["scholar-navis-http"])
+
+        # 1b. Simulated --windowed frozen build with sys.stderr=None still handles UTF-8 JSON-RPC cleanly
+        stdin_utf8 = io.StringIO('{"jsonrpc":"2.0","id":7,"method":"ping"}\n')
+        stdout_utf8 = io.StringIO()
+        with mock.patch("sys.stderr", None):
+            mcp_server.run_stdio_server(stdin=stdin_utf8, stdout=stdout_utf8)
+        frame = json.loads(stdout_utf8.getvalue().strip())
+        self.assertEqual(frame["id"], 7)
+        self.assertEqual(frame["result"], {})
 
         # 2. Authenticated Markdown full text links & verifies via fulltext_store + MCP reader
         doi = "10.1038/s41477-026-00999-z"

@@ -36,19 +36,17 @@ class ChatBookmarksMixin:
     # ------------------------------------------------------------------ #
     #  初始化
     # ------------------------------------------------------------------ #
-    def setup_bookmark_button(self, row2_layout):
-        """在顶栏第 2 行插入"书签集"按钮（位于搜索按钮之前）。"""
-        self.btn_bookmarks = QPushButton(tr(" Bookmarks"))
+    def setup_bookmark_button(self, toolbar_layout):
+        """在底部输入区工具栏插入「书签」按钮（位于「搜索」与「附件」左侧）。"""
+        self.btn_bookmarks = QPushButton(tr(" Bookmarks").strip())
         self.btn_bookmarks.setToolTip(tr("Show all bookmarks in this conversation"))
         self.btn_bookmarks.setCursor(Qt.PointingHandCursor)
-        # 顶栏里没有可拉伸控件（KB 下拉被隐藏）时，按钮默认会被 QBoxLayout 拉宽
         self.btn_bookmarks.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         self.btn_bookmarks.clicked.connect(self.open_bookmark_set)
 
         anchor = getattr(self, "btn_toggle_search", None)
-        index = row2_layout.indexOf(anchor) if anchor is not None else -1
-        row2_layout.insertWidget(index if index >= 0 else row2_layout.count() - 1,
-                                 self.btn_bookmarks)
+        index = toolbar_layout.indexOf(anchor) if anchor is not None else -1
+        toolbar_layout.insertWidget(index if index >= 0 else 0, self.btn_bookmarks)
         ThemeManager().theme_changed.connect(self._apply_bookmark_button_theme)
         self._apply_bookmark_button_theme()
 
@@ -71,12 +69,16 @@ class ChatBookmarksMixin:
         if btn is None:
             return
         tm = ThemeManager()
-        btn.setIcon(tm.icon("bookmark", "text_main"))
+        btn.setText(tr(" Bookmarks").strip())
+        btn.setIcon(tm.icon("bookmark", "text_muted"))
         btn.setStyleSheet(f"""
-            QPushButton {{ background-color: {tm.color('btn_bg')}; color: {tm.color('text_main')};
-                           border: 1px solid {tm.color('border')}; padding: 4px 10px;
-                           border-radius: 4px; font-weight: {strong_weight_css()}; }}
-            QPushButton:hover {{ background-color: {tm.color('btn_hover')}; }}
+            QPushButton {{ background-color: transparent; color: {tm.color('text_muted')};
+                           border: 1px solid transparent; border-radius: 4px;
+                           padding: 4px 10px; font-family: {tm.font_family()};
+                           font-size: 13px; text-align: left; }}
+            QPushButton:hover {{ background-color: {tm.color('btn_hover')};
+                                 border: 1px solid {tm.color('border')};
+                                 color: {tm.color('text_main')}; }}
         """)
 
     # ------------------------------------------------------------------ #

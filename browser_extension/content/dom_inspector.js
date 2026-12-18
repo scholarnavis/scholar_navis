@@ -21,7 +21,56 @@
       return true;
     }
     const rect = el.getBoundingClientRect();
-    return rect.width === 0 && rect.height === 0;
+    if (rect.width <= 1 && rect.height <= 1) return true;
+    return false;
+  }
+
+  function escapeAttrValue(str) {
+    return String(str || '').replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+  }
+
+  function findCustomControlWrapper(el) {
+    if (!el || el.nodeType !== 1) return null;
+    const next = el.nextElementSibling;
+    if (
+      next &&
+      next.matches(
+        '.select2, .select2-container, .chosen-container, .ts-wrapper, .nice-select, .selectize-control, .choices, .bootstrap-select'
+      ) &&
+      !isElementHidden(next)
+    ) {
+      return next;
+    }
+    if (el.id) {
+      try {
+        const chosen = document.getElementById(`${el.id}_chosen`);
+        if (chosen && !isElementHidden(chosen)) return chosen;
+        const s2 = document
+          .querySelector(`[aria-labelledby="select2-${escapeAttrValue(el.id)}-container"]`)
+          ?.closest('.select2-container');
+        if (s2 && !isElementHidden(s2)) return s2;
+        const lbl = document.querySelector(`label[for="${escapeAttrValue(el.id)}"]`);
+        if (lbl && !isElementHidden(lbl) && el.tagName === 'INPUT') return lbl;
+      } catch {
+        // ignore
+      }
+    }
+    const parentWrap = el.closest(
+      '.bootstrap-select, .choices, .selectize-control, .ts-wrapper, .el-select, .ant-select, .v-select, .multiselect, .custom-control'
+    );
+    if (parentWrap && !isElementHidden(parentWrap)) return parentWrap;
+    if (el.parentElement) {
+      const siblingWrap = el.parentElement.querySelector(
+        ':scope > .select2-container, :scope > .chosen-container, :scope > .ts-wrapper'
+      );
+      if (siblingWrap && !isElementHidden(siblingWrap)) return siblingWrap;
+    }
+    return null;
+  }
+
+  function isControlEffectivelyVisible(el) {
+    if (!isElementHidden(el)) return true;
+    return Boolean(findCustomControlWrapper(el));
   }
 
   function cssEscape(str) {
@@ -49,21 +98,21 @@
     const tag = el.tagName.toLowerCase();
     const nameAttr = el.getAttribute('name');
     if (nameAttr) {
-      const nameSel = `${tag}[name="${cssEscape(nameAttr)}"]`;
+      const nameSel = `${tag}[name="${escapeAttrValue(nameAttr)}"]`;
       if (isUniqueSelector(nameSel)) return nameSel;
     }
 
     const testId = el.getAttribute('data-testid') || el.getAttribute('data-test');
     if (testId) {
-      const testSel = `[data-testid="${cssEscape(testId)}"]`;
+      const attrName = el.hasAttribute('data-testid') ? 'data-testid' : 'data-test';
+      const testSel = `[${attrName}="${escapeAttrValue(testId)}"]`;
       if (isUniqueSelector(testSel)) return testSel;
     }
 
     if (tag === 'a') {
       const href = el.getAttribute('href');
       if (href && href !== '#' && !href.startsWith('javascript:') && href.length < 180) {
-        const safeHref = href.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
-        const hrefSel = `a[href="${safeHref}"]`;
+        const hrefSel = `a[href="${escapeAttrValue(href)}"]`;
         if (isUniqueSelector(hrefSel)) return hrefSel;
       }
     }
@@ -101,7 +150,7 @@
     if (!el) return '';
     if (el.id) {
       try {
-        const lbl = document.querySelector(`label[for="${cssEscape(el.id)}"]`);
+        const lbl = document.querySelector(`label[for="${escapeAttrValue(el.id)}"]`);
         if (lbl) {
           const t = cleanText(lbl.innerText || lbl.textContent);
           if (t) return t;
@@ -153,6 +202,17 @@
       if (lbl) {
         const t = cleanText(lbl.innerText || lbl.textContent);
         if (t && t.length <= 80) return t;
+      }
+    }
+
+    const wrapper = findCustomControlWrapper(el);
+    if (wrapper) {
+      const ph = wrapper.querySelector(
+        '.select2-selection__placeholder, .select2-search__field[placeholder], .chosen-single span'
+      );
+      if (ph) {
+        const t = cleanText(ph.getAttribute?.('placeholder') || ph.textContent, 80);
+        if (t) return t;
       }
     }
 
@@ -297,6 +357,7 @@
     const buttons = [];
 
     rootEl.querySelectorAll('select').forEach((sel) => {
+      if (!isControlEffectivelyVisible(sel)) return;
       const options = Array.from(sel.options || [])
         .slice(0, 80)
         .map((opt) => ({
@@ -323,6 +384,9 @@
     rootEl.querySelectorAll('input, textarea').forEach((inp) => {
       const type = (inp.getAttribute('type') || inp.tagName).toLowerCase();
       if (type === 'hidden') return;
+      // Skip Select2's internal proxy search box inside a .select2-container (already captured via its <select>)
+      if (inp.classList.contains('select2-search__field') && inp.closest('.select2-container')) return;
+      if (!isControlEffectivelyVisible(inp)) return;
       if (type === 'submit' || type === 'button' || type === 'reset') {
         buttons.push({
           text: cleanText(inp.value || inp.getAttribute('aria-label') || type, 60),
@@ -344,6 +408,7 @@
     });
 
     rootEl.querySelectorAll('button').forEach((btn) => {
+      if (isElementHidden(btn)) return;
       const txt = cleanText(
         btn.innerText || btn.textContent || btn.getAttribute('aria-label') || btn.getAttribute('title'),
         60
@@ -389,12 +454,21 @@
     const orphanButtons = [];
 
     document.querySelectorAll('select').forEach((sel) => {
-      if (!coveredElements.has(sel) && !sel.closest('#navis-guide-shadow-host')) {
+      if (
+        !coveredElements.has(sel) &&
+        !sel.closest('#navis-guide-shadow-host') &&
+        isControlEffectivelyVisible(sel)
+      ) {
         orphanSelects.push(sel);
       }
     });
     document.querySelectorAll('input[type="search"], input[type="text"], textarea').forEach((inp) => {
-      if (!coveredElements.has(inp) && !inp.closest('#navis-guide-shadow-host') && !isElementHidden(inp)) {
+      if (
+        !coveredElements.has(inp) &&
+        !inp.closest('#navis-guide-shadow-host') &&
+        !(inp.classList.contains('select2-search__field') && inp.closest('.select2-container')) &&
+        isControlEffectivelyVisible(inp)
+      ) {
         orphanInputs.push(inp);
       }
     });
@@ -542,6 +616,201 @@
     return results;
   }
 
+  function extractTableHeadersAndBody(tbl) {
+    const allRows = Array.from(tbl.querySelectorAll('tr'));
+    if (allRows.length === 0) return { headers: [], bodyRows: [], colCount: 0 };
+
+    // Determine header rows: prefer <thead> rows, else leading rows composed mostly of <th>
+    let headerTrs = Array.from(tbl.querySelectorAll(':scope > thead > tr, thead tr'));
+    if (headerTrs.length === 0) {
+      const firstCells = Array.from(allRows[0].querySelectorAll('th, td'));
+      const thCount = allRows[0].querySelectorAll('th').length;
+      if (firstCells.length > 0 && thCount >= Math.ceil(firstCells.length / 2)) {
+        headerTrs = [allRows[0]];
+      }
+    }
+    const headerRowSet = new Set(headerTrs);
+
+    // Expand multi-row headers with colspan/rowspan into a clean 2D matrix
+    const grid = [];
+    headerTrs.forEach((tr, rIdx) => {
+      if (!grid[rIdx]) grid[rIdx] = [];
+      let col = 0;
+      Array.from(tr.querySelectorAll('th, td')).forEach((cell) => {
+        while (grid[rIdx][col] !== undefined) col += 1;
+        const cs = Math.max(1, parseInt(cell.getAttribute('colspan') || '1', 10) || 1);
+        const rs = Math.max(1, parseInt(cell.getAttribute('rowspan') || '1', 10) || 1);
+        const txt = cleanText(cell.innerText || cell.textContent, 80);
+        for (let dr = 0; dr < rs; dr += 1) {
+          if (!grid[rIdx + dr]) grid[rIdx + dr] = [];
+          for (let dc = 0; dc < cs; dc += 1) {
+            grid[rIdx + dr][col + dc] = txt;
+          }
+        }
+        col += cs;
+      });
+    });
+
+    const headerCols = grid.reduce((m, row) => Math.max(m, row.length), 0);
+    let headers = [];
+    if (headerCols > 0) {
+      for (let c = 0; c < headerCols; c += 1) {
+        const parts = [];
+        for (let r = 0; r < grid.length; r += 1) {
+          const val = (grid[r] && grid[r][c]) ? String(grid[r][c]).trim() : '';
+          if (val && parts[parts.length - 1] !== val) {
+            parts.push(val);
+          }
+        }
+        headers.push(parts.join(' - ') || `col_${c + 1}`);
+      }
+    }
+
+    const tbodyTrs = Array.from(tbl.querySelectorAll(':scope > tbody > tr'));
+    const rawBodyTrs = tbodyTrs.length > 0
+      ? tbodyTrs.filter((tr) => !headerRowSet.has(tr))
+      : allRows.filter((tr) => !headerRowSet.has(tr));
+
+    const bodyRows = [];
+    let maxBodyCols = headerCols;
+    for (const tr of rawBodyTrs) {
+      if (tr.querySelector('.dataTables_empty')) continue;
+      const cells = Array.from(tr.querySelectorAll('th, td')).map((c) =>
+        String(c.innerText || c.textContent || '').replace(/\r?\n/g, ' ').trim()
+      );
+      if (cells.length === 0) continue;
+      maxBodyCols = Math.max(maxBodyCols, cells.length);
+      bodyRows.push(cells);
+    }
+
+    if (headers.length === 0 && maxBodyCols > 0) {
+      headers = Array.from({ length: maxBodyCols }, (_, idx) => `col_${idx + 1}`);
+    }
+    return { headers, bodyRows, colCount: maxBodyCols };
+  }
+
+  function isPagerButtonDisabled(el) {
+    if (!el) return true;
+    if (el.disabled) return true;
+    const ariaDis = String(el.getAttribute('aria-disabled') || '').toLowerCase();
+    if (ariaDis === 'true') return true;
+    if (el.classList?.contains('disabled') || el.classList?.contains('is-disabled')) return true;
+    const parentLi = el.closest?.('li, .paginate_button, .ant-pagination-next, .page-item');
+    if (
+      parentLi &&
+      (parentLi.classList?.contains('disabled') ||
+        parentLi.classList?.contains('ant-pagination-disabled') ||
+        parentLi.classList?.contains('is-disabled') ||
+        String(parentLi.getAttribute('aria-disabled') || '').toLowerCase() === 'true')
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  function findTablePagination(tbl) {
+    const empty = { hasPagination: false, currentPage: 1, totalPages: null, hasNext: false, nextEl: null };
+    if (!tbl) return empty;
+
+    const scopes = [];
+    const wrapper = tbl.closest(
+      '.dataTables_wrapper, .bootstrap-table, .fixed-table-container, .table-responsive, .ant-table-wrapper, .el-table, .card, .panel, section, form'
+    );
+    if (wrapper) scopes.push(wrapper);
+    if (tbl.parentElement && tbl.parentElement !== wrapper) scopes.push(tbl.parentElement);
+    if (tbl.parentElement?.parentElement) scopes.push(tbl.parentElement.parentElement);
+
+    let pagerRoot = null;
+    const pagerSel =
+      '.dataTables_paginate, .pagination, [role="navigation"], .ant-pagination, .el-pagination, .pager, .fixed-table-pagination, [class*="paginate"], [class*="pagination"]';
+    for (const sc of scopes) {
+      const found = sc.querySelector(pagerSel);
+      if (found && !isElementHidden(found)) {
+        pagerRoot = found;
+        break;
+      }
+    }
+    if (!pagerRoot) {
+      // Check immediate following siblings of table or its wrapper
+      let sib = (wrapper || tbl).nextElementSibling;
+      for (let hops = 0; sib && hops < 4; hops += 1) {
+        if (sib.matches?.(pagerSel) || sib.querySelector?.(pagerSel)) {
+          const cand = sib.matches?.(pagerSel) ? sib : sib.querySelector(pagerSel);
+          if (cand && !isElementHidden(cand)) {
+            pagerRoot = cand;
+            break;
+          }
+        }
+        sib = sib.nextElementSibling;
+      }
+    }
+    if (!pagerRoot) return empty;
+
+    // Locate Next button inside pagerRoot
+    let nextEl =
+      pagerRoot.querySelector('.paginate_button.next a, .paginate_button.next') ||
+      pagerRoot.querySelector('a[rel="next"], button[rel="next"]') ||
+      pagerRoot.querySelector('.ant-pagination-next button, .ant-pagination-next') ||
+      pagerRoot.querySelector('.btn-next') ||
+      pagerRoot.querySelector('li.next a, li.next button, li.page-next a, li.page-next button') ||
+      null;
+
+    if (!nextEl) {
+      const candidates = Array.from(pagerRoot.querySelectorAll('a, button, li, span[role="button"]'));
+      for (const cand of candidates) {
+        if (isElementHidden(cand)) continue;
+        const txt = cleanText(cand.innerText || cand.textContent || cand.getAttribute('aria-label') || '', 30);
+        if (/^(next|next\s*page|下一页|下页|›|»|>)$/i.test(txt)) {
+          nextEl = cand.tagName === 'LI' ? (cand.querySelector('a, button') || cand) : cand;
+          break;
+        }
+      }
+    }
+
+    // Parse current page & total pages
+    let currentPage = 1;
+    let totalPages = null;
+    const activeEl = pagerRoot.querySelector(
+      '.current, .active, [aria-current="page"], .ant-pagination-item-active, .is-active'
+    );
+    if (activeEl) {
+      const m = String(activeEl.innerText || activeEl.textContent || '').match(/\d+/);
+      if (m) currentPage = parseInt(m[0], 10) || 1;
+    }
+
+    const nums = [];
+    pagerRoot.querySelectorAll('a, button, li').forEach((item) => {
+      const t = cleanText(item.innerText || item.textContent || '', 12);
+      if (/^\d{1,5}$/.test(t)) nums.push(parseInt(t, 10));
+    });
+    if (nums.length > 0) {
+      totalPages = Math.max(...nums);
+    }
+    // Check DataTables info text e.g. "Showing 1 to 100 of 160 entries"
+    const infoScope = wrapper || pagerRoot.parentElement;
+    if (infoScope) {
+      const infoText = cleanText(
+        infoScope.querySelector('.dataTables_info, .pagination-info, .page-info')?.innerText || '',
+        160
+      );
+      const dtMatch = infoText.match(/(\d[\d,]*)\s*(?:to|-)\s*(\d[\d,]*)\s*(?:of|\/)\s*(\d[\d,]*)/i);
+      if (dtMatch) {
+        const start = parseInt(dtMatch[1].replace(/,/g, ''), 10);
+        const end = parseInt(dtMatch[2].replace(/,/g, ''), 10);
+        const total = parseInt(dtMatch[3].replace(/,/g, ''), 10);
+        const pageSize = Math.max(1, end - start + 1);
+        if (total > 0 && pageSize > 0) {
+          const estPages = Math.ceil(total / pageSize);
+          if (!totalPages || estPages > totalPages) totalPages = estPages;
+        }
+      }
+    }
+
+    const hasNext = Boolean(nextEl && !isPagerButtonDisabled(nextEl));
+    const hasPagination = Boolean(nextEl || (totalPages && totalPages > 1) || nums.length > 1);
+    return { hasPagination, currentPage, totalPages, hasNext, nextEl };
+  }
+
   function extractTables() {
     const tables = [];
     const list = Array.from(document.querySelectorAll('table'));
@@ -551,50 +820,199 @@
       const rows = Array.from(tbl.querySelectorAll('tr'));
       if (rows.length < 2) return;
 
-      const parsedRows = rows.slice(0, 6).map((tr) =>
-        Array.from(tr.querySelectorAll('th, td')).map((cell) =>
-          cleanText(cell.innerText || cell.textContent, 60)
-        )
-      );
-      const maxCols = parsedRows.reduce((m, r) => Math.max(m, r.length), 0);
-      if (maxCols < 2) return;
+      const { headers, bodyRows, colCount } = extractTableHeadersAndBody(tbl);
+      if (colCount < 2) return;
 
-      const firstIsHeader = rows[0].querySelectorAll('th').length >= Math.ceil(maxCols / 2);
-      const headers = firstIsHeader ? parsedRows[0] : parsedRows[0].map((_, c) => `col_${c + 1}`);
-      const previewRows = firstIsHeader ? parsedRows.slice(1, 5) : parsedRows.slice(0, 4);
+      const previewRows = bodyRows.slice(0, 4).map((r) => r.map((c) => cleanText(c, 60)));
       const captionEl = tbl.querySelector('caption');
       const caption = cleanText(captionEl?.innerText || tbl.getAttribute('aria-label') || '', 90);
+      const pager = findTablePagination(tbl);
 
       tables.push({
         index: idx,
         selector: buildUniqueSelector(tbl),
         caption,
         headers,
-        rowCount: rows.length,
-        colCount: maxCols,
+        rowCount: bodyRows.length || rows.length,
+        colCount,
         previewRows,
+        pagination: {
+          hasPagination: pager.hasPagination,
+          currentPage: pager.currentPage,
+          totalPages: pager.totalPages,
+          hasNext: pager.hasNext,
+        },
       });
     });
     return tables;
   }
 
-  function serializeTableAsCsv(tableEl, maxRows = 5000) {
-    if (!tableEl) return null;
-    const rows = Array.from(tableEl.querySelectorAll('tr')).slice(0, maxRows);
-    const csvCell = (val) => {
-      const s = String(val ?? '').replace(/\r?\n/g, ' ').trim();
-      if (/[",\n]/.test(s)) return `"${s.replaceAll('"', '""')}"`;
-      return s;
-    };
+  function csvCell(val) {
+    const s = String(val ?? '').replace(/\r?\n/g, ' ').trim();
+    if (/[",\n]/.test(s)) return `"${s.replaceAll('"', '""')}"`;
+    return s;
+  }
+
+  function serializeRowsToCsv(headers, bodyRows, maxRows = 20000) {
     const lines = [];
-    let colCount = 0;
-    for (const tr of rows) {
-      const cells = Array.from(tr.querySelectorAll('th, td')).map((c) => c.innerText || c.textContent || '');
-      if (cells.length === 0) continue;
+    let colCount = headers.length;
+    if (headers.length > 0) {
+      lines.push(headers.map(csvCell).join(','));
+    }
+    const capped = bodyRows.slice(0, maxRows);
+    for (const cells of capped) {
+      if (!cells || cells.length === 0) continue;
       colCount = Math.max(colCount, cells.length);
       lines.push(cells.map(csvCell).join(','));
     }
-    return { csvText: lines.join('\n'), rowCount: lines.length, colCount };
+    return {
+      csvText: lines.join('\n'),
+      rowCount: lines.length,
+      dataRowCount: capped.length,
+      colCount,
+    };
+  }
+
+  function serializeTableAsCsv(tableEl, maxRows = 5000) {
+    if (!tableEl) return null;
+    const { headers, bodyRows } = extractTableHeadersAndBody(tableEl);
+    if (headers.length === 0 && bodyRows.length === 0) return null;
+    return serializeRowsToCsv(headers, bodyRows, maxRows);
+  }
+
+  function computeRowsFingerprint(bodyRows) {
+    if (!bodyRows || bodyRows.length === 0) return 'empty';
+    const head = bodyRows.slice(0, 2).map((r) => r.join('|')).join('\n');
+    const tail = bodyRows[bodyRows.length - 1].join('|');
+    return `${bodyRows.length}::${head}::${tail}`;
+  }
+
+  function waitForTableContentChange(resolveTableFn, prevFp, timeoutMs = 7000) {
+    return new Promise((resolve) => {
+      let done = false;
+      const finish = (changed) => {
+        if (done) return;
+        done = true;
+        clearInterval(pollTimer);
+        clearTimeout(timeoutTimer);
+        if (obs) obs.disconnect();
+        resolve(changed);
+      };
+
+      const check = () => {
+        const tbl = resolveTableFn();
+        if (!tbl) return false;
+        const { bodyRows } = extractTableHeadersAndBody(tbl);
+        const fp = computeRowsFingerprint(bodyRows);
+        if (fp !== prevFp && bodyRows.length > 0) {
+          // Small settle window for multi-row DOM batch inserts
+          setTimeout(() => finish(true), 180);
+          return true;
+        }
+        return false;
+      };
+
+      let obs = null;
+      try {
+        const initialTbl = resolveTableFn();
+        const obsRoot = initialTbl?.parentElement || document.body;
+        if (obsRoot && typeof MutationObserver !== 'undefined') {
+          obs = new MutationObserver(() => { check(); });
+          obs.observe(obsRoot, { childList: true, subtree: true, characterData: true });
+        }
+      } catch {
+        // fallback to polling only
+      }
+
+      const pollTimer = setInterval(() => { check(); }, 180);
+      const timeoutTimer = setTimeout(() => finish(false), timeoutMs);
+    });
+  }
+
+  let cancelMultiPageCapture = false;
+
+  async function extractTableAllPages({ selector, index, maxPages = 30, maxRows = 20000 }) {
+    cancelMultiPageCapture = false;
+    const resolveTbl = () => {
+      let el = selector ? document.querySelector(selector) : null;
+      if (!el && Number.isInteger(index)) {
+        el = document.querySelectorAll('table')[index] || null;
+      }
+      return el;
+    };
+
+    let tbl = resolveTbl();
+    if (!tbl) {
+      return { ok: false, error: 'Target table not found on page.' };
+    }
+
+    const first = extractTableHeadersAndBody(tbl);
+    const headers = first.headers;
+    const allRows = [];
+    const seenFps = new Set();
+    let pagesCaptured = 0;
+    let truncatedByLimit = false;
+
+    const addPageRows = (rows) => {
+      const fp = computeRowsFingerprint(rows);
+      if (rows.length === 0 || seenFps.has(fp)) return false;
+      seenFps.add(fp);
+      for (const r of rows) {
+        if (allRows.length >= maxRows) {
+          truncatedByLimit = true;
+          break;
+        }
+        allRows.push(r);
+      }
+      pagesCaptured += 1;
+      return fp;
+    };
+
+    let lastFp = addPageRows(first.bodyRows);
+    if (!lastFp) {
+      return { ok: false, error: 'Table contains no extractable rows.' };
+    }
+
+    const safeMaxPages = Math.max(1, Math.min(50, Number(maxPages) || 30));
+
+    while (!cancelMultiPageCapture && pagesCaptured < safeMaxPages && !truncatedByLimit) {
+      tbl = resolveTbl();
+      if (!tbl) break;
+      const pager = findTablePagination(tbl);
+      if (!pager.hasNext || !pager.nextEl) break;
+
+      try {
+        pager.nextEl.click();
+      } catch {
+        break;
+      }
+
+      const changed = await waitForTableContentChange(resolveTbl, lastFp, 7000);
+      if (!changed || cancelMultiPageCapture) break;
+
+      tbl = resolveTbl();
+      if (!tbl) break;
+      const nextData = extractTableHeadersAndBody(tbl);
+      const nextFp = addPageRows(nextData.bodyRows);
+      if (!nextFp) break;
+      lastFp = nextFp;
+    }
+
+    if (pagesCaptured >= safeMaxPages) {
+      tbl = resolveTbl();
+      if (tbl && findTablePagination(tbl).hasNext) {
+        truncatedByLimit = true;
+      }
+    }
+
+    const serialized = serializeRowsToCsv(headers, allRows, maxRows);
+    return {
+      ok: true,
+      ...serialized,
+      pagesCaptured,
+      truncatedByLimit,
+      cancelled: cancelMultiPageCapture,
+    };
   }
 
   function extractSequenceBlocks() {
@@ -714,6 +1132,34 @@
         sendResponse({ ok: false, error: err?.message || String(err) });
       }
       return false;
+    }
+    if (msg.type === 'NAVIS_CANCEL_TABLE_CAPTURE') {
+      cancelMultiPageCapture = true;
+      sendResponse({ ok: true });
+      return false;
+    }
+    if (msg.type === 'NAVIS_EXTRACT_TABLE_ALL_PAGES') {
+      extractTableAllPages({
+        selector: msg.selector,
+        index: msg.index,
+        maxPages: msg.maxPages || 30,
+        maxRows: msg.maxRows || 20000,
+      })
+        .then((res) => {
+          if (!res?.ok) {
+            sendResponse(res || { ok: false, error: 'Multi-page capture failed.' });
+            return;
+          }
+          const baseName = msg.filename || `page_table_${(msg.index ?? 0) + 1}_all.csv`;
+          sendResponse({
+            ...res,
+            filename: baseName,
+          });
+        })
+        .catch((err) => {
+          sendResponse({ ok: false, error: err?.message || String(err) });
+        });
+      return true;
     }
     if (msg.type === 'NAVIS_EXTRACT_TABLE') {
       try {
