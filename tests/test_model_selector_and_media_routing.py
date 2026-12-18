@@ -317,6 +317,12 @@ class TestSettingsLlmMediaLayout(unittest.TestCase):
                 self.assertEqual(h.combo_video_gen_preset.currentData(), "")
                 self.assertEqual(h.combo_video_gen_model.currentData(), "")
 
+                # Media capability summary annotates all 3 roles (explicit + follow main model)
+                media_summary = h.lbl_media_caps.text()
+                self.assertIn("Image Gen: models/gemini-nano-banana-3 (supports image output)", media_summary)
+                self.assertIn("Video Gen: models/gemini-2.5-pro (Follow main model · ", media_summary)
+                self.assertIn("Vision Fallback: models/gemini-2.5-pro (Follow main model · ", media_summary)
+
                 collected = h._collect_media_settings()
                 self.assertEqual(collected["image_gen_llm_id"], "")
                 self.assertEqual(collected["image_gen_model_name"], "models/gemini-nano-banana-3")

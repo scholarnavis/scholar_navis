@@ -878,7 +878,7 @@ class LlmSectionMixin:
         self._is_updating_vision_ui = False
 
     def _refresh_media_caps_summary(self):
-        """为已选的多模态 / 生图 / 生视频模型给出紧凑的能力校验提示。"""
+        """为图像生成 / 视频生成 / 识图回退三个槽位给出紧凑的能力校验提示（含跟随主模型状态）。"""
         label = getattr(self, "lbl_media_caps", None)
         if label is None:
             return
@@ -894,63 +894,82 @@ class LlmSectionMixin:
         warn = tm.color("warning")
         lines = []
         active_pid = self._get_active_llm_id()
+        main_model = self._current_real_model_name()
+        if not main_model and active_pid:
+            active_conf = self._provider_conf_by_id(active_pid)
+            main_model = str((active_conf or {}).get("model_name") or "").strip()
+
+        role_meta = {
+            "image_gen": (
+                tr("Image Gen"),
+                "image_output",
+                tr("supports image output"),
+                tr("does not support image output"),
+            ),
+            "video_gen": (
+                tr("Video Gen"),
+                "video_output",
+                tr("supports video output"),
+                tr("does not support video output"),
+            ),
+            "vision": (
+                tr("Vision Fallback"),
+                "image_input",
+                tr("supports image input"),
+                tr("does not support image input"),
+            ),
+        }
+
+        follow_tag = tr("Follow main model")
+        unknown_text = tr("unknown capability")
+
         for spec in _MEDIA_ROLE_SPECS:
             preset_combo = getattr(self, spec["preset_attr"], None)
             model_combo = getattr(self, spec["model_attr"], None)
             if preset_combo is None or model_combo is None:
                 continue
+            role = spec["role"]
+            meta = role_meta.get(role)
+            if not meta:
+                continue
+            title_raw, cap_key, ok_text, bad_text = meta
+            title = _html.escape(title_raw)
+
             pid = str(preset_combo.currentData() or "").strip()
             model = str(model_combo.currentData() or "").strip()
-            if not model and pid and pid != active_pid:
-                conf = self._provider_conf_by_id(pid)
-                model = str((conf or {}).get("model_name") or "").strip()
+            following_main = False
             if not model:
+                if pid and pid != active_pid:
+                    conf = self._provider_conf_by_id(pid)
+                    model = str((conf or {}).get("model_name") or "").strip()
+                else:
+                    following_main = True
+                    model = main_model
+
+            if not model:
+                lines.append(
+                    f"<span style='color:{muted}'>{title}: "
+                    f"{_html.escape(follow_tag)}</span>"
+                )
                 continue
+
             safe_model = _html.escape(model)
             caps = media_capabilities(model)
-            role = spec["role"]
-            if role == "vision":
-                title = _html.escape(tr("Vision Fallback"))
-                if caps is None:
-                    lines.append(
-                        f"<span style='color:{muted}'>{title}: {safe_model} "
-                        f"({_html.escape(tr('unknown capability'))})</span>")
-                elif caps.get("image_input"):
-                    lines.append(
-                        f"<span style='color:{muted}'>{title}: {safe_model} "
-                        f"({_html.escape(tr('supports image input'))})</span>")
-                else:
-                    lines.append(
-                        f"<span style='color:{warn}'>{title}: {safe_model} "
-                        f"({_html.escape(tr('does not support image input'))})</span>")
-            elif role == "image_gen":
-                title = _html.escape(tr("Image Gen"))
-                if caps is None:
-                    lines.append(
-                        f"<span style='color:{muted}'>{title}: {safe_model} "
-                        f"({_html.escape(tr('unknown capability'))})</span>")
-                elif caps.get("image_output"):
-                    lines.append(
-                        f"<span style='color:{muted}'>{title}: {safe_model} "
-                        f"({_html.escape(tr('supports image output'))})</span>")
-                else:
-                    lines.append(
-                        f"<span style='color:{warn}'>{title}: {safe_model} "
-                        f"({_html.escape(tr('does not support image output'))})</span>")
-            elif role == "video_gen":
-                title = _html.escape(tr("Video Gen"))
-                if caps is None:
-                    lines.append(
-                        f"<span style='color:{muted}'>{title}: {safe_model} "
-                        f"({_html.escape(tr('unknown capability'))})</span>")
-                elif caps.get("video_output"):
-                    lines.append(
-                        f"<span style='color:{muted}'>{title}: {safe_model} "
-                        f"({_html.escape(tr('supports video output'))})</span>")
-                else:
-                    lines.append(
-                        f"<span style='color:{warn}'>{title}: {safe_model} "
-                        f"({_html.escape(tr('does not support video output'))})</span>")
+            if caps is None:
+                status_text = unknown_text
+                color = muted
+            elif caps.get(cap_key):
+                status_text = ok_text
+                color = muted
+            else:
+                status_text = bad_text
+                color = warn
+
+            detail = f"{follow_tag} · {status_text}" if following_main else status_text
+            lines.append(
+                f"<span style='color:{color}'>{title}: {safe_model} "
+                f"({_html.escape(detail)})</span>"
+            )
 
         if lines:
             label.setText("<br>".join(lines))
@@ -1135,6 +1154,8 @@ class LlmSectionMixin:
         )
         caps_html = capability_summary_html(model)
         label.setText(f"{limits_line}<br>{caps_html}")
+        if hasattr(self, "lbl_media_caps"):
+            self._refresh_media_caps_summary()
 
     def _update_current_model_marker(self, real_name, mode):
         self.combo_llm_model.blockSignals(True)
