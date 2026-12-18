@@ -1381,17 +1381,68 @@ function parseTableAlignments(sepLine) {
   });
 }
 
+const DIFF_CODE_LANGS = new Set(['diff', 'patch', 'udiff', 'unified']);
+
+function classifyDiffLine(line) {
+  if (
+    line.startsWith('diff --git ') ||
+    line.startsWith('index ') ||
+    line.startsWith('new file mode') ||
+    line.startsWith('deleted file mode') ||
+    line.startsWith('\\ No newline')
+  ) {
+    return 'meta';
+  }
+  if (line.startsWith('--- ') || line.startsWith('+++ ')) return 'file';
+  if (line.startsWith('@@') && (line.indexOf('@@', 2) !== -1 || line.startsWith('@@ '))) return 'hunk';
+  if (line.startsWith('-') && !line.startsWith('---')) return 'del';
+  if (line.startsWith('+') && !line.startsWith('+++')) return 'add';
+  return 'ctx';
+}
+
 function createCodeBlockNode(codeText, lang, doc, options) {
+  const normLang = String(lang || '').trim().toLowerCase();
+  const isDiff = DIFF_CODE_LANGS.has(normLang);
+
   const wrap = doc.createElement('div');
-  wrap.className = 'md-code-block-wrap';
+  wrap.className = isDiff ? 'md-code-block-wrap md-code-diff-wrap' : 'md-code-block-wrap';
 
   const header = doc.createElement('div');
   header.className = 'md-code-header';
 
+  const leftGroup = doc.createElement('div');
+  leftGroup.className = 'md-code-header-left';
+
   const langSpan = doc.createElement('span');
   langSpan.className = 'md-code-lang';
   langSpan.textContent = lang || 'code';
-  header.appendChild(langSpan);
+  leftGroup.appendChild(langSpan);
+
+  let diffLines = null;
+  if (isDiff) {
+    diffLines = String(codeText || '').split(/\r?\n/);
+    let added = 0;
+    let removed = 0;
+    for (const ln of diffLines) {
+      const k = classifyDiffLine(ln);
+      if (k === 'add') added += 1;
+      else if (k === 'del') removed += 1;
+    }
+    if (added || removed) {
+      const stats = doc.createElement('span');
+      stats.className = 'md-diff-stats';
+      const addEl = doc.createElement('span');
+      addEl.className = 'md-diff-stat-add';
+      addEl.textContent = `+${added}`;
+      const delEl = doc.createElement('span');
+      delEl.className = 'md-diff-stat-del';
+      delEl.textContent = `-${removed}`;
+      stats.appendChild(addEl);
+      stats.appendChild(delEl);
+      leftGroup.appendChild(stats);
+    }
+  }
+  header.appendChild(leftGroup);
 
   const copyLabel = options?.copyLabel || 'Copy';
   const copiedLabel = options?.copiedLabel || 'Copied';
@@ -1427,12 +1478,22 @@ function createCodeBlockNode(codeText, lang, doc, options) {
   wrap.appendChild(header);
 
   const pre = doc.createElement('pre');
-  pre.className = 'md-code-block';
+  pre.className = isDiff ? 'md-code-block md-code-diff' : 'md-code-block';
   const code = doc.createElement('code');
   if (lang) {
-    code.className = `language-${lang.toLowerCase()}`;
+    code.className = `language-${normLang}`;
   }
-  code.textContent = codeText;
+  if (isDiff && diffLines) {
+    for (const ln of diffLines) {
+      const kind = classifyDiffLine(ln);
+      const row = doc.createElement('span');
+      row.className = `md-diff-line md-diff-${kind}`;
+      row.textContent = ln.length ? ln : ' ';
+      code.appendChild(row);
+    }
+  } else {
+    code.textContent = codeText;
+  }
   pre.appendChild(code);
   wrap.appendChild(pre);
 

@@ -265,6 +265,98 @@ class TestWorkspaceSandbox(unittest.TestCase):
                 recovered = rt._build_workspace_outputs_footer("")
                 self.assertIn("# 趋同基因分析报告", recovered)
 
+    def test_edit_workspace_file_supports_edits_and_unified_diff_atomically(self):
+        import json
+        from src.core.agent.runtime import AgentRuntime
+        from src.core.agent.tool_pool import ALWAYS_TOOL_KEYS
+
+        self.assertIn("edit_workspace_file", ALWAYS_TOOL_KEYS)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with (
+                patch.object(workspace_files, "BASE_DIR", tmp),
+                patch("src.core.BASE_DIR", tmp),
+            ):
+                orig = (
+                    "# Experiment Protocol\n\n"
+                    "Sample size: 24 plants.\n"
+                    "Camera axis: parallel to blue light.\n"
+                    "Endpoint: day 14.\n"
+                )
+                workspace_files.write_file(
+                    "protocol.md", orig, scope="output", tab_name="DiffEditTab"
+                )
+
+                # 1) Targeted search/replace edits
+                r1 = workspace_files.edit_file(
+                    "protocol.md",
+                    edits=[
+                        {
+                            "old_text": "Sample size: 24 plants.",
+                            "new_text": "Sample size: 98 plants (P0a=68, P0b=30).",
+                        }
+                    ],
+                    scope="output",
+                    tab_name="DiffEditTab",
+                )
+                self.assertEqual(r1["status"], "success")
+                self.assertEqual(r1["edits_applied"], 1)
+                after1 = workspace_files.read_file(
+                    "protocol.md", scope="output", tab_name="DiffEditTab"
+                )["content"]
+                self.assertIn("98 plants (P0a=68, P0b=30)", after1)
+                self.assertIn("Camera axis: parallel to blue light.", after1)
+
+                # 2) Unified diff patch via AgentRuntime._handle_edit_workspace_file
+                rt = AgentRuntime(
+                    main_llm=None,
+                    skill_manager=None,
+                    mcp_manager=None,
+                    planner=None,
+                    tab_name="DiffEditTab",
+                    conversation_id="diff-edit-tab",
+                )
+                diff_patch = (
+                    "--- a/protocol.md\n"
+                    "+++ b/protocol.md\n"
+                    "@@ -3,3 +3,4 @@\n"
+                    " Sample size: 98 plants (P0a=68, P0b=30).\n"
+                    "-Camera axis: parallel to blue light.\n"
+                    "+Camera axis: 90 degrees orthogonal to blue light.\n"
+                    "+Added 940 nm IR backlight.\n"
+                    " Endpoint: day 14.\n"
+                )
+                raw_res = rt._handle_edit_workspace_file(
+                    {"relative_path": "protocol.md", "unified_diff": diff_patch, "scope": "output"}
+                )
+                res = json.loads(raw_res)
+                self.assertEqual(res["status"], "success")
+                self.assertEqual(res["lines_added"], 2)
+                self.assertEqual(res["lines_removed"], 1)
+                # Tool response must stay compact and NOT echo the entire document back
+                self.assertNotIn("Experiment Protocol", raw_res)
+
+                after2 = workspace_files.read_file(
+                    "protocol.md", scope="output", tab_name="DiffEditTab"
+                )["content"]
+                self.assertIn("90 degrees orthogonal to blue light.", after2)
+                self.assertIn("Added 940 nm IR backlight.", after2)
+                self.assertNotIn("parallel to blue light.", after2)
+
+                # 3) Atomic failure: non-matching edit must preserve file unchanged
+                raw_fail = rt._handle_edit_workspace_file(
+                    {
+                        "relative_path": "protocol.md",
+                        "edits": [{"old_text": "NONEXISTENT TEXT", "new_text": "X"}],
+                        "scope": "output",
+                    }
+                )
+                self.assertEqual(json.loads(raw_fail)["status"], "error")
+                after3 = workspace_files.read_file(
+                    "protocol.md", scope="output", tab_name="DiffEditTab"
+                )["content"]
+                self.assertEqual(after3, after2)
+
 
 if __name__ == "__main__":
     unittest.main()

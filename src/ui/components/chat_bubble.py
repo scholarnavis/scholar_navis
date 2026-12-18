@@ -1,4 +1,5 @@
 import hashlib
+import html
 import logging
 import math
 import os
@@ -832,11 +833,12 @@ class OverflowBlock(QScrollArea):
 
 
 class CodeBlockWidget(QFrame):
-    """代码块容器：顶部语言标识 + 复制按钮（仅复制代码正文）+ 下方独立滚动区。"""
+    """代码块容器：顶部语言标识 +（diff 时）变更统计徽标 + 复制按钮 + 下方独立滚动区。"""
 
     def __init__(self, max_height=None, parent=None):
         super().__init__(parent)
         self._block_kind = "code"
+        self._raw_code_text = None
         self.setObjectName("CodeBlockContainer")
         self.setFrameShape(QFrame.NoFrame)
 
@@ -848,11 +850,18 @@ class CodeBlockWidget(QFrame):
         self.header.setObjectName("CodeBlockHeader")
         header_layout = QHBoxLayout(self.header)
         header_layout.setContentsMargins(10, 4, 8, 4)
-        header_layout.setSpacing(6)
+        header_layout.setSpacing(8)
 
         self.lbl_lang = QLabel("text", self.header)
         self.lbl_lang.setObjectName("CodeBlockLang")
         header_layout.addWidget(self.lbl_lang)
+
+        self.lbl_diff_stats = QLabel("", self.header)
+        self.lbl_diff_stats.setObjectName("CodeBlockDiffStats")
+        self.lbl_diff_stats.setTextFormat(Qt.RichText)
+        self.lbl_diff_stats.setVisible(False)
+        header_layout.addWidget(self.lbl_diff_stats)
+
         header_layout.addStretch(1)
 
         self.btn_copy = QPushButton(tr("Copy"), self.header)
@@ -884,18 +893,75 @@ class CodeBlockWidget(QFrame):
     def browser(self):
         return self.scroll_area.browser
 
-    def set_content(self, html: str):
-        m = re.search(r'<code\b[^>]*class=["\'][^"\']*\blanguage-([a-zA-Z0-9_+-]+)', str(html or ""), re.IGNORECASE)
+    @staticmethod
+    def _extract_raw_code(block_html: str) -> str:
+        """从 ``<pre ...><code ...>...</code></pre>`` 提取原始未转义代码正文。"""
+        text = str(block_html or "")
+        m = re.search(r"<code\b[^>]*>(.*?)</code>", text, re.IGNORECASE | re.DOTALL)
+        inner = m.group(1) if m else text
+        inner = re.sub(r"<br\s*/?>", "\n", inner, flags=re.IGNORECASE)
+        inner = re.sub(r"<[^>]+>", "", inner)
+        return html.unescape(inner).strip("\r\n")
+
+    def set_content(self, block_html: str):
+        from src.ui.components.diff_renderer import (
+            diff_stats,
+            is_diff_language,
+            render_diff_html,
+        )
+
+        m = re.search(
+            r'<code\b[^>]*class=["\'][^"\']*\blanguage-([a-zA-Z0-9_+-]+)',
+            str(block_html or ""),
+            re.IGNORECASE,
+        )
         lang = m.group(1).lower() if m else "text"
         self.lbl_lang.setText(lang)
-        self.scroll_area.set_content(html)
 
-    def sync_layout(self):
-        self.scroll_area.sync_layout()
+        if is_diff_language(lang):
+            raw = self._extract_raw_code(block_html)
+            self._raw_code_text = raw
+            added, removed, _hunks = diff_stats(raw)
+            tm = ThemeManager()
+            is_dark = tm.current_theme == "dark"
+            add_c = "#4ade80" if is_dark else "#1a7f37"
+            del_c = "#f87171" if is_dark else "#cf222e"
+            if added or removed:
+                self.lbl_diff_stats.setText(
+                    f"<span style='color:{add_c}; font-weight:600;'>+{added}</span>"
+                    f"&nbsp;&nbsp;"
+                    f"<span style='color:{del_c}; font-weight:600;'>-{removed}</span>"
+                )
+                self.lbl_diff_stats.setVisible(True)
+            else:
+                self.lbl_diff_stats.setVisible(False)
+
+            diff_html = render_diff_html(
+                raw,
+                show_line_numbers=False,
+                wrap_lines=True,
+                compact=True,
+            )
+            self.scroll_area._wrap = True
+            self.scroll_area._set_wrap_mode(True)
+            self.scroll_area.set_content(diff_html or block_html)
+        else:
+            self._raw_code_text = None
+            self.lbl_diff_stats.setVisible(False)
+            self.scroll_area._wrap = False
+            self.scroll_area._set_wrap_mode(False)
+            self.scroll_area.set_content(block_html)
+
+    def sync_layout(self, force: bool = False):
+        self.scroll_area.sync_layout(force=force)
 
     def _copy_code_only(self):
-        """仅复制代码块正文（不包含顶部语言名称）。"""
-        text = self.scroll_area.browser.toPlainText()
+        """仅复制代码块正文（不包含顶部语言名称与 diff 行号/装饰）。"""
+        text = (
+            self._raw_code_text
+            if self._raw_code_text is not None
+            else self.scroll_area.browser.toPlainText()
+        )
         cb = QGuiApplication.clipboard()
         if cb is not None:
             cb.setText(text)

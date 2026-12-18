@@ -198,6 +198,99 @@ class TestViewers(unittest.TestCase):
             finally:
                 viewer.close()
 
+    def test_diff_viewer_mode_narrow_margins_and_responsive_image_scaling(self):
+        from PySide6.QtGui import QImage, QColor
+        from src.core.file_types import DIFF_EXTS, TEXT_VIEWER_EXTS
+        from src.ui.components.chat_bubble import CodeBlockWidget
+        from src.ui.components.diff_renderer import diff_stats, render_diff_html
+
+        self.assertIn("diff", TEXT_VIEWER_EXTS)
+        self.assertIn("patch", TEXT_VIEWER_EXTS)
+        self.assertIn("diff", DIFF_EXTS)
+        self.assertEqual(InternalTextViewer._resolve_render_mode("diff", "changes.diff"), "diff")
+        self.assertEqual(InternalTextViewer._resolve_render_mode("patch", "fix.patch"), "diff")
+
+        sample_diff = (
+            "--- a/protocol.md\n"
+            "+++ b/protocol.md\n"
+            "@@ -1,3 +1,4 @@\n"
+            " # Protocol\n"
+            "-Sample size: 24 plants.\n"
+            "+Sample size: 98 plants (split into P0a and P0b).\n"
+            "+Added micro-dot marking.\n"
+        )
+        added, removed, hunks = diff_stats(sample_diff)
+        self.assertEqual((added, removed, hunks), (2, 1, 1))
+        diff_html = render_diff_html(sample_diff, show_line_numbers=True, wrap_lines=True)
+        self.assertIn("protocol.md", diff_html)
+        self.assertIn("<table", diff_html)
+
+        # CodeBlockWidget: diff badge + wrap + raw copy + sync_layout(force=True) compatibility
+        cb = CodeBlockWidget()
+        try:
+            cb.set_content(f'<pre><code class="language-diff">{sample_diff}</code></pre>')
+            self.assertEqual(cb.lbl_lang.text(), "diff")
+            self.assertIn("+2", cb.lbl_diff_stats.text())
+            self.assertIn("-1", cb.lbl_diff_stats.text())
+            self.assertEqual(cb._raw_code_text.strip(), sample_diff.strip())
+            cb.sync_layout(force=True)
+        finally:
+            cb.deleteLater()
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            # 1) .diff file opens in Diff View and toggles cleanly to Raw Text
+            diff_path = os.path.join(tmpdir, "plan.diff")
+            with open(diff_path, "w", encoding="utf-8") as f:
+                f.write(sample_diff)
+
+            # 2) Markdown file with oversized 2400x1200 image + Word narrow margins
+            big_img_path = os.path.join(tmpdir, "wide_figure.png")
+            img = QImage(2400, 1200, QImage.Format_RGB32)
+            img.fill(QColor("#336699"))
+            self.assertTrue(img.save(big_img_path, "PNG"))
+
+            md_path = os.path.join(tmpdir, "report.md")
+            with open(md_path, "w", encoding="utf-8") as f:
+                f.write("# 实验方案\n\n![广角成像示意图](wide_figure.png)\n")
+
+            viewer = InternalTextViewer()
+            viewer.resize(860, 700)
+            try:
+                viewer.load_document(diff_path, display_name="plan.diff")
+                viewer.hide()
+                self.assertTrue(viewer._is_diff_file)
+                self.assertTrue(viewer._showing_diff_rendered)
+                self.assertIn("plan.diff", viewer.text_browser.toPlainText())
+                viewer._toggle_table_raw_view()
+                self.assertFalse(viewer._showing_diff_rendered)
+                viewer._toggle_table_raw_view()
+                self.assertTrue(viewer._showing_diff_rendered)
+
+                viewer.load_document(md_path, display_name="report.md")
+                viewer.hide()
+                root_fmt = viewer.text_browser.document().rootFrame().frameFormat()
+                self.assertGreaterEqual(root_fmt.leftMargin(), 18.0)
+                self.assertGreaterEqual(root_fmt.rightMargin(), 18.0)
+                self.assertGreaterEqual(root_fmt.topMargin(), 20.0)
+
+                # Oversized 2400px image must be scaled down to fit inside page margins
+                max_w = viewer.text_browser.max_image_width()
+                found_widths = []
+                blk = viewer.text_browser.document().begin()
+                while blk.isValid():
+                    it = blk.begin()
+                    while not it.atEnd():
+                        frag = it.fragment()
+                        if frag.isValid() and frag.charFormat().isImageFormat():
+                            found_widths.append(frag.charFormat().toImageFormat().width())
+                        it += 1
+                    blk = blk.next()
+                self.assertEqual(len(found_widths), 1)
+                self.assertLessEqual(found_widths[0], max_w + 1.0)
+                self.assertGreater(found_widths[0], 100.0)
+            finally:
+                viewer.close()
+
 
 if __name__ == "__main__":
     unittest.main()

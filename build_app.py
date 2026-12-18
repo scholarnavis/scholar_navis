@@ -53,6 +53,7 @@ SOURCE_BUNDLE_PATHS = (
     ENTRY_POINT,
     "src",
     "Assets",       # 图标 / JS / 纹理，运行期按包根解析
+    "browser_extension",  # Chrome / Edge MV3 扩展源码（支持离线本地加载）
     "plugins",      # 内置插件样例
     "docs",         # README 里的相对图片引用（不在包里会变成死链）
     "pyproject.toml",
@@ -466,6 +467,22 @@ def build_frozen_bundle(app_name_safe: str, sys_os: str, build_dir: str) -> None
 
     # --add-data 的分隔符是平台相关的：Windows 为 ';'，POSIX 为 ':'。
     cmd.append(f"--add-data=Assets{os.pathsep}Assets")
+    # 随包带上纯净的 browser_extension/ 目录（剔除 tests/ 与商店文档），供离线/内网环境本地加载
+    try:
+        from build_support.pack_extension import EXT_DIR as _EXT_DIR, collect_extension_files
+        if _EXT_DIR.is_dir():
+            staged_ext = os.path.join(build_dir, "browser_extension")
+            if os.path.exists(staged_ext):
+                shutil.rmtree(staged_ext)
+            for _src in collect_extension_files(_EXT_DIR):
+                _rel = _src.relative_to(_EXT_DIR)
+                _dst = os.path.join(staged_ext, str(_rel))
+                os.makedirs(os.path.dirname(_dst), exist_ok=True)
+                shutil.copy2(_src, _dst)
+            cmd.append(f"--add-data={staged_ext}{os.pathsep}browser_extension")
+            print(f"[*] Bundled browser_extension for offline install -> {staged_ext}")
+    except Exception as e:
+        print(f"[!] browser_extension bundling skipped: {e}")
     # 开发者模式"获取全文"自检的内置付费墙样例（src/core/data，纯数据目录、不含代码）。
     # 冻结产物不经过源码树，必须显式带上，否则分发后没有 RSS 订阅就测不了取全文。
     fulltext_data_dir = os.path.join("src", "core", "data")

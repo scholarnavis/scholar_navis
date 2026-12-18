@@ -1947,5 +1947,42 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
             "当前有未保存的聊天气泡排版更改。\n确定要关闭面板并放弃这些更改吗？",
         "Keep Editing": "继续编辑",
         "Discard Changes": "放弃更改",
+        # ---- Browser Extension Store & Offline Installation ----
+        "Browser Extension:": "浏览器扩展：",
+        "Install for Chrome": "安装 Chrome 扩展",
+        "Install for Edge": "安装 Edge 扩展",
+        "Local / Offline Install": "本地 / 离线安装",
+        "Open Chrome Web Store in Chrome so you can review permissions and click Install":
+            "在 Chrome 中打开 Chrome 应用商店页面，由您查看权限并手动点击安装",
+        "Open Microsoft Edge Add-ons in Edge so you can review permissions and click Get":
+            "在 Edge 中打开 Microsoft Edge 加载项商店页面，由您查看权限并手动点击获取",
+        "Open local browser_extension folder and step-by-step Developer Mode instructions":
+            "打开本地 browser_extension 目录并查看开发者模式离线加载步骤",
+        "Opens the official Chrome Web Store or Microsoft Edge Add-ons page in your browser — you review permissions and manually click Install to authorize.":
+            "点击后将在浏览器中打开官方 Chrome 应用商店 / Microsoft Edge 加载项页面，由您审阅权限并手动点击安装授权。",
+        "Chrome Web Store": "Chrome 应用商店",
+        "Microsoft Edge Add-ons": "Microsoft Edge 加载项商店",
+        "Opened {store} — review permissions and click Install in your browser to authorize.":
+            "已打开 {store} — 请在浏览器中审阅权限并手动点击安装完成授权。",
+        "Could not open {store}: {error}": "无法打开 {store}：{error}",
+        "Install Browser Extension": "安装浏览器扩展",
+        "{store} listing is not linked yet (awaiting store review / ID configuration).\nYou can install immediately from the local extension folder below or download the release package from GitHub.":
+            "尚未关联 {store} 上架链接（等待商店审核通过并填入扩展 ID）。\n您可立即通过下方本地扩展目录加载安装，或前往 GitHub Releases 下载安装包。",
+        "Manual Installation Steps ({browser}):": "{browser} 手动加载步骤：",
+        "Open {url} in {browser} and enable Developer mode.":
+            "在 {browser} 中打开 {url} 并开启右上角「开发者模式」。",
+        "Click Load unpacked and select the local browser_extension folder below.":
+            "点击「加载已解压的扩展程序」，选择下方本地 browser_extension 目录。",
+        "Confirm extension permissions and pin Scholar Navis Web Guide to the toolbar.":
+            "确认扩展权限后，将 Scholar Navis Web Guide 固定到浏览器工具栏即可使用。",
+        "Copied {url} to clipboard.": "已复制 {url} 到剪贴板。",
+        "Opened local browser_extension folder.": "已打开本地 browser_extension 目录。",
+        "Copy {url}": "复制 {url}",
+        "Open Extension Folder": "打开扩展目录",
+        "GitHub Releases": "前往 GitHub Releases",
+        # ---- Diff Viewer ----
+        "Diff View": "差异视图",
+        "Switch between Diff View and Raw Text": "在差异视图与原始文本之间切换",
+        "{n} hunk(s)": "共 {n} 处变更块",
     },
 }

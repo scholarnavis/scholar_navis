@@ -1,0 +1,14 @@
+{
+  "extName": {
+    "message": "Scholar Navis Web Guide",
+    "description": "扩展程序名称"
+  },
+  "extDescription": {
+    "message": "面向生物信息学与科研网站的 AI 引导与采集助手：全站工具索引、表单解析高亮、登录态采数与非OA全文一键回填，联动 Scholar Navis Python 分析与绘图。",
+    "description": "扩展简介（需不超过 132 字符）"
+  },
+  "actionTitle": {
+    "message": "打开 Scholar Navis 科研引导边栏",
+    "description": "工具栏图标悬停提示"
+  }
+}

@@ -27,10 +27,15 @@ IMAGE_EXTS = frozenset(ext.lstrip('.').lower() for ext in IMAGE_EXTENSIONS)
 #: 需按 Markdown 渲染的扩展名（:data:`TEXT_VIEWER_EXTS` 的子集）。
 MARKDOWN_EXTS = frozenset({"md", "markdown", "mdown", "mkd"})
 
+#: 需按统一 Diff 视图渲染的扩展名（:data:`TEXT_VIEWER_EXTS` 的子集）。
+DIFF_EXTS = frozenset({"diff", "patch"})
+
 #: 内部文本查看器（InternalTextViewer）可直接打开的纯文本类扩展名。
 TEXT_VIEWER_EXTS = frozenset({
     # Markdown
     "md", "markdown", "mdown", "mkd",
+    # Diff / 补丁
+    "diff", "patch",
     # 纯文本 / 日志
     "txt", "text", "log", "rst",
     # 分隔符 / 数据交换

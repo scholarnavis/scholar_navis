@@ -1,0 +1,14 @@
+{
+  "extName": {
+    "message": "Scholar Navis Web Guide",
+    "description": "Extension name displayed in Chrome Web Store, Edge Add-ons, and browser toolbar."
+  },
+  "extDescription": {
+    "message": "AI research co-pilot for bio databases: menu indexing, form guidance, cookie-authenticated data capture & non-OA full-text handoff.",
+    "description": "Concise store summary (must stay <= 132 characters)."
+  },
+  "actionTitle": {
+    "message": "Open Scholar Navis Web Guide Side Panel",
+    "description": "Toolbar icon tooltip."
+  }
+}

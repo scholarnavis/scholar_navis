@@ -266,13 +266,26 @@ class TestBrowserFulltextBridgeAndToolFocus(unittest.TestCase):
 
         manifest = pack_extension.validate_manifest(pack_extension.EXT_DIR)
         self.assertEqual(manifest["version"], "1.1.0")
-        self.assertNotIn("Python/R", manifest["description"])
+        self.assertEqual(manifest["default_locale"], "en")
+        descs = pack_extension._resolve_i18n_field(pack_extension.EXT_DIR, manifest["description"])
+        self.assertIn("en", descs)
+        self.assertIn("zh_CN", descs)
+        for loc, text in descs.items():
+            self.assertLessEqual(len(text), pack_extension.MAX_CWS_DESCRIPTION_CHARS)
+            self.assertNotIn("Python/R", text)
 
         out_zip = Path(self._tmp.name) / "ext_test.zip"
         built_path, entries = pack_extension.pack_extension(pack_extension.EXT_DIR, out_zip)
         self.assertTrue(built_path.is_file())
         self.assertIn("manifest.json", entries)
-        self.assertFalse(any(e.startswith("tests/") or e == "README.md" for e in entries))
+        self.assertIn("_locales/en/messages.json", entries)
+        self.assertIn("_locales/zh_CN/messages.json", entries)
+        self.assertFalse(
+            any(
+                e.startswith("tests/") or e in ("README.md", "PRIVACY.md", "STORE_LISTING.md")
+                for e in entries
+            )
+        )
         with zipfile.ZipFile(built_path) as zf:
             self.assertIn("sidepanel/sidepanel.js", zf.namelist())
 

@@ -828,3 +828,260 @@ def list_files(
         "scratch_dir_uri": file_uri_for(scr_dir),
         "files": listing,
     }
+
+
+_UNIFIED_HUNK_HDR_RE = re.compile(r"^@@\s+-(\d+)(?:,(\d+))?\s+\+(\d+)(?:,(\d+))?\s+@@")
+
+
+def _parse_unified_diff_hunks(diff_text: str) -> List[Dict[str, Any]]:
+    """解析 unified diff 为 hunk 列表，兼容带行号和无行号的 ``@@ ... @@`` 头。"""
+    raw = str(diff_text or "").replace("\r\n", "\n").replace("\r", "\n")
+    lines = raw.split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+
+    hunks: List[Dict[str, Any]] = []
+    cur: Optional[Dict[str, Any]] = None
+
+    for line in lines:
+        if line.startswith(("diff --git ", "index ", "--- ", "+++ ",
+                            "new file mode", "deleted file mode")):
+            continue
+        if line.startswith("@@"):
+            m = _UNIFIED_HUNK_HDR_RE.match(line)
+            old_start = int(m.group(1)) if m else None
+            cur = {"old_start": old_start, "old_lines": [], "new_lines": []}
+            hunks.append(cur)
+            continue
+        if line.startswith("\\ No newline"):
+            continue
+        if cur is None:
+            # 容错：模型省略 @@ 头直接给出 +/-/上下文行时也兜底成单个 hunk
+            if line.startswith((" ", "+", "-")):
+                cur = {"old_start": None, "old_lines": [], "new_lines": []}
+                hunks.append(cur)
+            else:
+                continue
+        if line.startswith("-"):
+            cur["old_lines"].append(line[1:])
+        elif line.startswith("+"):
+            cur["new_lines"].append(line[1:])
+        elif line.startswith(" "):
+            cur["old_lines"].append(line[1:])
+            cur["new_lines"].append(line[1:])
+        else:
+            # 某些模型把空上下文行写成 "" 而漏掉前导空格
+            cur["old_lines"].append(line)
+            cur["new_lines"].append(line)
+
+    return [h for h in hunks if h["old_lines"] or h["new_lines"]]
+
+
+def apply_unified_diff(original_text: str, diff_text: str) -> Tuple[str, int, int, int]:
+    """将 unified diff 原子应用到 ``original_text``。
+
+    :return: ``(new_text, hunks_applied, lines_added, lines_removed)``
+    :raises ValueError: 任一 hunk 无法唯一匹配时抛错，避免静默写坏文件。
+    """
+    hunks = _parse_unified_diff_hunks(diff_text)
+    if not hunks:
+        raise ValueError("unified_diff contains no applicable hunks.")
+
+    had_crlf = "\r\n" in original_text
+    trailing_nl = original_text.endswith(("\n", "\r\n"))
+    norm_orig = original_text.replace("\r\n", "\n").replace("\r", "\n")
+    doc_lines = norm_orig.split("\n")
+    if trailing_nl and doc_lines and doc_lines[-1] == "":
+        doc_lines.pop()
+
+    total_added = 0
+    total_removed = 0
+    line_offset = 0
+
+    for h_idx, hunk in enumerate(hunks, start=1):
+        old_seq = hunk["old_lines"]
+        new_seq = hunk["new_lines"]
+
+        if not old_seq:
+            # 纯插入 hunk：按 old_start 定位，缺省追加到文件末尾
+            insert_at = (
+                max(0, min(len(doc_lines), (hunk["old_start"] - 1) + line_offset))
+                if hunk["old_start"] is not None
+                else len(doc_lines)
+            )
+            doc_lines[insert_at:insert_at] = new_seq
+            line_offset += len(new_seq)
+            total_added += len(new_seq)
+            continue
+
+        matches: List[int] = []
+        seq_len = len(old_seq)
+        for pos in range(0, len(doc_lines) - seq_len + 1):
+            if doc_lines[pos:pos + seq_len] == old_seq:
+                matches.append(pos)
+
+        if not matches:
+            # 放宽行尾空白再试一次（兼容模型偶发遗漏行尾空格）
+            stripped_old = [s.rstrip() for s in old_seq]
+            for pos in range(0, len(doc_lines) - seq_len + 1):
+                if [s.rstrip() for s in doc_lines[pos:pos + seq_len]] == stripped_old:
+                    matches.append(pos)
+
+        if not matches:
+            preview = old_seq[0][:80] if old_seq else ""
+            raise ValueError(
+                f"Diff hunk #{h_idx} could not be matched in target file (starts with {preview!r})."
+            )
+
+        if len(matches) == 1:
+            chosen = matches[0]
+        elif hunk["old_start"] is not None:
+            expected = max(0, (hunk["old_start"] - 1) + line_offset)
+            chosen = min(matches, key=lambda p: abs(p - expected))
+        else:
+            raise ValueError(
+                f"Diff hunk #{h_idx} matched {len(matches)} locations ambiguously; "
+                f"include more surrounding context lines."
+            )
+
+        doc_lines[chosen:chosen + seq_len] = new_seq
+        line_offset += len(new_seq) - seq_len
+
+        # 精确统计该 hunk 的增删行数（扣除公共上下文）
+        import difflib
+        sm = difflib.SequenceMatcher(None, old_seq, new_seq)
+        for tag, i1, i2, j1, j2 in sm.get_opcodes():
+            if tag == "insert":
+                total_added += (j2 - j1)
+            elif tag == "delete":
+                total_removed += (i2 - i1)
+            elif tag == "replace":
+                total_removed += (i2 - i1)
+                total_added += (j2 - j1)
+
+    joined = "\n".join(doc_lines)
+    if trailing_nl or (doc_lines and original_text == ""):
+        joined += "\n"
+    if had_crlf:
+        joined = joined.replace("\n", "\r\n")
+    return joined, len(hunks), total_added, total_removed
+
+
+def edit_file(
+    relative_path: str,
+    *,
+    edits: Optional[List[Dict[str, Any]]] = None,
+    unified_diff: Optional[str] = None,
+    scope: str = SCOPE_OUTPUT,
+    tab_name: Any = "",
+    conversation_id: str = "",
+) -> Dict[str, Any]:
+    """以局部差异（``edits`` 替换列表或 ``unified_diff`` 补丁）原子修改沙盒内已有文本文件。
+
+    相比整文件覆写大幅节约 LLM 输出与上下文 Token；所有改动在内存中校验通过后才原子落盘，
+    任一匹配失败均保持原文件完好并返回明确错误。
+    """
+    norm_scope = str(scope or SCOPE_OUTPUT).strip().lower()
+    t_root, target, rel_posix = resolve_sandbox_path(
+        norm_scope, relative_path, tab_name=tab_name, conversation_id=conversation_id
+    )
+
+    has_edits = isinstance(edits, list) and len(edits) > 0
+    has_diff = isinstance(unified_diff, str) and bool(unified_diff.strip())
+    if not has_edits and not has_diff:
+        raise ValueError("Provide either non-empty 'edits' or 'unified_diff' to edit_workspace_file.")
+
+    with _IO_LOCK:
+        _assert_no_symlink_along(t_root, target)
+        if not os.path.isfile(target):
+            raise FileNotFoundError(
+                f"File '{rel_posix}' does not exist in {norm_scope} sandbox; "
+                f"use write_workspace_file to create a new file."
+            )
+
+        with open(target, "r", encoding="utf-8", errors="replace") as f:
+            original = f.read()
+
+        updated = original
+        edits_applied = 0
+        lines_added = 0
+        lines_removed = 0
+
+        if has_diff:
+            updated, hunks_applied, d_add, d_rem = apply_unified_diff(updated, str(unified_diff))
+            edits_applied += hunks_applied
+            lines_added += d_add
+            lines_removed += d_rem
+
+        if has_edits:
+            for idx, item in enumerate(edits or [], start=1):
+                if not isinstance(item, dict):
+                    raise ValueError(f"Edit #{idx} must be an object with 'old_text' and 'new_text'.")
+                old_text = item.get("old_text")
+                new_text = item.get("new_text")
+                if not isinstance(old_text, str) or old_text == "":
+                    raise ValueError(f"Edit #{idx} requires a non-empty string 'old_text'.")
+                if not isinstance(new_text, str):
+                    raise ValueError(f"Edit #{idx} requires a string 'new_text'.")
+                replace_all = bool(item.get("replace_all", False))
+
+                # 兼容 CRLF 原文件与 LF 参数
+                search_old = old_text
+                search_new = new_text
+                if "\r\n" in updated and "\r\n" not in old_text:
+                    search_old = old_text.replace("\n", "\r\n")
+                    search_new = new_text.replace("\n", "\r\n")
+
+                occurrences = updated.count(search_old)
+                if occurrences == 0:
+                    preview = old_text.splitlines()[0][:80] if old_text.splitlines() else old_text[:80]
+                    raise ValueError(
+                        f"Edit #{idx} failed: 'old_text' not found in '{rel_posix}' "
+                        f"(starts with {preview!r}). Read the latest file slice before retrying."
+                    )
+                if occurrences > 1 and not replace_all:
+                    raise ValueError(
+                        f"Edit #{idx} failed: 'old_text' matched {occurrences} locations in '{rel_posix}'. "
+                        f"Include more surrounding context or set replace_all=true."
+                    )
+
+                updated = (
+                    updated.replace(search_old, search_new)
+                    if replace_all
+                    else updated.replace(search_old, search_new, 1)
+                )
+                applied_n = occurrences if replace_all else 1
+                edits_applied += applied_n
+                old_ln_cnt = len(old_text.splitlines()) or (1 if old_text else 0)
+                new_ln_cnt = len(new_text.splitlines()) or (1 if new_text else 0)
+                lines_removed += old_ln_cnt * applied_n
+                lines_added += new_ln_cnt * applied_n
+
+        encoded_bytes = updated.encode("utf-8")
+        if len(encoded_bytes) > MAX_FILE_BYTES:
+            raise SandboxViolationError(
+                f"Resulting file size ({len(encoded_bytes)} bytes) exceeds {MAX_FILE_BYTES} bytes."
+            )
+
+        safe_io.atomic_write_text(target, updated)
+
+    uri = file_uri_for(target)
+    folder_uri = file_uri_for(t_root)
+    display_name = os.path.basename(rel_posix)
+    result: Dict[str, Any] = {
+        "status": "success",
+        "scope": norm_scope,
+        "tab_folder": os.path.basename(t_root),
+        "relative_path": rel_posix,
+        "local_path": target,
+        "file_uri": uri,
+        "folder_uri": folder_uri,
+        "edits_applied": edits_applied,
+        "lines_added": lines_added,
+        "lines_removed": lines_removed,
+        "size_bytes": len(encoded_bytes),
+    }
+    if norm_scope == SCOPE_OUTPUT:
+        result["markdown_link"] = f"[{display_name}]({uri})"
+        result["folder_markdown_link"] = f"[{os.path.basename(t_root)}/]({folder_uri})"
+    return result

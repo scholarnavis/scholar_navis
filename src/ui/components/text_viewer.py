@@ -16,17 +16,18 @@ import logging
 import os
 import re
 import shutil
+from urllib.parse import unquote
 
-from PySide6.QtCore import QAbstractTableModel, QEvent, QModelIndex, Qt
-from PySide6.QtGui import (QColor, QFontMetrics, QKeySequence,
+from PySide6.QtCore import QAbstractTableModel, QEvent, QModelIndex, QSize, Qt, QUrl
+from PySide6.QtGui import (QColor, QFontMetrics, QImage, QKeySequence, QPainter,
                            QShortcut, QTextCharFormat, QTextCursor,
-                           QTextDocument)
+                           QTextDocument, QTextFrameFormat)
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QHeaderView,
                                QLabel, QMainWindow, QMessageBox,
                                QStackedWidget, QTableView, QTextBrowser,
                                QToolBar, QVBoxLayout, QWidget)
 
-from src.core.file_types import MARKDOWN_EXTS
+from src.core.file_types import DIFF_EXTS, MARKDOWN_EXTS
 from src.core.i18n import tr
 from src.core.platform_env import open_with_system, prepare_external_open_path
 from src.core.theme_manager import ThemeManager, apply_native_titlebar_theme, strong_weight_css
@@ -44,6 +45,204 @@ DELIMITED_TABLE_EXTS = frozenset({"csv", "tsv"})
 
 #: 单次表格加载上限（行数），兼顾超大数据集流畅度与内存安全。
 MAX_TABLE_ROWS = 250_000
+
+#: 仿 Word「窄边距」（0.5 in ≈ 48 px）：左右各 48 px，上下留出舒适阅读呼吸区。
+WORD_NARROW_MARGIN_H = 48
+WORD_NARROW_MARGIN_TOP = 32
+WORD_NARROW_MARGIN_BOTTOM = 44
+
+
+class _ResponsiveTextBrowser(QTextBrowser):
+    """带 Word 窄边距排版与自适应图片缩放的文本/Markdown/Diff 浏览器。
+
+    解决两个阅读痛点：
+    1. 正文贴边拥挤：为文档根框架设置仿 Word 窄边距（随视口宽度平滑夹取，滚动条保持贴窗边）；
+    2. 高分辨率大图裁切：拦截 ``ImageResource`` 加载并在窗口尺寸变化时等比缩放超出内容区宽度的图片
+       （只缩小大图、绝不拉伸小图，同时兼容 ``file://``、相对路径与 SVG 图片）。
+    """
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._image_cache = {}
+        self._compact_margins = False
+        self._current_h_margin = WORD_NARROW_MARGIN_H
+        self._last_fit_width = 0
+        self._refitting = False
+
+    def set_compact_margins(self, compact: bool):
+        self._compact_margins = bool(compact)
+        self._apply_page_margins()
+
+    def clear_image_cache(self):
+        self._image_cache.clear()
+        self._last_fit_width = 0
+
+    def _compute_margins(self):
+        vw = self.viewport().width()
+        if vw <= 40:
+            vw = max(320, self.width() - 20)
+        if self._compact_margins:
+            h = min(28, max(12, int(round(vw * 0.03))))
+            return h, 20, 28
+        h = min(WORD_NARROW_MARGIN_H, max(18, int(round(vw * 0.055))))
+        return h, WORD_NARROW_MARGIN_TOP, WORD_NARROW_MARGIN_BOTTOM
+
+    def _apply_page_margins(self):
+        doc = self.document()
+        if doc is None:
+            return
+        h, top, bottom = self._compute_margins()
+        self._current_h_margin = h
+        doc.setDocumentMargin(0)
+        root = doc.rootFrame()
+        if root is not None:
+            fmt = root.frameFormat()
+            if (
+                abs(fmt.leftMargin() - h) > 0.5
+                or abs(fmt.rightMargin() - h) > 0.5
+                or abs(fmt.topMargin() - top) > 0.5
+                or abs(fmt.bottomMargin() - bottom) > 0.5
+            ):
+                fmt.setLeftMargin(float(h))
+                fmt.setRightMargin(float(h))
+                fmt.setTopMargin(float(top))
+                fmt.setBottomMargin(float(bottom))
+                root.setFrameFormat(fmt)
+
+    def max_image_width(self) -> int:
+        vw = self.viewport().width()
+        if vw <= 40:
+            vw = max(360, self.width() - 20)
+        return max(220, vw - 2 * self._current_h_margin - 24)
+
+    def _resolve_local_image_path(self, url: QUrl) -> str:
+        if not isinstance(url, QUrl):
+            url = QUrl(str(url or ""))
+        if url.isLocalFile():
+            local = url.toLocalFile()
+            if os.path.isfile(local):
+                return local
+        raw = unquote(url.toString())
+        if raw.lower().startswith("file://"):
+            local = QUrl(raw).toLocalFile()
+            if os.path.isfile(local):
+                return local
+        if os.path.isabs(raw) and os.path.isfile(raw):
+            return raw
+        rel = unquote(url.path() or raw).lstrip("/") if url.scheme() == "file" else unquote(raw)
+        for base in self.searchPaths():
+            cand = os.path.normpath(os.path.join(base, rel))
+            if os.path.isfile(cand):
+                return cand
+        return ""
+
+    def _load_original_image(self, url: QUrl):
+        local = self._resolve_local_image_path(url)
+        if not local:
+            return None
+        try:
+            mtime = os.path.getmtime(local)
+        except OSError:
+            mtime = 0.0
+        cache_key = (local, mtime)
+        cached = self._image_cache.get(cache_key)
+        if cached is not None:
+            return cached
+
+        img = None
+        if local.lower().endswith(".svg"):
+            try:
+                from PySide6.QtSvg import QSvgRenderer
+                renderer = QSvgRenderer(local)
+                if renderer.isValid():
+                    sz = renderer.defaultSize()
+                    if not sz.isValid() or sz.isEmpty():
+                        sz = QSize(800, 600)
+                    # 按高清晰度栅格化（上限 1600px 宽），再由容器按视口等比缩放
+                    w, h = sz.width(), sz.height()
+                    if w > 1600:
+                        h = max(1, int(round(h * (1600.0 / w))))
+                        w = 1600
+                    img = QImage(w, h, QImage.Format_ARGB32)
+                    img.fill(Qt.transparent)
+                    painter = QPainter(img)
+                    renderer.render(painter)
+                    painter.end()
+            except Exception as e:
+                logger.debug("SVG render failed in text viewer (%s): %s", local, e)
+        if img is None:
+            cand = QImage(local)
+            if not cand.isNull():
+                img = cand
+        if img is not None and not img.isNull():
+            self._image_cache[cache_key] = img
+            return img
+        return None
+
+    def loadResource(self, res_type: int, name: QUrl):
+        if res_type == int(QTextDocument.ImageResource):
+            img = self._load_original_image(name)
+            if img is not None and not img.isNull():
+                max_w = self.max_image_width()
+                if img.width() > max_w:
+                    return img.scaledToWidth(max_w, Qt.SmoothTransformation)
+                return img
+        return super().loadResource(res_type, name)
+
+    def refit_images(self):
+        """遍历文档内所有图片片段，按当前视口可用宽度等比例自适应缩放。"""
+        if self._refitting:
+            return
+        doc = self.document()
+        if doc is None:
+            return
+        max_w = self.max_image_width()
+        self._refitting = True
+        try:
+            self._last_fit_width = max_w
+            block = doc.begin()
+            while block.isValid():
+                it = block.begin()
+                while not it.atEnd():
+                    frag = it.fragment()
+                    if frag.isValid() and frag.charFormat().isImageFormat():
+                        img_fmt = frag.charFormat().toImageFormat()
+                        img_name = img_fmt.name()
+                        img = self._load_original_image(QUrl(img_name)) if img_name else None
+                        if img is not None and not img.isNull() and img.width() > 0:
+                            orig_w, orig_h = img.width(), img.height()
+                            if orig_w > max_w:
+                                target_w = float(max_w)
+                                target_h = float(max(1, int(round(orig_h * (max_w / float(orig_w))))))
+                            else:
+                                target_w = float(orig_w)
+                                target_h = float(orig_h)
+                            if (
+                                abs(img_fmt.width() - target_w) > 1.0
+                                or abs(img_fmt.height() - target_h) > 1.0
+                            ):
+                                img_fmt.setWidth(target_w)
+                                img_fmt.setHeight(target_h)
+                                cur = QTextCursor(doc)
+                                cur.setPosition(frag.position())
+                                cur.setPosition(frag.position() + frag.length(), QTextCursor.KeepAnchor)
+                                cur.setCharFormat(img_fmt)
+                    it += 1
+                block = block.next()
+        finally:
+            self._refitting = False
+
+    def setHtml(self, text: str):
+        super().setHtml(text)
+        self._apply_page_margins()
+        self.refit_images()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._apply_page_margins()
+        cur_w = self.max_image_width()
+        if abs(cur_w - self._last_fit_width) >= 6:
+            self.refit_images()
 
 
 def _detect_file_encoding(file_path: str, sample_bytes: int = 65536) -> str:
@@ -275,14 +474,16 @@ class InternalTextViewer(DocumentSearchBarMixin, QMainWindow):
         self._content_ext = ""
         self._is_table_file = False
         self._showing_table = False
+        self._is_diff_file = False
+        self._showing_diff_rendered = False
         self._table_font_pt = 11
         self._table_search_hits = []
         self._table_search_idx = -1
 
         self.stack = QStackedWidget(self)
 
-        # Page 0: Rich text / Markdown / Highlighted code viewer
-        self.text_browser = QTextBrowser(self)
+        # Page 0: Rich text / Markdown / Diff / Highlighted code viewer (Word narrow margins + responsive images)
+        self.text_browser = _ResponsiveTextBrowser(self)
         self.text_browser.setOpenExternalLinks(True)
         base_font = self.text_browser.font()
         base_font.setPointSize(13)
@@ -444,7 +645,14 @@ class InternalTextViewer(DocumentSearchBarMixin, QMainWindow):
             self.act_open_sys.setIcon(tm.icon("link", "text_main"))
             self.act_export.setIcon(tm.icon("download", "text_main"))
         if hasattr(self, 'act_toggle_view'):
-            self.act_toggle_view.setIcon(tm.icon("table" if not self._showing_table else "file-text", "text_main"))
+            if self._is_table_file:
+                self.act_toggle_view.setIcon(
+                    tm.icon("table" if not self._showing_table else "file-text", "text_main")
+                )
+            elif self._is_diff_file:
+                self.act_toggle_view.setIcon(
+                    tm.icon("file-text" if self._showing_diff_rendered else "list", "text_main")
+                )
 
         if hasattr(self, 'btn_find_prev'):
             self.btn_do_search.setIcon(tm.icon("search", "text_main"))
@@ -568,23 +776,34 @@ class InternalTextViewer(DocumentSearchBarMixin, QMainWindow):
         self.lbl_table_status.setText("  ·  ".join(parts))
 
     def _toggle_table_raw_view(self):
-        if not self._is_table_file:
+        if self._is_table_file:
+            if self._showing_table:
+                # 懒加载原始文本（仅用户手动切换原始文本视图时才读入）
+                if self._raw_content is None and self.original_file_path:
+                    self._raw_content = self._read_file_content(self.original_file_path)
+                self._showing_table = False
+                self.stack.setCurrentWidget(self.text_browser)
+                self._render_content()
+                self.act_toggle_view.setText(tr("Table View"))
+                self.act_toggle_view.setIcon(ThemeManager().icon("table", "text_main"))
+            else:
+                self._showing_table = True
+                self.stack.setCurrentWidget(self._table_page)
+                self.act_toggle_view.setText(tr("Raw Text"))
+                self.act_toggle_view.setIcon(ThemeManager().icon("file-text", "text_main"))
+            self._clear_search()
             return
-        if self._showing_table:
-            # 懒加载原始文本（仅用户手动切换原始文本视图时才读入）
-            if self._raw_content is None and self.original_file_path:
-                self._raw_content = self._read_file_content(self.original_file_path)
-            self._showing_table = False
-            self.stack.setCurrentWidget(self.text_browser)
+
+        if self._is_diff_file:
+            self._showing_diff_rendered = not self._showing_diff_rendered
             self._render_content()
-            self.act_toggle_view.setText(tr("Table View"))
-            self.act_toggle_view.setIcon(ThemeManager().icon("table", "text_main"))
-        else:
-            self._showing_table = True
-            self.stack.setCurrentWidget(self._table_page)
-            self.act_toggle_view.setText(tr("Raw Text"))
-            self.act_toggle_view.setIcon(ThemeManager().icon("file-text", "text_main"))
-        self._clear_search()
+            if self._showing_diff_rendered:
+                self.act_toggle_view.setText(tr("Raw Text"))
+                self.act_toggle_view.setIcon(ThemeManager().icon("file-text", "text_main"))
+            else:
+                self.act_toggle_view.setText(tr("Diff View"))
+                self.act_toggle_view.setIcon(ThemeManager().icon("list", "text_main"))
+            self._clear_search()
 
     # --------------------------------------------------------- 读取 / 渲染 ---
     def load_document(self, file_path, highlight_text="", display_name=""):
@@ -604,6 +823,8 @@ class InternalTextViewer(DocumentSearchBarMixin, QMainWindow):
                 self._raw_content = None  # 避免大 CSV 同时占双份内存，切原始文本时再懒加载
                 self._is_table_file = True
                 self._showing_table = True
+                self._is_diff_file = False
+                self._showing_diff_rendered = False
                 self.table_view.setSortingEnabled(False)
                 self.table_model.set_table_data(headers, rows, truncated=truncated)
                 self.table_view.setSortingEnabled(True)
@@ -615,6 +836,7 @@ class InternalTextViewer(DocumentSearchBarMixin, QMainWindow):
                 if self.act_toggle_view not in self._main_toolbar.actions():
                     self._main_toolbar.addAction(self.act_toggle_view)
                 self.act_toggle_view.setText(tr("Raw Text"))
+                self.act_toggle_view.setToolTip(tr("Switch between Table View and Raw Text"))
                 self.act_toggle_view.setIcon(ThemeManager().icon("file-text", "text_main"))
                 self._update_table_status()
                 if highlight_text:
@@ -622,9 +844,18 @@ class InternalTextViewer(DocumentSearchBarMixin, QMainWindow):
             else:
                 self._is_table_file = False
                 self._showing_table = False
-                if self.act_toggle_view in self._main_toolbar.actions():
+                self._is_diff_file = (mode == "diff")
+                self._showing_diff_rendered = self._is_diff_file
+                if self._is_diff_file:
+                    if self.act_toggle_view not in self._main_toolbar.actions():
+                        self._main_toolbar.addAction(self.act_toggle_view)
+                    self.act_toggle_view.setText(tr("Raw Text"))
+                    self.act_toggle_view.setToolTip(tr("Switch between Diff View and Raw Text"))
+                    self.act_toggle_view.setIcon(ThemeManager().icon("file-text", "text_main"))
+                elif self.act_toggle_view in self._main_toolbar.actions():
                     self._main_toolbar.removeAction(self.act_toggle_view)
                 self._raw_content = self._read_file_content(file_path)
+                self.text_browser.clear_image_cache()
                 # 以文件所在目录作为相对资源基准：Markdown 里引用的本地图片等才能解析
                 self.text_browser.setSearchPaths([os.path.dirname(os.path.abspath(file_path))])
                 self.stack.setCurrentWidget(self.text_browser)
@@ -695,13 +926,19 @@ class InternalTextViewer(DocumentSearchBarMixin, QMainWindow):
         file_name = self.display_name or self.original_file_path
         mode = self._resolve_render_mode(ext, file_name)
 
-        if mode == "markdown":
+        if mode == "diff" and self._showing_diff_rendered:
+            self.text_browser.set_compact_margins(True)
+            html_content = self._render_diff(content, file_name)
+        elif mode == "markdown":
+            self.text_browser.set_compact_margins(False)
             html_content = self._render_markdown(content)
         elif mode == "highlight":
+            self.text_browser.set_compact_margins(False)
             # 高亮分支仍可能因空内容 / 超大体积 / Pygments 异常而放弃，届时回退纯文本
             html_content = (self._render_highlighted(content, file_name)
                             or self._plain_text_to_html(content))
         else:
+            self.text_browser.set_compact_margins(False)
             html_content = self._plain_text_to_html(content)
 
         self.text_browser.setHtml(html_content)
@@ -742,9 +979,50 @@ class InternalTextViewer(DocumentSearchBarMixin, QMainWindow):
         """
         if ext in DELIMITED_TABLE_EXTS:
             return "table"
+        if ext in DIFF_EXTS:
+            return "diff"
         if ext in MARKDOWN_EXTS:
             return "markdown"
         return "highlight" if cls._lexer_for(file_name) is not None else "plain"
+
+    @staticmethod
+    def _render_diff(content: str, file_name: str = "") -> str:
+        """以友好 Diff 视图渲染 ``.diff`` / ``.patch`` 文件（顶部汇总条 + 逐行/行内高亮）。"""
+        from src.ui.components.diff_renderer import diff_stats, render_diff_html
+
+        tm = ThemeManager()
+        is_dark = tm.current_theme == "dark"
+        added, removed, hunks = diff_stats(content)
+        add_c = "#4ade80" if is_dark else "#1a7f37"
+        del_c = "#f87171" if is_dark else "#cf222e"
+        weight = strong_weight_css()
+
+        summary_bits = [
+            f'<span style="color:{add_c}; font-weight:{weight};">+{added}</span>',
+            f'<span style="color:{del_c}; font-weight:{weight};">-{removed}</span>',
+        ]
+        if hunks:
+            summary_bits.append(
+                f'<span style="color:{tm.color("text_muted")};">'
+                f'{html.escape(tr("{n} hunk(s)").format(n=hunks))}</span>'
+            )
+        header_html = (
+            f'<div style="background-color:{tm.color("bg_card")}; '
+            f'border:1px solid {tm.color("border")}; padding:8px 12px; margin-bottom:10px; '
+            f'color:{tm.color("text_main")}; font-size:13px;">'
+            f'<span style="font-weight:{weight};">{html.escape(os.path.basename(file_name or "diff"))}</span>'
+            f'&nbsp;&nbsp;·&nbsp;&nbsp;'
+            + "&nbsp;&nbsp;".join(summary_bits)
+            + "</div>"
+        )
+        body_html = render_diff_html(
+            content,
+            show_line_numbers=True,
+            wrap_lines=True,
+            compact=False,
+            font_size_px=13,
+        )
+        return header_html + body_html
 
     @staticmethod
     def _render_markdown(content):

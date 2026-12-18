@@ -397,3 +397,30 @@ test('renderMathSegment produces upright function spans and Greek symbols', () =
   assert.equal(el.querySelector('sub')?.textContent, '2');
   assert.ok(el.textContent.includes('Δ + Ω'));
 });
+
+test('renders diff code fences with +N/-M stats badge and colored diff rows', () => {
+  const doc = createMockDocument();
+  const root = doc.createElement('div');
+  renderMarkdownSafe(
+    root,
+    [
+      '```diff',
+      '--- a/plan.md',
+      '+++ b/plan.md',
+      '@@ -1,2 +1,3 @@',
+      '-old line',
+      '+new line 1',
+      '+new line 2',
+      ' context line',
+      '```',
+    ].join('\n'),
+    { doc }
+  );
+
+  assert.equal(root.querySelector('.md-diff-stat-add')?.textContent, '+2');
+  assert.equal(root.querySelector('.md-diff-stat-del')?.textContent, '-1');
+  assert.equal(root.querySelectorAll('.md-diff-add').length, 2);
+  assert.equal(root.querySelectorAll('.md-diff-del').length, 1);
+  assert.equal(root.querySelectorAll('.md-diff-hunk').length, 1);
+  assert.equal(root.querySelectorAll('.md-diff-file').length, 2);
+});

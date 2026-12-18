@@ -284,7 +284,11 @@ class SettingsTool(EnvSectionMixin, McpSectionMixin, LlmSectionMixin,
             self._get_btn_style(btn_type="success"))
 
         # Default styling for the rest
-        for btn_name in ['btn_copy_params', 'btn_chat_typography', 'btn_reset_system_prompt', 'btn_check_api_port']:
+        for btn_name in [
+            'btn_copy_params', 'btn_chat_typography', 'btn_reset_system_prompt',
+            'btn_check_api_port', 'btn_copy_mcp_stdio', 'btn_copy_mcp_http',
+            'btn_install_chrome_ext', 'btn_install_edge_ext', 'btn_local_browser_ext',
+        ]:
             if hasattr(self, btn_name):
                 getattr(self, btn_name).setStyleSheet(self._get_btn_style())
 
@@ -372,6 +376,9 @@ class SettingsTool(EnvSectionMixin, McpSectionMixin, LlmSectionMixin,
         if hasattr(self, 'btn_import_skill'): self.btn_import_skill.setIcon(tm.icon("download", "warning"))
         if hasattr(self, 'btn_refresh_mcp'): self.btn_refresh_mcp.setIcon(tm.icon("refresh", "text_main"))
         if hasattr(self, 'btn_check_api_port'): self.btn_check_api_port.setIcon(tm.icon("test", "text_main"))
+        if hasattr(self, 'btn_install_chrome_ext'): self.btn_install_chrome_ext.setIcon(tm.icon("download", "text_main"))
+        if hasattr(self, 'btn_install_edge_ext'): self.btn_install_edge_ext.setIcon(tm.icon("download", "text_main"))
+        if hasattr(self, 'btn_local_browser_ext'): self.btn_local_browser_ext.setIcon(tm.icon("folder", "text_main"))
 
     def _load_current_settings(self, is_undo=False, reload_from_disk=True):
         self._is_loading = True

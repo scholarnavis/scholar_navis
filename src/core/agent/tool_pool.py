@@ -25,6 +25,7 @@ ALWAYS_TOOL_KEYS = (
     "cite_references",
     "request_fulltext",
     "write_workspace_file",
+    "edit_workspace_file",
     "read_workspace_file",
     "display_workspace_file",
     "list_workspace_files",

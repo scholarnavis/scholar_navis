@@ -587,27 +587,17 @@ _ALWAYS_TOOLS = {
         "function": {
             "name": "write_workspace_file",
             "description": (
-                "Write or append a UTF-8 text file inside this conversation's sandboxed workspace. "
-                "Use scope='output' (default) for final user-facing deliverables (reports, curated "
-                "tables, summaries, scripts) stored under scholar_workspace/outputs/<tab_name>/. "
-                "Use scope='scratch' for intermediate AI working files (notes, partial extraction "
-                "buffers, raw intermediate chunks) stored separately under "
-                "scholar_workspace/scratch/<tab_name>/ to offload context and stay efficient. "
-                "Relative paths only — absolute paths and '..' are rejected by the sandbox. "
-                "IMPORTANT FOR TOKEN/CONTEXT EFFICIENCY: If the user should see the written content "
-                "(especially Markdown reports or summaries) directly in the chat, set display_in_chat=true — "
-                "the runtime will read the saved file from disk and inject it straight into the chat bubble "
-                "WITHOUT passing it through the LLM again. When display_in_chat=true, do NOT repeat the file content in your reply."
+                "Create or overwrite a UTF-8 file in this conversation's sandboxed workspace "
+                "(scope='output' for deliverables in outputs/<tab>/, 'scratch' for drafts in scratch/<tab>/). "
+                "Prefer edit_workspace_file when modifying an existing file. "
+                "Set display_in_chat=true to render the saved file directly into chat from disk without repeating it."
             ),
             "parameters": {
                 "type": "object",
                 "properties": {
                     "relative_path": {
                         "type": "string",
-                        "description": (
-                            "Relative file path inside the conversation folder (e.g. 'report.md' "
-                            "or 'tables/summary.csv'). Must NOT start with '/' or contain '..'."
-                        ),
+                        "description": "Relative path inside the conversation sandbox (no leading '/' or '..').",
                     },
                     "content": {
                         "type": "string",
@@ -616,26 +606,66 @@ _ALWAYS_TOOLS = {
                     "scope": {
                         "type": "string",
                         "enum": ["output", "scratch"],
-                        "description": (
-                            "'output' (default) for final user-facing files in outputs/<tab_name>/; "
-                            "'scratch' for intermediate AI working files in scratch/<tab_name>/."
-                        ),
+                        "description": "'output' (default) or 'scratch'.",
                     },
                     "mode": {
                         "type": "string",
                         "enum": ["overwrite", "append"],
-                        "description": "'overwrite' (default, atomic replace) or 'append'.",
+                        "description": "'overwrite' (default) or 'append'.",
                     },
                     "display_in_chat": {
                         "type": "boolean",
-                        "description": (
-                            "If true, immediately reads the saved file from disk and renders its content "
-                            "directly into the user's chat bubble without re-generating it through the LLM "
-                            "(saves context and output tokens; ideal for Markdown reports)."
-                        ),
+                        "description": "Render saved file straight from disk into chat (zero extra LLM output tokens).",
                     },
                 },
                 "required": ["relative_path", "content"],
+            },
+        },
+    },
+    "edit_workspace_file": {
+        "type": "function",
+        "function": {
+            "name": "edit_workspace_file",
+            "description": (
+                "DEFAULT tool to modify an EXISTING workspace file atomically via 'unified_diff' or minimal "
+                "'edits' [{old_text, new_text}] instead of rewriting the whole file. "
+                "Do NOT show ```diff blocks or create .diff files in chat unless the user explicitly asks for a diff."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "relative_path": {
+                        "type": "string",
+                        "description": "Relative path to the existing file in the conversation sandbox.",
+                    },
+                    "unified_diff": {
+                        "type": "string",
+                        "description": "Unified diff patch (@@ hunks with context, '-', '+') to apply atomically.",
+                    },
+                    "edits": {
+                        "type": "array",
+                        "description": "List of targeted replacements [{old_text, new_text, replace_all?}].",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "old_text": {"type": "string"},
+                                "new_text": {"type": "string"},
+                                "replace_all": {"type": "boolean"},
+                            },
+                            "required": ["old_text", "new_text"],
+                        },
+                    },
+                    "scope": {
+                        "type": "string",
+                        "enum": ["output", "scratch"],
+                        "description": "'output' (default) or 'scratch'.",
+                    },
+                    "display_in_chat": {
+                        "type": "boolean",
+                        "description": "Render updated file directly from disk into chat.",
+                    },
+                },
+                "required": ["relative_path"],
             },
         },
     },
@@ -2223,6 +2253,8 @@ class AgentRuntime:
         # 1g. Sandboxed conversation workspace files (outputs/<tab> vs scratch/<tab>).
         if name == "write_workspace_file":
             return self._handle_write_workspace_file(args, emit_token=emit_token)
+        if name == "edit_workspace_file":
+            return self._handle_edit_workspace_file(args, emit_token=emit_token)
         if name == "read_workspace_file":
             return self._handle_read_workspace_file(args)
         if name == "display_workspace_file":
@@ -2576,6 +2608,66 @@ class AgentRuntime:
             logger.warning("write_workspace_file rejected/failed: %s", e)
             self._record_provenance(
                 "write_workspace_file", "workspace",
+                {"relative_path": str(rel), "scope": str(scope)}, "error", str(e),
+            )
+            return json.dumps({"status": "error", "message": str(e)}, ensure_ascii=False)
+
+    def _handle_edit_workspace_file(
+        self,
+        args: Dict,
+        emit_token: Optional[Callable[[str], None]] = None,
+    ) -> str:
+        from src.core.workspace_files import SandboxViolationError, edit_file
+
+        args = args or {}
+        rel = args.get("relative_path", "")
+        edits = args.get("edits")
+        unified_diff = args.get("unified_diff")
+        scope = args.get("scope", "output")
+        display_in_chat = bool(args.get("display_in_chat", False))
+        try:
+            res = edit_file(
+                relative_path=rel,
+                edits=edits,
+                unified_diff=unified_diff,
+                scope=scope,
+                tab_name=self.tab_name,
+                conversation_id=self.conversation_id,
+            )
+            if res.get("scope") == "output":
+                self._record_turn_workspace_output(
+                    relative_path=str(res.get("relative_path") or ""),
+                    file_uri=str(res.get("file_uri") or ""),
+                    folder_uri=str(res.get("folder_uri") or ""),
+                    tab_folder=str(res.get("tab_folder") or ""),
+                )
+            if display_in_chat:
+                disp = self._emit_workspace_file_to_chat(
+                    str(res.get("relative_path") or rel),
+                    scope=str(res.get("scope") or scope),
+                    emit_token=emit_token,
+                )
+                if disp.get("status") == "success":
+                    res["displayed_in_chat"] = True
+                    res["chars_displayed"] = disp.get("chars_displayed", 0)
+                    res["note"] = disp.get("note", "")
+            self._record_provenance(
+                "edit_workspace_file", "workspace",
+                {
+                    "relative_path": res.get("relative_path"),
+                    "scope": res.get("scope"),
+                    "edits_applied": res.get("edits_applied"),
+                    "lines_added": res.get("lines_added"),
+                    "lines_removed": res.get("lines_removed"),
+                    "display_in_chat": display_in_chat,
+                },
+                "success", res.get("local_path", ""),
+            )
+            return json.dumps(res, ensure_ascii=False)
+        except (SandboxViolationError, FileNotFoundError, OSError, ValueError) as e:
+            logger.warning("edit_workspace_file rejected/failed: %s", e)
+            self._record_provenance(
+                "edit_workspace_file", "workspace",
                 {"relative_path": str(rel), "scope": str(scope)}, "error", str(e),
             )
             return json.dumps({"status": "error", "message": str(e)}, ensure_ascii=False)
@@ -4311,6 +4403,9 @@ class AgentRuntime:
             scope = str(args.get("scope") or "output").strip().lower()
             label = "scratch note" if scope == "scratch" else "result file"
             step = f"Saving {label}: {rel}" if rel else f"Saving {label}"
+        elif name == "edit_workspace_file":
+            rel = _short(args.get("relative_path"), 80)
+            step = f"Updating workspace file: {rel}" if rel else "Updating workspace file"
         elif name == "read_workspace_file":
             rel = _short(args.get("relative_path"), 80)
             step = f"Reading workspace file: {rel}" if rel else "Reading workspace file"

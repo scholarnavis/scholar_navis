@@ -18,11 +18,38 @@ EXT_DIR = REPO_ROOT / "browser_extension"
 DEFAULT_OUT_DIR = REPO_ROOT / "dist"
 
 #: Directories and files excluded from store submissions.
-EXCLUDED_DIRS = {"tests", "__pycache__", ".git", ".vscode", ".idea", "node_modules"}
-EXCLUDED_FILES = {"README.md", ".DS_Store", "Thumbs.db"}
+EXCLUDED_DIRS = {"tests", "__pycache__", ".git", ".vscode", ".idea", "node_modules", "store_assets"}
+EXCLUDED_FILES = {"README.md", "PRIVACY.md", "STORE_LISTING.md", ".DS_Store", "Thumbs.db"}
 EXCLUDED_SUFFIXES = (".test.js", ".test.mjs", ".map", ".zip", ".log")
 
 MAX_CWS_DESCRIPTION_CHARS = 132
+
+
+def _resolve_i18n_field(ext_dir: Path, raw_value: str) -> dict[str, str]:
+    """Resolve a manifest field or ``__MSG_key__`` across all ``_locales/*/messages.json``."""
+    value = str(raw_value or "").strip()
+    if not (value.startswith("__MSG_") and value.endswith("__") and len(value) > 8):
+        return {"default": value}
+    msg_key = value[6:-2]
+    locales_dir = ext_dir / "_locales"
+    if not locales_dir.is_dir():
+        raise FileNotFoundError(
+            f"Manifest uses i18n placeholder {value!r}, but '_locales/' directory is missing."
+        )
+    resolved: dict[str, str] = {}
+    for locale_dir in sorted(p for p in locales_dir.iterdir() if p.is_dir()):
+        msg_file = locale_dir / "messages.json"
+        if not msg_file.is_file():
+            raise FileNotFoundError(f"Missing messages.json under {locale_dir}")
+        data = json.loads(msg_file.read_text(encoding="utf-8"))
+        entry = data.get(msg_key)
+        msg_text = str((entry or {}).get("message") or "").strip() if isinstance(entry, dict) else ""
+        if not msg_text:
+            raise ValueError(f"Locale '{locale_dir.name}' is missing non-empty message for '{msg_key}'.")
+        resolved[locale_dir.name] = msg_text
+    if not resolved:
+        raise ValueError(f"No locale folders found under {locales_dir}")
+    return resolved
 
 
 def validate_manifest(ext_dir: Path) -> dict:
@@ -41,10 +68,24 @@ def validate_manifest(ext_dir: Path) -> dict:
     desc = str(manifest.get("description") or "").strip()
     if not desc:
         raise ValueError("manifest.json is missing 'description'.")
-    if len(desc) > MAX_CWS_DESCRIPTION_CHARS:
-        raise ValueError(
-            f"manifest.json description length ({len(desc)}) exceeds Chrome Web Store limit ({MAX_CWS_DESCRIPTION_CHARS})."
-        )
+    desc_by_locale = _resolve_i18n_field(ext_dir, desc)
+    for locale_name, localized_desc in desc_by_locale.items():
+        if len(localized_desc) > MAX_CWS_DESCRIPTION_CHARS:
+            raise ValueError(
+                f"manifest description for locale '{locale_name}' length ({len(localized_desc)}) "
+                f"exceeds Chrome Web Store limit ({MAX_CWS_DESCRIPTION_CHARS})."
+            )
+    # Also verify localized name & default_title when using __MSG_*__ placeholders
+    _resolve_i18n_field(ext_dir, str(manifest.get("name") or ""))
+    action_title = str((manifest.get("action") or {}).get("default_title") or "").strip()
+    if action_title:
+        _resolve_i18n_field(ext_dir, action_title)
+    if str(manifest.get("default_locale") or "").strip():
+        default_locale = str(manifest["default_locale"]).strip()
+        if not (ext_dir / "_locales" / default_locale / "messages.json").is_file():
+            raise FileNotFoundError(
+                f"default_locale '{default_locale}' does not exist under _locales/"
+            )
 
     # Verify all referenced icons & entry points exist
     required_rel_paths = set()
@@ -112,6 +153,31 @@ def pack_extension(ext_dir: Path = EXT_DIR, out_path: Path | None = None) -> tup
     return out_path, archived_names
 
 
+def export_store_assets(out_dir: Path | None = None) -> list[Path]:
+    """Generate crisp 128x128 (Chrome) and 300x300 (Edge Partner Center) store logos."""
+    from PIL import Image
+
+    target_dir = out_dir or (DEFAULT_OUT_DIR / "store_assets")
+    target_dir.mkdir(parents=True, exist_ok=True)
+    src_icon = REPO_ROOT / "Assets" / "icon.png"
+    if not src_icon.is_file():
+        src_icon = EXT_DIR / "icons" / "icon128.png"
+    if not src_icon.is_file():
+        raise FileNotFoundError("No source icon found for generating store assets.")
+
+    generated: list[Path] = []
+    with Image.open(src_icon) as im:
+        rgba = im.convert("RGBA")
+        for filename, size in (
+            ("chrome_store_icon_128x128.png", (128, 128)),
+            ("edge_store_logo_300x300.png", (300, 300)),
+        ):
+            dest = target_dir / filename
+            rgba.resize(size, Image.Resampling.LANCZOS).save(dest, format="PNG")
+            generated.append(dest)
+    return generated
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Build a store-ready ZIP archive for the Scholar Navis browser extension."
@@ -122,6 +188,11 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="Optional output ZIP path (default: dist/scholar_navis_web_guide_v<version>.zip)",
     )
+    parser.add_argument(
+        "--store-assets",
+        action="store_true",
+        help="Also generate 128x128 (Chrome) & 300x300 (Edge) store logo PNGs under dist/store_assets/.",
+    )
     args = parser.parse_args(argv)
 
     out_path, entries = pack_extension(EXT_DIR, args.out)
@@ -129,6 +200,10 @@ def main(argv: list[str] | None = None) -> int:
     print(f"[+] Packed {len(entries)} files -> {out_path} ({size_kb:.1f} KiB)")
     for name in entries:
         print(f"    - {name}")
+    if args.store_assets:
+        assets = export_store_assets()
+        for asset in assets:
+            print(f"[+] Store asset -> {asset}")
     return 0
 
 

@@ -1,15 +1,17 @@
 {
   "manifest_version": 3,
-  "name": "Scholar Navis Web Guide",
+  "default_locale": "en",
+  "name": "__MSG_extName__",
   "version": "1.1.0",
-  "description": "面向生物信息学与科研网站的 AI 引导与采集助手：全站工具索引、表单解析高亮、登录态采数与非OA全文一键回填，联动 Scholar Navis Python 分析与绘图。",
+  "description": "__MSG_extDescription__",
+  "homepage_url": "https://github.com/scholarnavis/scholar_navis",
   "icons": {
     "16": "icons/icon16.png",
     "48": "icons/icon48.png",
     "128": "icons/icon128.png"
   },
   "action": {
-    "default_title": "打开 Scholar Navis 科研引导边栏",
+    "default_title": "__MSG_actionTitle__",
     "default_icon": {
       "16": "icons/icon16.png",
       "48": "icons/icon48.png",

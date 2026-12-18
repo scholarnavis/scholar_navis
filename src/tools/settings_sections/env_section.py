@@ -686,6 +686,47 @@ class EnvSectionMixin:
         self.lbl_mcp_copy_status.setWordWrap(True)
         ThemeManager().apply_class(self.lbl_mcp_copy_status, "hint")
 
+        ext_row = QHBoxLayout()
+        ext_row.setSpacing(8)
+        self.btn_install_chrome_ext = QPushButton(tr("Install for Chrome"))
+        self.btn_install_chrome_ext.setCursor(Qt.PointingHandCursor)
+        self.btn_install_chrome_ext.setToolTip(
+            tr("Open Chrome Web Store in Chrome so you can review permissions and click Install")
+        )
+        self.btn_install_chrome_ext.clicked.connect(
+            lambda: self._on_install_browser_extension("chrome")
+        )
+
+        self.btn_install_edge_ext = QPushButton(tr("Install for Edge"))
+        self.btn_install_edge_ext.setCursor(Qt.PointingHandCursor)
+        self.btn_install_edge_ext.setToolTip(
+            tr("Open Microsoft Edge Add-ons in Edge so you can review permissions and click Get")
+        )
+        self.btn_install_edge_ext.clicked.connect(
+            lambda: self._on_install_browser_extension("edge")
+        )
+
+        self.btn_local_browser_ext = QPushButton(tr("Local / Offline Install"))
+        self.btn_local_browser_ext.setCursor(Qt.PointingHandCursor)
+        self.btn_local_browser_ext.setToolTip(
+            tr("Open local browser_extension folder and step-by-step Developer Mode instructions")
+        )
+        self.btn_local_browser_ext.clicked.connect(self._on_open_local_extension_guide)
+
+        ext_row.addWidget(self.btn_install_chrome_ext)
+        ext_row.addWidget(self.btn_install_edge_ext)
+        ext_row.addWidget(self.btn_local_browser_ext)
+        ext_row.addStretch(1)
+
+        self.lbl_ext_install_status = QLabel(
+            tr(
+                "Opens the official Chrome Web Store or Microsoft Edge Add-ons page in your "
+                "browser — you review permissions and manually click Install to authorize."
+            )
+        )
+        self.lbl_ext_install_status.setWordWrap(True)
+        ThemeManager().apply_class(self.lbl_ext_install_status, "hint")
+
         layout.addRow("", self.chk_api_auto_start)
         layout.addRow(tr("Host Address:"), self.input_api_host)
         layout.addRow(tr("Server Port:"), port_row)
@@ -693,9 +734,163 @@ class EnvSectionMixin:
         layout.addRow(tr("Access Key:"), self.input_api_key)
         layout.addRow(tr("MCP Server:"), mcp_row)
         layout.addRow("", self.lbl_mcp_copy_status)
+        layout.addRow(tr("Browser Extension:"), ext_row)
+        layout.addRow("", self.lbl_ext_install_status)
         layout.addRow("", self.lbl_api_server_hint)
 
         self.layout.addWidget(group)
+
+    def _on_install_browser_extension(self, browser: str = "chrome"):
+        from src.core.extension_store import get_store_url, normalize_browser_key, open_store_page
+        from src.ui.components.toast import ToastManager
+
+        key = normalize_browser_key(browser)
+        settings = getattr(self.config, "user_settings", None) or {}
+        url = get_store_url(key, settings=settings)
+        store_name = (
+            tr("Chrome Web Store") if key == "chrome" else tr("Microsoft Edge Add-ons")
+        )
+        if not url:
+            self._show_extension_install_dialog(preferred_browser=key, store_pending=True)
+            return
+
+        ok, detail = open_store_page(key, url)
+        tm = ThemeManager()
+        if ok:
+            msg = tr(
+                "Opened {store} — review permissions and click Install in your browser to authorize."
+            ).format(store=store_name)
+            if hasattr(self, "lbl_ext_install_status"):
+                self.lbl_ext_install_status.setStyleSheet(
+                    f"color: {tm.color('success')}; font-size: 12px;"
+                )
+                self.lbl_ext_install_status.setText(msg)
+            ToastManager().show(msg, "success")
+        else:
+            msg = tr("Could not open {store}: {error}").format(store=store_name, error=detail)
+            if hasattr(self, "lbl_ext_install_status"):
+                self.lbl_ext_install_status.setStyleSheet(
+                    f"color: {tm.color('warning')}; font-size: 12px;"
+                )
+                self.lbl_ext_install_status.setText(msg)
+            ToastManager().show(msg, "warning")
+
+    def _on_open_local_extension_guide(self):
+        self._show_extension_install_dialog(preferred_browser="chrome", store_pending=False)
+
+    def _show_extension_install_dialog(
+        self,
+        preferred_browser: str = "chrome",
+        store_pending: bool = False,
+    ):
+        from PySide6.QtWidgets import QApplication
+        from src.core.extension_store import (
+            EXTENSION_RELEASES_URL,
+            find_local_extension_dir,
+            get_extensions_manage_url,
+            normalize_browser_key,
+            open_local_extension_folder,
+            open_store_page,
+            read_local_extension_version,
+        )
+        from src.ui.components.dialogs.base import BaseDialog
+        from src.ui.components.toast import ToastManager
+
+        key = normalize_browser_key(preferred_browser)
+        manage_url = get_extensions_manage_url(key)
+        browser_label = "Microsoft Edge" if key == "edge" else "Google Chrome"
+        store_name = (
+            tr("Microsoft Edge Add-ons") if key == "edge" else tr("Chrome Web Store")
+        )
+        ext_dir = find_local_extension_dir()
+        ext_ver = read_local_extension_version()
+        ver_suffix = f" (v{ext_ver})" if ext_ver else ""
+
+        dlg = BaseDialog(
+            self.widget,
+            title=tr("Install Browser Extension") + ver_suffix,
+            width=520,
+        )
+        tm = ThemeManager()
+
+        if store_pending:
+            banner = QLabel(
+                tr(
+                    "{store} listing is not linked yet (awaiting store review / ID configuration).\n"
+                    "You can install immediately from the local extension folder below or download "
+                    "the release package from GitHub."
+                ).format(store=store_name)
+            )
+            banner.setWordWrap(True)
+            banner.setStyleSheet(
+                f"color: {tm.color('warning')}; font-size: 12px; background: transparent; border: none;"
+            )
+            dlg.content_layout.addWidget(banner)
+
+        steps_html = (
+            f"<div style='line-height: 1.55; font-size: 13px; color: {tm.color('text_main')};'>"
+            f"<b>{tr('Manual Installation Steps ({browser}):').format(browser=browser_label)}</b><br>"
+            f"1. {tr('Open {url} in {browser} and enable Developer mode.').format(url=f'<code>{manage_url}</code>', browser=browser_label)}<br>"
+            f"2. {tr('Click Load unpacked and select the local browser_extension folder below.')}<br>"
+            f"3. {tr('Confirm extension permissions and pin Scholar Navis Web Guide to the toolbar.')}"
+            f"</div>"
+        )
+        lbl_steps = QLabel(steps_html)
+        lbl_steps.setWordWrap(True)
+        lbl_steps.setTextFormat(Qt.RichText)
+        lbl_steps.setStyleSheet("background: transparent; border: none;")
+        dlg.content_layout.addWidget(lbl_steps)
+
+        if ext_dir is not None:
+            path_lbl = QLabel(f"<code>{ext_dir}</code>")
+            path_lbl.setWordWrap(True)
+            path_lbl.setTextInteractionFlags(Qt.TextSelectableByMouse)
+            path_lbl.setStyleSheet(
+                f"color: {tm.color('text_muted')}; font-size: 11px; "
+                f"background-color: {tm.color('bg_input')}; border: 1px solid {tm.color('border')}; "
+                f"border-radius: 4px; padding: 6px 8px;"
+            )
+            dlg.content_layout.addWidget(path_lbl)
+
+        def _copy_manage_url():
+            cb = QApplication.clipboard()
+            if cb is not None:
+                cb.setText(manage_url)
+            ToastManager().show(
+                tr("Copied {url} to clipboard.").format(url=manage_url), "success"
+            )
+
+        def _open_folder():
+            ok, detail = open_local_extension_folder()
+            if ok:
+                ToastManager().show(
+                    tr("Opened local browser_extension folder."), "success"
+                )
+            else:
+                ToastManager().show(detail, "warning")
+
+        def _open_releases():
+            open_store_page(key, EXTENSION_RELEASES_URL, allow_releases=True)
+
+        dlg.add_button(
+            tr("Copy {url}").format(url=manage_url),
+            _copy_manage_url,
+        )
+        if ext_dir is not None:
+            dlg.add_button(
+                tr("Open Extension Folder"),
+                _open_folder,
+                is_primary=True,
+            )
+        else:
+            dlg.add_button(
+                tr("GitHub Releases"),
+                _open_releases,
+                is_primary=True,
+            )
+        dlg.add_button(tr("Close"), dlg.accept)
+        dlg._apply_theme()
+        dlg.exec()
 
     def _on_copy_mcp_config(self, transport: str = "stdio"):
         from PySide6.QtWidgets import QApplication
