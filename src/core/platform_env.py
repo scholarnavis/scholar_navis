@@ -195,17 +195,92 @@ def path_total_bytes(path: str) -> int | None:
         return None
 
 
+_LINUX_ENV_STRIP_KEYS = (
+    "QT_PLUGIN_PATH",
+    "QT_QPA_PLATFORM_PLUGIN_PATH",
+    "QT_QPA_PLATFORM",
+    "QT_QPA_FONTDIR",
+    "QML2_IMPORT_PATH",
+    "QML_IMPORT_PATH",
+    "PYTHONHOME",
+    "PYTHONPATH",
+    "GIO_MODULE_DIR",
+    "GTK_PATH",
+    "GTK_IM_MODULE_FILE",
+)
+
+
+def _desktop_open_env() -> dict | None:
+    """为 Linux 外部桌面打开器构造干净的环境变量，避免 PySide6/PyInstaller 注入库导致文件管理器崩溃。"""
+    if not is_linux():
+        return None
+    env = os.environ.copy()
+    # PyInstaller / AppImage 常备份原始 LD_LIBRARY_PATH；有则恢复，无则移除避免劫持系统 Qt/GTK 库
+    orig_ld = env.pop("LD_LIBRARY_PATH_ORIG", None)
+    if orig_ld is not None:
+        env["LD_LIBRARY_PATH"] = orig_ld
+    else:
+        env.pop("LD_LIBRARY_PATH", None)
+    for key in _LINUX_ENV_STRIP_KEYS:
+        env.pop(key, None)
+    return env
+
+
 def _launch_first(candidates: list, target: str) -> bool:
-    """按顺序尝试拉起外部程序，任一成功即返回 True。"""
+    """按顺序尝试拉起外部程序，任一成功即返回 True。
+
+    Linux 下清理 Qt/PyInstaller 注入的环境变量，并在拉起后短等 150ms 检查是否立刻非零退出
+    （例如 xdg-open 缺关联或库冲突），避免误报成功而跳过后续可用候选。
+    """
+    child_env = _desktop_open_env()
     for exe, args in candidates:
         try:
-            subprocess.Popen([exe, *args],
-                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            popen_kwargs = {
+                "stdout": subprocess.DEVNULL,
+                "stderr": subprocess.PIPE if is_linux() else subprocess.DEVNULL,
+            }
+            if child_env is not None:
+                popen_kwargs["env"] = child_env
+                popen_kwargs["start_new_session"] = True
+            proc = subprocess.Popen([exe, *args], **popen_kwargs)
+            if is_linux():
+                try:
+                    rc = proc.wait(timeout=0.15)
+                except subprocess.TimeoutExpired:
+                    rc = None
+                if rc is not None and rc != 0:
+                    err = ""
+                    try:
+                        err = (proc.stderr.read() or b"").decode("utf-8", errors="replace").strip()
+                    except Exception:
+                        pass
+                    logger.warning(
+                        "Launcher %s exited with code %s for %s: %s",
+                        exe, rc, target, err[:200],
+                    )
+                    continue
+                if proc.stderr is not None:
+                    try:
+                        proc.stderr.close()
+                    except Exception:
+                        pass
             logger.debug(f"Launched {exe} for: {target}")
             return True
         except OSError as e:
             logger.warning(f"Failed to launch {exe}: {e}")
     return False
+
+
+def _qt_open_local_fallback(target: str) -> bool:
+    """Linux 外部 CLI 打开器全部失败时，尝试走 Qt QDesktopServices 兜底。"""
+    try:
+        from PySide6.QtCore import QUrl
+        from PySide6.QtGui import QDesktopServices
+
+        url = QUrl.fromLocalFile(target) if os.path.exists(target) else QUrl(target)
+        return bool(QDesktopServices.openUrl(url))
+    except Exception:
+        return False
 
 
 def open_with_system(target: str) -> bool:
@@ -229,13 +304,19 @@ def open_with_system(target: str) -> bool:
         return _launch_first([("open", [target])], target)
     candidates = [
         (found, args)
-        for exe, args in (("xdg-open", [target]), ("gio", ["open", target]),
-                          ("kde-open5", [target]), ("kde-open", [target]))
+        for exe, args in (
+            ("xdg-open", [target]),
+            ("gio", ["open", target]),
+            ("kioclient5", ["exec", target]),
+            ("kioclient", ["exec", target]),
+            ("kde-open5", [target]),
+            ("kde-open", [target]),
+        )
         if (found := shutil.which(exe))
     ]
     if not candidates:
         logger.warning("No CLI opener (xdg-open/gio/kde-open) available")
-    return _launch_first(candidates, target)
+    return _launch_first(candidates, target) or _qt_open_local_fallback(target)
 
 
 def prepare_external_open_path(
@@ -296,6 +377,48 @@ def prepare_external_open_path(
     return temp_file_path
 
 
+def _linux_dbus_show_item(file_path: str) -> bool:
+    """通过 FreeDesktop FileManager1 D-Bus 接口在 Linux 文件管理器中高亮选中文件。"""
+    try:
+        import pathlib
+
+        uri = pathlib.Path(os.path.abspath(file_path)).as_uri()
+    except Exception:
+        return False
+    child_env = _desktop_open_env()
+    dbus_cmds = []
+    if gdbus := shutil.which("gdbus"):
+        dbus_cmds.append([
+            gdbus, "call", "--session",
+            "--dest", "org.freedesktop.FileManager1",
+            "--object-path", "/org/freedesktop/FileManager1",
+            "--method", "org.freedesktop.FileManager1.ShowItems",
+            f"['{uri}']", "",
+        ])
+    if dbus_send := shutil.which("dbus-send"):
+        dbus_cmds.append([
+            dbus_send, "--session", "--dest=org.freedesktop.FileManager1",
+            "--type=method_call", "--print-reply",
+            "/org/freedesktop/FileManager1",
+            "org.freedesktop.FileManager1.ShowItems",
+            f"array:string:{uri}", "string:",
+        ])
+    for cmd in dbus_cmds:
+        try:
+            res = subprocess.run(
+                cmd,
+                env=child_env,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=2.0,
+            )
+            if res.returncode == 0:
+                return True
+        except Exception:
+            continue
+    return False
+
+
 def reveal_in_file_manager(path: str) -> bool:
     """在系统文件管理器中定位文件或直接打开目录（Explorer / Finder / Linux 文件管理器）。"""
     if not path:
@@ -307,18 +430,31 @@ def reveal_in_file_manager(path: str) -> bool:
         return _launch_first([("explorer", ["/select,", path])], path)
     if is_macos():
         return _launch_first([("open", ["-R", path])], path)
+    # Linux：先尝试 FreeDesktop D-Bus 高亮文件，再回退打开所在目录（并清理 Qt/PyInstaller 环境变量）
+    if os.path.isfile(path) and _linux_dbus_show_item(path):
+        return True
     folder = os.path.dirname(path) or path
+    if not os.path.isdir(folder):
+        return False
     candidates = [
         (found, args)
         for exe, args in (
             ("xdg-open", [folder]),
             ("gio", ["open", folder]),
+            ("kioclient5", ["exec", folder]),
+            ("kioclient", ["exec", folder]),
             ("kde-open5", [folder]),
             ("kde-open", [folder]),
+            ("nautilus", [folder]),
+            ("dolphin", [folder]),
+            ("thunar", [folder]),
+            ("nemo", [folder]),
+            ("pcmanfm", [folder]),
+            ("caja", [folder]),
         )
         if (found := shutil.which(exe))
     ]
-    return _launch_first(candidates, folder)
+    return _launch_first(candidates, folder) or _qt_open_local_fallback(folder)
 
 #: Linux 上 Qt / QtWebEngine 需要的系统库 → 各发行版包名。
 #: 键为 soname（ImportError 中出现的名字），值为包名映射。

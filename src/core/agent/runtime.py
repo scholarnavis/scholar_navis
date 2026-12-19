@@ -3719,14 +3719,19 @@ class AgentRuntime:
         # 这个 DOI 已经有校验通过的本地 PDF：直接用，既不再联网也不再弹窗。
         from src.core import fulltext_store
 
+        max_chars = args.get("max_chars")
         linked = ""
         if doi and self.fulltext_link_exempt:
             self.log_fn("INFO", "Developer self-test: DOI link memory is disabled for this "
                                 "run; the PDF will not be remembered.")
         elif doi:
-            linked = fulltext_store.resolve(doi, title)
+            try:
+                linked = fulltext_store.resolve(doi, title)
+            except Exception as e:
+                logger.warning("fulltext_store.resolve failed for %s: %s", doi, e)
+                linked = ""
         if linked:
-            ok, brief_json = self._brief_from_pdf(linked, payload, doi)
+            ok, brief_json = self._brief_from_pdf(linked, payload, doi, max_chars=max_chars)
             if ok:
                 self.log_fn("INFO", f"Full text already linked to {doi}: "
                                     f"using {os.path.basename(linked)} (no download needed).")
@@ -3802,7 +3807,7 @@ class AgentRuntime:
                             "and tell the user which paper's full text is missing."),
             }, ensure_ascii=False)
 
-        ok, brief_json = self._brief_from_pdf(path, payload, doi)
+        ok, brief_json = self._brief_from_pdf(path, payload, doi, max_chars=max_chars)
         can_link_path = str(path or "").lower().endswith(fulltext_store.SUPPORTED_FULLTEXT_EXTS)
         if ok and doi and self.fulltext_link_exempt:
             self.log_fn("INFO", "Developer self-test: the delivered full text is NOT linked to "
@@ -3817,11 +3822,20 @@ class AgentRuntime:
                 fulltext_store.link(doi, path, title)
         return brief_json
 
-    def _brief_from_pdf(self, path: str, payload: dict, doi: str = "") -> tuple:
-        """把一份本地 PDF 或浏览器采集的全文 Markdown/TXT 变成"阅读简报"结果；返回 ``(是否成功, JSON 文本)``。
+    def _brief_from_pdf(
+        self,
+        path: str,
+        payload: dict,
+        doi: str = "",
+        max_chars: Optional[int] = None,
+    ) -> tuple:
+        """解析本地 PDF 或浏览器采集全文（.md/.txt），裁剪非正文尾部后直接返回正文；返回 ``(是否成功, JSON 文本)``。
 
-        正文同时进入证据库（见 :meth:`_load_user_pdf`），因此引用校验能逐字命中。
+        全文完整文本同时进入证据库（见 :meth:`_load_user_pdf`），因此引用校验能逐字命中；
+        返回给模型上下文的则是裁掉 References / Acknowledgements / Disclaimers 等非正文尾部后的正文。
         """
+        from src.core.fulltext_trimmer import trim_fulltext_pages
+
         pages, meta = self._load_user_pdf(path, payload)
         is_pdf = str(path or "").lower().endswith(".pdf")
         if not pages:
@@ -3832,27 +3846,54 @@ class AgentRuntime:
                             "with extractable text. Answer with what you have and tell the "
                             "user the file was unusable."),
             }, ensure_ascii=False)
-        brief = self._analyse_fulltext(pages, payload)
+
+        trim_res = trim_fulltext_pages(pages)
+        trimmed_pages = trim_res.pages or pages
+        body = "\n\n".join(f"[p{page}] {text}" for page, text in trimmed_pages)
+
+        try:
+            limit = int(max_chars) if max_chars is not None else self._FULLTEXT_ANALYST_CHARS
+        except (TypeError, ValueError):
+            limit = self._FULLTEXT_ANALYST_CHARS
+        limit = max(2000, min(limit, 120000))
+        truncated = len(body) > limit
+        body_out = body[:limit]
+
         source_label = "user-provided PDF" if is_pdf else "browser-captured full text"
-        self.log_fn("INFO", f"Full text ready from {os.path.basename(path)} ({source_label}): "
-                            f"{len(pages)} page block(s)")
-        return True, json.dumps({
+        self.log_fn(
+            "INFO",
+            f"Full text ready from {os.path.basename(path)} ({source_label}): "
+            f"{len(trimmed_pages)}/{len(pages)} page block(s), "
+            f"{len(body_out)} chars (saved {trim_res.saved_chars} chars)",
+        )
+        out = {
             "status": "success",
             "source": source_label,
-            "pages": len(pages),
+            "pages": len(trimmed_pages),
+            "total_pages": len(pages),
             "doi": str(meta.get("doi") or doi or ""),
-            "content": brief,
-            "message": ("Reading brief extracted from the full text. The body itself is "
-                        "already in the app's evidence store, so snippets copied verbatim "
-                        "from the quotes above (or from that paper) pass verification. "
-                        "Cite it like any other source."),
-        }, ensure_ascii=False)
+            "content": body_out,
+            "full_text": body_out,
+            "chars": len(body),
+            "truncated": truncated,
+            "message": (
+                "Trimmed full text extracted from the paper (non-body back-matter such as "
+                "References, Acknowledgements, and Disclaimers removed to save context). "
+                "The body is already in the app's evidence store, so verbatim snippets copied "
+                "from it pass verification. Cite it like any other source."
+            ),
+        }
+        if trim_res.removed_sections:
+            out["original_chars"] = trim_res.original_chars
+            out["trimmed_sections"] = trim_res.removed_sections
+        return True, json.dumps(out, ensure_ascii=False)
 
     def _linked_fulltext_result(self, args: dict) -> Optional[str]:
-        """``fetch_paper_fulltext`` 的本地优先：该 DOI 已关联 PDF 就直接出正文。
+        """``fetch_paper_fulltext`` 的本地优先：该 DOI 已关联 PDF/Markdown 就直接读取并裁剪出正文。
 
         用户交过一次的文件不该再联网取一遍：网络既慢又可能 503，而正确答案就躺在
-        本地。返回 None 表示没有可用关联，调用方照常联网。
+        本地。若关联文件丢失、无法读取或解析失败，自动解除关联并返回 None，让后续
+        链路继续（OA 查询或自动弹出手动递交窗口）。
         """
         doi = str((args or {}).get("doi") or "").strip()
         if not doi or self.fulltext_link_exempt:
@@ -3861,21 +3902,29 @@ class AgentRuntime:
         from src.core import fulltext_store
 
         title = str((args or {}).get("title") or "").strip()
-        path = fulltext_store.resolve(doi, title)
+        max_chars = (args or {}).get("max_chars")
+        try:
+            path = fulltext_store.resolve(doi, title)
+        except Exception as e:
+            logger.warning("fulltext_store.resolve failed for %s: %s", doi, e)
+            fulltext_store.unlink(doi)
+            return None
         if not path:
             return None
-        ok, brief_json = self._brief_from_pdf(path, {"doi": doi, "title": title}, doi)
+        ok, brief_json = self._brief_from_pdf(path, {"doi": doi, "title": title}, doi, max_chars=max_chars)
         if not ok:
             fulltext_store.unlink(doi)
             return None
         try:
             data = json.loads(brief_json)
         except (TypeError, ValueError):
+            fulltext_store.unlink(doi)
             return None
-        data["full_text"] = str(data.pop("content", "") or "")
-        data["source"] = "linked local PDF"
+        data["full_text"] = str(data.get("full_text") or data.pop("content", "") or "")
+        data.pop("content", None)
+        data["source"] = "linked local full text"
         data["conclusion"] = "user_provided_pdf"
-        self.log_fn("INFO", f"Full text served from the linked PDF for {doi} "
+        self.log_fn("INFO", f"Full text served from the linked file for {doi} "
                             f"({os.path.basename(path)}); network fetch skipped.")
         return json.dumps(data, ensure_ascii=False)
 
@@ -3957,6 +4006,8 @@ class AgentRuntime:
             "doi": doi,
             "title": title,
             "url": landing,
+            "reason": str((args or {}).get("reason") or "").strip(),
+            "max_chars": (args or {}).get("max_chars"),
             "note": note,
         })
 
@@ -3971,18 +4022,25 @@ class AgentRuntime:
             if "is_oa" in merged:
                 # 用户交回的文件就是可读正文：这条结论不该继续挂着 False。
                 merged["is_oa"] = True
+            body_text = str(answer.get("full_text") or answer.get("content") or "")
             merged.update({
                 "source": str(answer.get("source") or "user-provided PDF"),
-                "full_text": str(answer.get("content") or ""),
+                "full_text": body_text,
                 "pages": answer.get("pages", 0),
-                "chars": len(str(answer.get("content") or "")),
+                "total_pages": answer.get("total_pages", answer.get("pages", 0)),
+                "chars": int(answer.get("chars") or len(body_text)),
+                "truncated": bool(answer.get("truncated", False)),
                 "doi": str(answer.get("doi") or doi),
                 "conclusion": "user_provided_pdf",
                 "message": (
-                    "The paper body is now available from the user's own PDF; the reading "
-                    "brief below carries verbatim quotes and page numbers. Use it, and do "
-                    "not claim the full text was unavailable."),
+                    "The trimmed paper body is now available (non-body back-matter such as "
+                    "References, Acknowledgements, and Disclaimers removed to save context). "
+                    "Use it directly and quote verbatim for cite_references."),
             })
+            if answer.get("trimmed_sections"):
+                merged["trimmed_sections"] = answer["trimmed_sections"]
+            if answer.get("original_chars"):
+                merged["original_chars"] = answer["original_chars"]
             return json.dumps(merged, ensure_ascii=False)
 
         # 用户放弃 / 文件不可用：把"问过了"写进结果，模型据实说明即可，别再请求一次。

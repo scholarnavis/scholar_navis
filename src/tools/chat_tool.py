@@ -33,9 +33,9 @@ from typing import Any, Dict, List, Optional
 from PySide6.QtCore import QTimer, Signal
 from PySide6.QtWidgets import QStackedWidget, QVBoxLayout, QWidget
 
-from src.core import chat_session
+from src.core import chat_session, workspace_files
 from src.core.chat_archive import (DEFAULT_TAB_NAME, TAB_NAME_MAX,
-                                  clean_tab_name)
+                                  clean_tab_name, validate_tab_name)
 from src.core.i18n import tr
 from src.tools.base_tool import BaseTool
 from src.ui.components.chat_tabs import ChatTabBar
@@ -145,15 +145,15 @@ class ChatTool(BaseTool):
             它占着自己的旧名字，默认名会被判成重名而多出 `` (1)``）。
         """
         base = self._display_tab_name(desired)
-        taken = {tab["name"] for tab in self._tabs if tab["id"] != exclude_id}
-        if base not in taken:
+        taken = {tab["name"].casefold() for tab in self._tabs if tab["id"] != exclude_id}
+        if base.casefold() not in taken:
             return base
 
         number = 1
         while True:
             suffix = f" ({number})"
             candidate = clean_tab_name(base[: max(1, TAB_NAME_MAX - len(suffix))] + suffix)
-            if candidate not in taken:
+            if candidate.casefold() not in taken:
                 logger.info("Tab name %r is taken; using %r instead.", base, candidate)
                 return candidate
             number += 1
@@ -382,6 +382,10 @@ class ChatTool(BaseTool):
             chat_session.clear_tab(tab_id)
             ToastManager().show(tr("Chat history cleared."), "success")
 
+        # 释放工作目录归属标记：下次 AI 读写工作目录时会先清理旧目录内容。
+        workspace_files.release_conversation_workspace(
+            tab_name=tab["name"], conversation_id=tab_id
+        )
         # 对话标签随会话一起清掉：数据库侧的标签关系已由 clear_tab 删除，容器内存里
         # 的这份若不跟着复位，"导出全部"会写出指向已不存在关系的旧标签。
         tab["tags"] = []
@@ -398,22 +402,40 @@ class ChatTool(BaseTool):
     def rename_tab(self, tab_id: str, name: str):
         """重命名标签页。
 
-        输入为空 = 放弃改名（把界面文本拉回当前名称），而不是把标签页改成默认名；
-        名称未变化时同样只做界面复位。改成与别的标签重名时同样会拿到编号
-        （"不能存在重名"对所有入口一视同仁）。
+        * 输入为空：放弃改名并恢复当前名称；
+        * 包含 Windows / Linux / macOS 路径非法字符（\\ / : * ? " < > |）或保留名：拒绝并提示；
+        * 与其他已打开标签页同名（不区分大小写）：拒绝并提示，程序内不允许同时存在同名标签。
         """
         tab = self._find(tab_id)
         if tab is None:
             return
-        if not clean_tab_name(name):
+        raw = str(name or "")
+        if not raw.strip():
             if self._tab_bar is not None:
                 self._tab_bar.set_name(tab_id, tab["name"])
             return
-        # 先判"是否就是本标签页现在的名字"：否则一个本身带编号的名字（如 "对话 (1)"）
-        # 会被自己占位而误判成重名，被加上第二层编号（"对话 (1) (1)"）。
-        if self._display_tab_name(name) == tab["name"]:
+        ok, normalized, err_code = validate_tab_name(raw)
+        if not ok:
+            if self._tab_bar is not None:
+                self._tab_bar.set_name(tab_id, tab["name"])
+            if err_code in ("invalid_chars", "reserved"):
+                ToastManager().show(
+                    tr('Tab name cannot contain path characters (\\ / : * ? " < > |) or reserved names.'),
+                    "warning",
+                )
             return
-        display = self._unique_tab_name(name)
+        display = self._display_tab_name(normalized)
+        if display == tab["name"]:
+            if self._tab_bar is not None:
+                self._tab_bar.set_name(tab_id, tab["name"])
+            return
+        # 程序内不允许同时出现 2 个同名标签（跨平台不区分大小写判定）
+        taken = {t["name"].casefold() for t in self._tabs if t["id"] != tab_id}
+        if display.casefold() in taken:
+            if self._tab_bar is not None:
+                self._tab_bar.set_name(tab_id, tab["name"])
+            ToastManager().show(tr("A tab with this name already exists."), "warning")
+            return
         tab["name"] = display
         if self._tab_bar is not None:
             self._tab_bar.set_name(tab_id, display)

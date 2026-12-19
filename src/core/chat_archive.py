@@ -45,6 +45,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import sqlite3
 import tempfile
 import urllib.parse
@@ -78,6 +79,13 @@ ATTACHMENT_DIR = "attachments"
 DEFAULT_TAB_NAME = "Default Conversation"
 #: 标签页名长度上限：超出部分截断，既避免顶栏被撑爆，也防止恶意归档写入超长串。
 TAB_NAME_MAX = 80
+#: Windows / Linux / macOS 路径中均禁止或跨平台不安全的字符（含 \ / : * ? " < > | 与控制字符）。
+TAB_NAME_FORBIDDEN_CHARS_RE = re.compile(r'[/\\:*?"<>|\x00-\x1f\x7f]')
+_WINDOWS_RESERVED_TAB_NAMES = frozenset({
+    "CON", "PRN", "AUX", "NUL",
+    *(f"COM{i}" for i in range(1, 10)),
+    *(f"LPT{i}" for i in range(1, 10)),
+})
 
 _ZIP_MAGIC = b"PK\x03\x04"
 
@@ -85,17 +93,45 @@ _ZIP_MAGIC = b"PK\x03\x04"
 sanitize = chat_store.sanitize
 
 
-def clean_tab_name(name) -> str:
-    """把任意标签页名归一为可安全落盘 / 上存档的短字符串。
+def validate_tab_name(name) -> Tuple[bool, str, str]:
+    """严格校验用户输入的标签页名称是否符合 Windows / Linux / macOS 跨平台路径规范。
 
-    去掉控制字符、折叠为单行、限长 :data:`TAB_NAME_MAX`；空串表示"未命名"
-    （调用方自行决定回退为 :data:`DEFAULT_TAB_NAME` 还是文件名）。
+    :return: ``(is_valid, normalized_name, error_code)``
+             ``error_code`` 为 ``""`` | ``"empty"`` | ``"invalid_chars"`` | ``"reserved"``。
+    """
+    raw = str(name or "")
+    if not raw.strip():
+        return False, "", "empty"
+    if TAB_NAME_FORBIDDEN_CHARS_RE.search(raw):
+        return False, "", "invalid_chars"
+    normalized = " ".join(raw.split())[:TAB_NAME_MAX].strip()
+    if not normalized:
+        return False, "", "empty"
+    if normalized in (".", "..") or normalized.endswith("."):
+        return False, "", "reserved"
+    stem = normalized.split(".")[0].strip().upper()
+    if stem in _WINDOWS_RESERVED_TAB_NAMES:
+        return False, "", "reserved"
+    return True, normalized, ""
+
+
+def clean_tab_name(name) -> str:
+    """把任意标签页名归一为可安全落盘 / 上存档且跨平台路径合法的短字符串。
+
+    去掉控制字符与 Windows/Linux/macOS 路径非法字符（``\\ / : * ? " < > |``）、
+    折叠为单行、去掉尾随点号、规避 Windows 保留设备名、限长 :data:`TAB_NAME_MAX`；
+    空串表示"未命名"（调用方自行决定回退为 :data:`DEFAULT_TAB_NAME` 还是文件名）。
     """
     text = str(name or "")
-    # 控制字符（含换行/制表/回车）一律换成空格：标签名是单行文本，
-    # 且会被写进归档与界面标签，留着只会让两处显示都出问题。
     text = "".join(" " if ch < " " or ch == "\x7f" else ch for ch in text)
-    return " ".join(text.split())[:TAB_NAME_MAX]
+    text = TAB_NAME_FORBIDDEN_CHARS_RE.sub(" ", text)
+    text = " ".join(text.split())[:TAB_NAME_MAX].strip(" .")
+    if not text or text in (".", ".."):
+        return ""
+    stem = text.split(".")[0].strip().upper()
+    if stem in _WINDOWS_RESERVED_TAB_NAMES:
+        text = f"_{text}"[:TAB_NAME_MAX]
+    return text
 
 
 def normalize_tabs(tabs: Iterable[Dict]) -> List[Dict[str, Any]]:

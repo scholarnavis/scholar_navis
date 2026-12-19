@@ -284,7 +284,11 @@ class TestWorkspaceSandbox(unittest.TestCase):
                     "Endpoint: day 14.\n"
                 )
                 workspace_files.write_file(
-                    "protocol.md", orig, scope="output", tab_name="DiffEditTab"
+                    "protocol.md",
+                    orig,
+                    scope="output",
+                    tab_name="DiffEditTab",
+                    conversation_id="diff-edit-tab",
                 )
 
                 # 1) Targeted search/replace edits
@@ -298,6 +302,7 @@ class TestWorkspaceSandbox(unittest.TestCase):
                     ],
                     scope="output",
                     tab_name="DiffEditTab",
+                    conversation_id="diff-edit-tab",
                 )
                 self.assertEqual(r1["status"], "success")
                 self.assertEqual(r1["edits_applied"], 1)

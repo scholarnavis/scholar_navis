@@ -26,6 +26,7 @@ import mimetypes
 import os
 import pathlib
 import re
+import shutil
 import threading
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -42,6 +43,7 @@ SCOPE_SCRATCH = "scratch"
 VALID_SCOPES = (SCOPE_OUTPUT, SCOPE_SCRATCH)
 
 DEFAULT_TAB_DIRNAME = "default"
+_OWNER_MARKER = ".navis_owner"
 MAX_TAB_DIR_CHARS = 80
 MAX_FILENAME_CHARS = 180
 MAX_PATH_DEPTH = 8
@@ -331,12 +333,114 @@ def resolve_open_target(
     return target, os.path.isdir(target)
 
 
+def _read_owner_marker(t_root: str) -> str:
+    marker = os.path.join(t_root, _OWNER_MARKER)
+    if not os.path.isfile(marker) or os.path.islink(marker):
+        return ""
+    try:
+        with open(marker, "r", encoding="utf-8", errors="replace") as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def _write_owner_marker(t_root: str, conversation_id: str) -> None:
+    cid = str(conversation_id or "").strip()
+    if not cid:
+        return
+    marker = os.path.join(t_root, _OWNER_MARKER)
+    try:
+        safe_io.atomic_write_text(marker, cid)
+    except OSError as e:
+        logger.debug("Failed to write workspace owner marker %s: %s", marker, e)
+
+
+def _clear_dir_contents(t_root: str) -> None:
+    """安全清空目录内所有子文件与子目录（保留目录本身，不跟随符号链接）。"""
+    if not os.path.isdir(t_root) or os.path.islink(t_root):
+        return
+    for entry in os.listdir(t_root):
+        full = os.path.join(t_root, entry)
+        try:
+            if os.path.islink(full) or os.path.isfile(full):
+                os.unlink(full)
+            elif os.path.isdir(full):
+                shutil.rmtree(full)
+        except OSError as e:
+            logger.warning("Failed to remove stale workspace entry %s: %s", full, e)
+
+
+def ensure_conversation_workspace_ready(
+    scope: str,
+    *,
+    tab_name: Any = "",
+    conversation_id: str = "",
+    create: bool = False,
+) -> str:
+    """确保工作目录归属当前对话：若是新对话首次读写且目录已存在旧数据，先清理后再读写。
+
+    通过目录内隐藏标记 ``.navis_owner`` 记录当前归属的 ``conversation_id``：
+    - 同一对话的多轮续写或重启恢复：标记一致，直接复用，不清理；
+    - 全新对话（新 ``conversation_id``）复用了一个历史上遗留的同名目录：标记不存在或
+      不匹配，立即清空目录内容并写入新的归属标记。
+    - ``conversation_id`` 为空时（无会话标识的底层调用）不做自动清空。
+    """
+    norm_scope = str(scope or SCOPE_OUTPUT).strip().lower()
+    s_root = scope_root(norm_scope)
+    t_root = tab_dir(norm_scope, tab_name, conversation_id=conversation_id)
+    _assert_no_symlink_along(s_root, t_root)
+
+    cid = str(conversation_id or "").strip()
+    if not cid:
+        if create and not os.path.exists(t_root):
+            os.makedirs(t_root, exist_ok=True)
+        return t_root
+
+    if os.path.isdir(t_root):
+        prev_owner = _read_owner_marker(t_root)
+        if prev_owner != cid:
+            _clear_dir_contents(t_root)
+            _write_owner_marker(t_root, cid)
+            logger.info(
+                "Cleaned stale workspace %s/%s for new conversation %s (previous owner=%r)",
+                norm_scope,
+                os.path.basename(t_root),
+                cid,
+                prev_owner,
+            )
+    elif create:
+        os.makedirs(t_root, exist_ok=True)
+        _assert_no_symlink_along(s_root, t_root)
+        _write_owner_marker(t_root, cid)
+    return t_root
+
+
+def release_conversation_workspace(
+    *,
+    tab_name: Any = "",
+    conversation_id: str = "",
+) -> None:
+    """释放当前对话对工作目录的归属标记（用于清空/复位最后一个标签页，使下次读写先清理）。"""
+    with _IO_LOCK:
+        for sc in VALID_SCOPES:
+            try:
+                t_root = tab_dir(sc, tab_name, conversation_id=conversation_id)
+            except SandboxViolationError:
+                continue
+            marker = os.path.join(t_root, _OWNER_MARKER)
+            if os.path.isfile(marker) and not os.path.islink(marker):
+                try:
+                    os.unlink(marker)
+                except OSError:
+                    pass
+
+
 def _count_files(root: str) -> int:
     if not os.path.isdir(root):
         return 0
     total = 0
     for _cur, _dirs, files in os.walk(root, followlinks=False):
-        total += len(files)
+        total += sum(1 for f in files if f != _OWNER_MARKER)
     return total
 
 
@@ -483,6 +587,9 @@ def import_file(
     sanitized_rel = _sanitize_import_relative_path(relative_path, subdir=subdir)
 
     with _IO_LOCK:
+        ensure_conversation_workspace_ready(
+            norm_scope, tab_name=tab_name, conversation_id=conversation_id, create=True
+        )
         t_root, target, rel_posix = resolve_sandbox_path(
             norm_scope, sanitized_rel, tab_name=tab_name, conversation_id=conversation_id
         )
@@ -571,6 +678,9 @@ def write_file(
         )
 
     with _IO_LOCK:
+        ensure_conversation_workspace_ready(
+            norm_scope, tab_name=tab_name, conversation_id=conversation_id, create=True
+        )
         t_root, target, rel_posix = resolve_sandbox_path(
             norm_scope, relative_path, tab_name=tab_name, conversation_id=conversation_id
         )
@@ -642,6 +752,10 @@ def read_file(
 ) -> Dict[str, Any]:
     """从当前对话沙盒目录安全读取 UTF-8 文本文件（支持分段偏移）。"""
     norm_scope = str(scope or SCOPE_SCRATCH).strip().lower()
+    with _IO_LOCK:
+        ensure_conversation_workspace_ready(
+            norm_scope, tab_name=tab_name, conversation_id=conversation_id, create=False
+        )
     t_root, target, rel_posix = resolve_sandbox_path(
         norm_scope, relative_path, tab_name=tab_name, conversation_id=conversation_id
     )
@@ -787,7 +901,10 @@ def list_files(
 
     listing: Dict[str, List[Dict[str, Any]]] = {}
     for sc in scopes:
-        t_root = tab_dir(sc, tab_name, conversation_id=conversation_id)
+        with _IO_LOCK:
+            t_root = ensure_conversation_workspace_ready(
+                sc, tab_name=tab_name, conversation_id=conversation_id, create=False
+            )
         entries: List[Dict[str, Any]] = []
         if os.path.isdir(t_root) and not os.path.islink(t_root):
             for current, dirs, files in os.walk(t_root, followlinks=False):
@@ -796,6 +913,8 @@ def list_files(
                     d for d in dirs if not os.path.islink(os.path.join(current, d))
                 )
                 for fname in sorted(files):
+                    if fname == _OWNER_MARKER:
+                        continue
                     fpath = os.path.join(current, fname)
                     if os.path.islink(fpath):
                         continue
@@ -992,6 +1111,9 @@ def edit_file(
         raise ValueError("Provide either non-empty 'edits' or 'unified_diff' to edit_workspace_file.")
 
     with _IO_LOCK:
+        ensure_conversation_workspace_ready(
+            norm_scope, tab_name=tab_name, conversation_id=conversation_id, create=False
+        )
         _assert_no_symlink_along(t_root, target)
         if not os.path.isfile(target):
             raise FileNotFoundError(

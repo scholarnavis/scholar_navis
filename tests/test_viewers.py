@@ -291,6 +291,49 @@ class TestViewers(unittest.TestCase):
             finally:
                 viewer.close()
 
+    def test_developer_render_preview_includes_diff_code_block_and_diff_fixture(self):
+        from src.ui.components.developer_dialog import DeveloperDialog
+
+        logs = []
+        dispatched = []
+        dlg = DeveloperDialog.__new__(DeveloperDialog)
+        dlg._log = lambda msg, level="INFO": logs.append((level, msg))
+        dlg.main_window = type(
+            "MW",
+            (),
+            {
+                "route_dev_conversation": lambda _self, note, user, ai, refs: dispatched.append(
+                    (note, user, ai, refs)
+                )
+            },
+        )()
+        dlg._test_render_preview()
+
+        fails = [(lvl, msg) for lvl, msg in logs if lvl == "FAIL"]
+        self.assertEqual(fails, [], f"Render Preview FAILs: {fails}")
+        self.assertEqual(len(dispatched), 1)
+        ai_text = dispatched[0][2]
+        self.assertIn("```diff", ai_text)
+        self.assertIn("render_preview_demo.diff", ai_text)
+
+        # show_dev_note must render as a clean rich-HTML note, NOT a MSG_ERROR "Generation Terminated" card
+        from PySide6.QtWidgets import QTextBrowser
+        from src.tools.chat_conversation import ChatConversation
+        from src.ui.components.chat_bubble import ChatBubbleWidget
+
+        conv = ChatConversation("22334455667788992233445566778899")
+        ui = conv.get_ui_widget()
+        try:
+            bubble = conv.show_dev_note("Developer test: <b>Render Preview</b> — fake chat.")
+            self.assertEqual(bubble.msg_type, ChatBubbleWidget.MSG_AI)
+            self.assertIsNone(getattr(bubble, "_error_panel", None))
+            plain = "\n".join(tb.toPlainText() for tb in bubble.findChildren(QTextBrowser))
+            self.assertIn("Render Preview", plain)
+            self.assertNotIn("<b>", plain)
+        finally:
+            conv.shutdown()
+            ui.deleteLater()
+
 
 if __name__ == "__main__":
     unittest.main()

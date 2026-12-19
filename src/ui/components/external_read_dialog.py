@@ -286,7 +286,13 @@ class ExternalReadRequestDialog(BaseDialog):
         try:
             from src.core.platform_env import reveal_in_file_manager
 
-            reveal_in_file_manager(target)
+            if not reveal_in_file_manager(target):
+                from src.ui.components.toast import ToastManager
+
+                ToastManager().show(
+                    tr("Could not open folder: {path}").format(path=os.path.dirname(target) or target),
+                    "warning",
+                )
         except Exception as e:
             logger.debug("Reveal external target failed: %s", e)
 

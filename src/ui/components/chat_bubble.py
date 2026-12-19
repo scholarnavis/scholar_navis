@@ -1893,6 +1893,69 @@ class ChatBubbleWidget(QWidget):
         getter = getattr(browser, "bookmark_id_at", None)
         return getter(pos) if callable(getter) else ""
 
+    @staticmethod
+    def _resolve_local_file_at(source, pos) -> str:
+        """解析右键位置是否落在本地 ``file://`` 超链接上，返回本地路径（否则空串）。"""
+        anchor_fn = getattr(source, "anchorAt", None)
+        if not callable(anchor_fn):
+            return ""
+        href = ""
+        try:
+            href = str(anchor_fn(pos) or "").strip()
+        except Exception:
+            href = ""
+        if not href:
+            vp = getattr(source, "viewport", None)
+            if callable(vp):
+                try:
+                    viewport = vp()
+                    if viewport is not None:
+                        href = str(anchor_fn(viewport.mapFrom(source, pos)) or "").strip()
+                except Exception:
+                    href = ""
+        if not href or not href.lower().startswith("file://"):
+            return ""
+        from PySide6.QtCore import QUrl
+
+        qurl = QUrl(href)
+        qurl.setQuery("")
+        qurl.setFragment("")
+        local_path = qurl.toLocalFile()
+        if not local_path:
+            from urllib.parse import unquote, urlparse
+
+            parsed = urlparse(href)
+            local_path = unquote(parsed.path or "")
+            if len(local_path) >= 3 and local_path[0] == "/" and local_path[2] == ":":
+                local_path = local_path[1:]
+        return os.path.abspath(local_path) if local_path else ""
+
+    @staticmethod
+    def _open_file_location(local_path: str) -> None:
+        """在系统文件管理器中打开本地文件/工作区产物所在位置。"""
+        from src.core.platform_env import reveal_in_file_manager
+
+        target = os.path.abspath(str(local_path or ""))
+        if not target:
+            return
+        if not os.path.exists(target):
+            parent = os.path.dirname(target)
+            if parent and os.path.isdir(parent):
+                target = parent
+            else:
+                ToastManager().show(
+                    tr("File not found: {name}").format(name=os.path.basename(local_path)),
+                    "warning",
+                )
+                return
+        if not reveal_in_file_manager(target):
+            ToastManager().show(
+                tr("Could not open folder: {path}").format(
+                    path=os.path.dirname(target) if os.path.isfile(target) else target
+                ),
+                "warning",
+            )
+
     def show_context_menu(self, pos):
         tm = ThemeManager()
         menu = QMenu(self)
@@ -1905,6 +1968,17 @@ class ChatBubbleWidget(QWidget):
         source = self.sender()
         if not isinstance(source, QWidget):
             source = self.lbl_text
+
+        # 工作区 / 本地 file:// 超链接右键：提供「打开文件位置」快速定位到工作目录
+        local_file = self._resolve_local_file_at(source, pos)
+        if local_file:
+            act_reveal = menu.addAction(
+                tm.icon("folder", "text_main"), tr("Open File Location")
+            )
+            act_reveal.triggered.connect(
+                lambda _=False, p=local_file: self._open_file_location(p)
+            )
+            menu.addSeparator()
 
         # 书签：只有存在选区时才可添加；右键落在已有书签上时额外给出移除入口。
         has_selection = False

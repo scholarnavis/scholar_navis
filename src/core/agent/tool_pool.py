@@ -23,7 +23,6 @@ ALWAYS_TOOL_KEYS = (
     "ask_user",
     "suggest_follow_ups",
     "cite_references",
-    "request_fulltext",
     "write_workspace_file",
     "edit_workspace_file",
     "read_workspace_file",

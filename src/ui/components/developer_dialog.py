@@ -370,6 +370,8 @@ Multi-nomenclature cotton IDs are recognized as well: Ghir_A05G01234, GH_A13G251
 | [Demo .txt in the internal text viewer](__TXT_CITE__) | cite:// (.txt) | InternalTextViewer — plain text (no Markdown interpretation) |
 | [Demo YAML in the internal text viewer](__YAML_CITE__) | cite:// (.yaml) | InternalTextViewer — syntax highlighting |
 | [Demo TOML in the internal text viewer](__TOML_CITE__) | cite:// (.toml) | InternalTextViewer — syntax highlighting |
+| [Demo Diff in the internal text viewer](__DIFF_CITE__) | cite:// (.diff) | InternalTextViewer — **Diff View** (+N/-M, line numbers & Raw Text toggle) |
+| [Demo Diff via file:// (internal viewer)](__DIFF_FILE__) | file:// (.diff) | InternalTextViewer — **Diff View** (routed internally via TEXT_VIEWER_EXTS) |
 | [Demo PDF in the internal PDF viewer](__PDF_CITE__) | cite:// (.pdf) | InternalPDFViewer (+ keyword highlight) |
 | [Demo image in the internal image viewer](__PNG_FILE__) | file:// (.png) | internal image viewer |
 | [Demo Markdown via the system default app](__MD_FILE__) | file:// (.md) | system default app |
@@ -392,6 +394,19 @@ Inline image (clicking it opens the same internal image viewer):
 def demo():
     # fenced code block -> <pre>
     return "ok"
+```
+
+Unified Diff code block (`+N / -M` badge, paired inline highlight, wrapped long lines):
+
+```diff
+--- a/experiment_protocol.md
++++ b/experiment_protocol.md
+@@ -1,4 +1,5 @@
+ # Phototropism & Gravitropism Assay
+-Sample size: 24 plants per tray (camera axis parallel to blue light).
++Sample size: 98 plants split into P0a (68) and P0b (30), camera axis 90 degrees orthogonal to blue light.
++Added 940 nm IR backlight and fine carbon micro-dot surface markers for relative elemental elongation rate tracking.
+ Endpoint: measure curvature at 24 h.
 ```
 
 > Blockquote — the `nl2br` and `sane_lists` extensions are active.
@@ -511,6 +526,24 @@ PREVIEW_DEMO_TOML = (
     "[limits]\n"
     "max_images_per_message = 8\n"
     "highlight_max_bytes = 1500000\n"
+)
+
+#: 渲染预览演示 Diff（cite:// / file:// -> 内部文本查看器的 **Diff 视图** 分支）
+PREVIEW_DEMO_DIFF = (
+    "--- a/experiment_protocol.md\n"
+    "+++ b/experiment_protocol.md\n"
+    "@@ -1,5 +1,6 @@\n"
+    " # Scholar Navis - Render Preview Demo (Diff)\n"
+    " \n"
+    "-Sample size: 24 plants across 4 trays (camera parallel to blue light).\n"
+    "+Sample size: 98 plants split into P0a (68) and P0b (30), camera orthogonal to blue light.\n"
+    "+Added 940 nm IR backlight and carbon micro-dot tracking markers.\n"
+    " Endpoint: record stem curvature every 24 h.\n"
+    "@@ -18,3 +19,4 @@\n"
+    " ## Quality Control\n"
+    "-Inspect curvature logs manually in a plain text editor.\n"
+    "+Inspect diff highlights and adaptive figures directly in InternalTextViewer.\n"
+    "+Toggle between Diff View and Raw Text from the toolbar.\n"
 )
 
 
@@ -2592,15 +2625,18 @@ class DeveloperDialog(BaseDialog):
         from src.core.pdf_text import extract_pdf
 
         checks = []
-        brief = str(result.get("content") or "").strip()
-        checks.append(("the reading sub-agent's brief reached the main model",
-                       brief == DEV_FULLTEXT_STUB_BRIEF))
+        body = str(result.get("full_text") or result.get("content") or "").strip()
+        checks.append(("trimmed full text reached the main model", bool(body)))
+        checks.append(("page tags kept in the returned body", bool(re.search(r"\[p\d+\]", body))))
 
         pages_expected, _meta = extract_pdf(path)
         result_pages = int(result.get("pages") or 0)
+        total_pages = int(result.get("total_pages") or result_pages)
         checks.append(("page blocks parsed out of the delivered PDF", result_pages >= 1))
-        checks.append((f"page count matches the PDF ({result_pages} block(s))",
-                       result_pages == len(pages_expected)))
+        checks.append((f"total page count matches the PDF ({total_pages} block(s))",
+                       total_pages == len(pages_expected)))
+        checks.append(("returned body stayed inside the character budget",
+                       len(body) <= runtime._FULLTEXT_ANALYST_CHARS))
 
         if payload.get("doi"):
             checks.append((f"requested DOI echoed back ({payload['doi']})",
@@ -2628,25 +2664,6 @@ class DeveloperDialog(BaseDialog):
                                              title=payload.get("title", "")))))
         quote_ok, quote_note = self._fulltext_verbatim_probe(store, path, payload)
         checks.append((f"verbatim quote from the PDF verifies ({quote_note})", quote_ok))
-
-        messages = captured.get("messages") or []
-        checks.append((f"reading sub-agent called once ({len(messages)} message(s))",
-                       len(messages) == 2))
-        if len(messages) != 2:
-            return checks
-        system = str((messages[0] or {}).get("content") or "")
-        block = str((messages[1] or {}).get("content") or "")
-        checks.append(("question carried into the reading sub-agent",
-                       DEV_FULLTEXT_QUESTION[:32] in block))
-        checks.append(("page tags kept in the analyst block",
-                       bool(re.search(r"\[p\d+\]", block))))
-        checks.append((f"page budget reported ({len(pages_expected)} page(s) total)",
-                       "Pages sent:" in block and f"of {len(pages_expected)}" in block))
-        used = re.search(r"\((\d+) chars", block)
-        checks.append(("page selection stayed inside the analyst budget",
-                       bool(used) and int(used.group(1)) <= runtime._FULLTEXT_ANALYST_CHARS))
-        checks.append(("verbatim-quote rule kept in the system prompt", "VERBATIM" in system))
-        checks.append(("NOT_FOUND escape kept in the system prompt", "NOT_FOUND" in system))
         return checks
 
     @staticmethod
@@ -5225,6 +5242,7 @@ class DeveloperDialog(BaseDialog):
             "txt": PREVIEW_DEMO_TXT,
             "yaml": PREVIEW_DEMO_YAML,
             "toml": PREVIEW_DEMO_TOML,
+            "diff": PREVIEW_DEMO_DIFF,
         }
         demo_paths = {}
         for ext, content in demo_texts.items():
@@ -5235,6 +5253,7 @@ class DeveloperDialog(BaseDialog):
 
         md_path, txt_path = demo_paths["md"], demo_paths["txt"]
         yaml_path, toml_path = demo_paths["yaml"], demo_paths["toml"]
+        diff_path = demo_paths["diff"]
         pdf_path = self._make_synthetic_pdf()
         png_path = self._make_synthetic_png()
 
@@ -5254,14 +5273,17 @@ class DeveloperDialog(BaseDialog):
             "txt_path": txt_path,
             "yaml_path": yaml_path,
             "toml_path": toml_path,
+            "diff_path": diff_path,
             "pdf_path": pdf_path,
             # 关键词按各文件正文可选；.md 的 "renderer" 必须保留在演示内容里
             "md_cite": _cite(md_path, "renderer"),
             "txt_cite": _cite(txt_path, "viewer"),
             "yaml_cite": _cite(yaml_path, "highlight"),
             "toml_cite": _cite(toml_path, "highlight"),
+            "diff_cite": _cite(diff_path, "InternalTextViewer"),
             "pdf_cite": _cite(pdf_path, "preview") if pdf_path else "",
             "md_file": Path(md_path).as_uri(),
+            "diff_file": Path(diff_path).as_uri(),
             "pdf_file": Path(pdf_path).as_uri() if pdf_path else Path(md_path).as_uri(),
             "png_file": (Path(png_path).as_uri()
                          if png_path and os.path.exists(png_path)
@@ -5270,8 +5292,8 @@ class DeveloperDialog(BaseDialog):
             "mermaid_hash": hashlib.md5(PREVIEW_MERMAID_CODE.encode("utf-8")).hexdigest(),
         }
 
-        logger.info("Render preview fixtures ready: md=%s txt=%s yaml=%s toml=%s pdf=%s png=%s",
-                    md_path, txt_path, yaml_path, toml_path, pdf_path, png_path)
+        logger.info("Render preview fixtures ready: md=%s txt=%s yaml=%s toml=%s diff=%s pdf=%s png=%s",
+                    md_path, txt_path, yaml_path, toml_path, diff_path, pdf_path, png_path)
         return fixtures
 
     @staticmethod
@@ -5422,8 +5444,10 @@ class DeveloperDialog(BaseDialog):
                     ("__TXT_CITE__", fixtures["txt_cite"]),
                     ("__YAML_CITE__", fixtures["yaml_cite"]),
                     ("__TOML_CITE__", fixtures["toml_cite"]),
+                    ("__DIFF_CITE__", fixtures["diff_cite"]),
                     ("__PDF_CITE__", fixtures["pdf_cite"]),
                     ("__MD_FILE__", fixtures["md_file"]),
+                    ("__DIFF_FILE__", fixtures["diff_file"]),
                     ("__PDF_FILE__", fixtures["pdf_file"]),
                     ("__PNG_FILE__", fixtures["png_file"]),
                     ("__MERMAID_HASH__", fixtures["mermaid_hash"])):
@@ -5481,14 +5505,19 @@ class DeveloperDialog(BaseDialog):
                  quote(fixtures["yaml_path"], safe="") in html),
                 ("cite:// (.toml) -> text viewer (highlight branch)",
                  quote(fixtures["toml_path"], safe="") in html),
+                ("cite:// (.diff) -> text viewer (diff branch)",
+                 quote(fixtures["diff_path"], safe="") in html),
+                ("file:// (.diff) -> internal diff viewer",
+                 fixtures["diff_file"] in html),
                 ("cite:// (.pdf) -> pdf viewer",
                  bool(fixtures["pdf_cite"])
                  and quote(fixtures["pdf_path"], safe="") in html),
                 ("cite:// path round-trip", os.path.exists(decoded_cite_path)),
                 ("PDF fixture on disk", os.path.exists(fixtures["pdf_path"])),
-                ("YAML/TOML fixtures on disk",
+                ("YAML/TOML/DIFF fixtures on disk",
                  os.path.exists(fixtures["yaml_path"])
-                 and os.path.exists(fixtures["toml_path"])),
+                 and os.path.exists(fixtures["toml_path"])
+                 and os.path.exists(fixtures["diff_path"])),
                 ("file:// link present", "file://" in html),
                 ("file:// (.png) -> image viewer", fixtures["png_file"] in html),
                 ("file:// (.pdf) -> system app", fixtures["pdf_file"] in html),
@@ -5500,6 +5529,7 @@ class DeveloperDialog(BaseDialog):
                 ("Table styled", "border-collapse:collapse" in html
                  and 'border-color:' in html),
                 ("Code block rendered", "<pre" in html),
+                ("Diff code block rendered", "language-diff" in html),
                 ("Chemistry subscript", "H<sub>12</sub>O<sub>6</sub>" in html),
                 ("Mermaid card", "mermaid://view?hash=" in html
                  and len(mermaid_cache) == 1),
@@ -5517,6 +5547,13 @@ class DeveloperDialog(BaseDialog):
                            _mode_for(fixtures["md_path"]) == "markdown"))
             checks.append(("viewer mode (.txt) = plain",
                            _mode_for(fixtures["txt_path"]) == "plain"))
+            checks.append(("viewer mode (.diff) = diff",
+                           _mode_for(fixtures["diff_path"]) == "diff"))
+            from src.ui.components.diff_renderer import diff_stats, render_diff_html
+            d_add, d_rem, d_hunks = diff_stats(PREVIEW_DEMO_DIFF)
+            d_html = render_diff_html(PREVIEW_DEMO_DIFF, show_line_numbers=True, wrap_lines=True)
+            checks.append(("Diff renderer HTML & stats",
+                           d_add > 0 and d_rem > 0 and d_hunks >= 2 and "<table" in d_html))
             if pygments_ok:
                 checks.append(("viewer mode (.yaml) = highlight",
                                _mode_for(fixtures["yaml_path"]) == "highlight"))

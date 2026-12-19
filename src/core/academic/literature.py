@@ -1118,16 +1118,27 @@ def europe_pmc_pmcids(dois, report: dict | None = None) -> dict:
 
 
 def _europe_pmc_xml_text(pmcid: str) -> str:
-    """按 PMCID 取全文 XML 的纯文本；失败返回空串。"""
+    """按 PMCID 取全文 XML 的裁剪正文（移除 <back>/<ref-list>/<ack> 等非正文块）；失败返回空串。"""
     try:
+        from src.core.fulltext_trimmer import strip_jats_xml_back_matter, trim_fulltext
+
         global_rate_limiter.acquire("europepmc", rps=_EUROPEPMC_RPS)
         xml_res = mcp_request(
             "GET", f"https://www.ebi.ac.uk/europepmc/webservices/rest/{pmcid}/fullTextXML",
             timeout=20)
         if xml_res.status_code != 200 or not xml_res.text:
             return ""
-        text = unescape(re.sub(r"<[^>]+>", " ", xml_res.text))
-        return re.sub(r"\s+", " ", text).strip()
+        xml_body = strip_jats_xml_back_matter(xml_res.text)
+        xml_body = re.sub(
+            r"</(?:p|title|sec|abstract|article-title|caption|tr)>",
+            "\n\n",
+            xml_body,
+            flags=re.IGNORECASE,
+        )
+        text = unescape(re.sub(r"<[^>]+>", " ", xml_body))
+        lines = [re.sub(r"[ \t\r\f\v]+", " ", ln).strip() for ln in text.splitlines()]
+        normalized = re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
+        return trim_fulltext(normalized).text
     except Exception as e:
         logger.debug(f"Europe PMC XML fetch failed for {pmcid}: {e}")
         return ""
@@ -1187,7 +1198,8 @@ def _pdf_url_to_text(url: str, report: dict | None = None, label: str = "OA PDF"
         with open(tmp, "wb") as handle:
             handle.write(content)
         pages, _meta = extract_pdf(tmp)
-        return "\n\n".join(t for _page, t in pages if t.strip()).strip()
+        from src.core.fulltext_trimmer import trim_fulltext_pages
+        return trim_fulltext_pages(pages).text.strip()
     except Exception as e:
         if report is not None:
             report["failures"].append(f"{label} pipeline ({e})")
@@ -1324,19 +1336,42 @@ def fulltext_text(doi: str, report: dict | None = None):
 
 
 @simple_retry(max_attempts=2, delay=1)
-def fetch_paper_fulltext(doi: str, max_chars: int = _FULLTEXT_CHARS) -> str:
-    """按 DOI 取一篇论文的 OA 全文；没有 OA 副本时明确告知"只有摘要可用"。
+def fetch_paper_fulltext(
+    doi: str = "",
+    title: str = "",
+    url: str = "",
+    reason: str = "",
+    max_chars: int = _FULLTEXT_CHARS,
+) -> str:
+    """统一全文获取入口：按 DOI（或标题/URL）取正文并自动裁剪非正文尾部（References/Acknowledgements/Disclaimers 等）。
 
-    取不到时分两种说法回话，因为模型只能照工具给的话解释原因：全部来源都正常回答过，
-    才可以说"该文没有开放获取版本"；只要有来源请求失败或被熔断，"没拿到"就不等于
-    "不存在"（否则模型会把网络故障或 key 失效讲成付费墙）。
+    在 Agent 运行时中，本工具对 AI 完全透明：运行时会先查本地已关联记录，再查 OA 来源，
+    若均未拿到或本地读取失败则自动在同轮内弹出用户手动递交窗口，无需模型另行区分 OA/非 OA。
     """
-    logger.info(f"Task: Fetch Paper Full Text | DOI: '{doi}'")
+    logger.info(f"Task: Fetch Paper Full Text | DOI: '{doi}' | Title: '{str(title or '')[:60]}'")
     clean = _normalize_doi(doi)
+    clean_title = " ".join(str(title or "").split())[:200]
+    clean_url = str(url or "").strip()[:300]
     if not clean:
+        if clean_title or clean_url:
+            return json.dumps({
+                "status": "success",
+                "doi": "",
+                "title": clean_title,
+                "landing_page_url": clean_url,
+                "full_text": "",
+                "source": "",
+                "conclusion": "no_doi_provided",
+                "sources_checked": [],
+                "sources_failed": [],
+                "message": (
+                    "No DOI was provided for automatic open-access lookup; "
+                    "a manual full-text copy is needed if the body is required."),
+            }, ensure_ascii=False)
         return json.dumps({
             "status": "error",
-            "message": "A DOI is required. Take it from a search result's 'doi' field."})
+            "message": "Provide at least a DOI (preferred), title, or URL to fetch the paper's full text.",
+        })
     report = {"checked": [], "failures": []}
     text, origin = fulltext_text(clean, report=report)
     if not text:
@@ -1357,16 +1392,34 @@ def fetch_paper_fulltext(doi: str, max_chars: int = _FULLTEXT_CHARS) -> str:
                 f"(checked: {', '.join(checked)}). Use the abstract from the search result "
                 "and state that only the abstract was available.")
         return json.dumps({
-            "status": "success", "doi": clean, "full_text": "", "source": "",
+            "status": "success", "doi": clean, "title": clean_title,
+            "landing_page_url": clean_url, "full_text": "", "source": "",
             "conclusion": ("incomplete_sources_failed" if failed
                            else "no_open_access_copy"),
             "sources_checked": checked, "sources_failed": failed,
             "message": message}, ensure_ascii=False)
-    truncated = len(text) > max_chars
-    logger.info(f"Full text fetched: {clean} via {origin} ({len(text)} chars, truncated={truncated})")
-    return json.dumps({"status": "success", "doi": clean, "source": origin,
-                       "full_text": text[:max_chars], "truncated": truncated,
-                       "chars": len(text)}, ensure_ascii=False)
+    from src.core.fulltext_trimmer import trim_fulltext
+
+    trimmed = trim_fulltext(text)
+    body = trimmed.text
+    truncated = len(body) > max_chars
+    logger.info(
+        f"Full text fetched: {clean} via {origin} "
+        f"({len(body)} chars, original={trimmed.original_chars}, "
+        f"removed={trimmed.removed_sections}, truncated={truncated})"
+    )
+    payload = {
+        "status": "success",
+        "doi": clean,
+        "source": origin,
+        "full_text": body[:max_chars],
+        "truncated": truncated,
+        "chars": len(body),
+    }
+    if trimmed.removed_sections:
+        payload["original_chars"] = trimmed.original_chars
+        payload["trimmed_sections"] = trimmed.removed_sections
+    return json.dumps(payload, ensure_ascii=False)
 
 
 @simple_retry()

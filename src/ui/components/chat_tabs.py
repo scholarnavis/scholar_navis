@@ -26,8 +26,8 @@ from __future__ import annotations
 import logging
 from typing import Dict, Optional
 
-from PySide6.QtCore import QEvent, QPoint, QSize, Qt, Signal
-from PySide6.QtGui import QCursor
+from PySide6.QtCore import QEvent, QPoint, QRegularExpression, QSize, Qt, Signal
+from PySide6.QtGui import QCursor, QRegularExpressionValidator
 from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QLineEdit, QMenu,
                                QScrollArea, QSizePolicy, QToolButton, QWidget)
 
@@ -160,6 +160,9 @@ class ChatTabItem(QWidget):
         edit = QLineEdit(self._name, self)
         edit.setObjectName("ChatTabRename")
         edit.setMaxLength(80)
+        edit.setValidator(QRegularExpressionValidator(
+            QRegularExpression(r'^[^/\\:*?"<>|\x00-\x1f\x7f]*$'), edit
+        ))
         edit.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         tm = ThemeManager()
         edit.setStyleSheet(f"""

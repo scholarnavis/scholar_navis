@@ -164,18 +164,29 @@ class ChatBubblesMixin:
                            getattr(bubble, "index", -1), e)
 
     def show_dev_note(self, text):
-        """Show a display-only note bubble (left-aligned, gray) to the user.
+        """Show a display-only note bubble (left-aligned, muted info banner) to the user.
 
         This bubble is NOT appended to ``self.history`` and therefore never
         reaches the LLM — it is purely a user-visible annotation (used by the
-        developer-mode AI tests to label what is being exercised).
+        developer-mode tests to label what is being exercised).
         """
+        from src.core.theme_manager import ThemeManager
+
         self._ensure_chat_ui()
         index = len(self.history)
-        bubble = ChatBubbleWidget(
-            text, is_user=False, index=index,
-            context_html=None, msg_type=ChatBubbleWidget.MSG_ERROR,
+        tm = ThemeManager()
+        muted = tm.color("text_muted")
+        accent = tm.color("accent")
+        note_html = (
+            f'<div style="color:{muted}; font-size:12px; '
+            f'border-left:3px solid {accent}; padding-left:8px;">'
+            f'{text}</div>'
         )
+        bubble = ChatBubbleWidget(
+            note_html, is_user=False, index=index,
+            context_html=None, msg_type=ChatBubbleWidget.MSG_AI,
+        )
+        bubble._raw_source = note_html
         bubble.index = index
         self.chat_layout.addWidget(bubble)
         QTimer.singleShot(50, lambda: self.scroll_to_bottom(smooth=True, force=False))

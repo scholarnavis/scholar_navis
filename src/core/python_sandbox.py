@@ -648,15 +648,20 @@ def run_workspace_python(
 
     scratch_root = workspace_files.scope_root(workspace_files.SCOPE_SCRATCH)
     output_root = workspace_files.scope_root(workspace_files.SCOPE_OUTPUT)
-    scratch_dir = workspace_files.tab_dir(
-        workspace_files.SCOPE_SCRATCH, tab_name, conversation_id=conversation_id
-    )
-    output_dir = workspace_files.tab_dir(
-        workspace_files.SCOPE_OUTPUT, tab_name, conversation_id=conversation_id
-    )
-    os.makedirs(scratch_dir, exist_ok=True)
+    with workspace_files._IO_LOCK:
+        scratch_dir = workspace_files.ensure_conversation_workspace_ready(
+            workspace_files.SCOPE_SCRATCH,
+            tab_name=tab_name,
+            conversation_id=conversation_id,
+            create=True,
+        )
+        output_dir = workspace_files.ensure_conversation_workspace_ready(
+            workspace_files.SCOPE_OUTPUT,
+            tab_name=tab_name,
+            conversation_id=conversation_id,
+            create=True,
+        )
     os.makedirs(os.path.join(scratch_dir, "inputs"), exist_ok=True)
-    os.makedirs(output_dir, exist_ok=True)
 
     workspace_files._assert_no_symlink_along(scratch_root, scratch_dir)
     workspace_files._assert_no_symlink_along(output_root, output_dir)
@@ -710,6 +715,8 @@ def run_workspace_python(
     from src.core.image_utils import is_image_file
 
     for rel, stat_pair in sorted(after_outputs.items()):
+        if os.path.basename(rel) == workspace_files._OWNER_MARKER:
+            continue
         if before_outputs.get(rel) != stat_pair:
             fpath = os.path.join(output_dir, *rel.split("/"))
             if os.path.isfile(fpath) and not os.path.islink(fpath) and safe_io.ensure_within(output_dir, fpath):

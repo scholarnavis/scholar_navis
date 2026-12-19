@@ -1855,6 +1855,12 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "File": "文件",
         "Resolved from symlink": "已解析符号链接真实路径",
         "Show in Folder": "打开所在目录",
+        "Open File Location": "打开文件位置",
+        "Could not open folder: {path}": "无法打开目录：{path}",
+        "File not found: {name}": "文件不存在：{name}",
+        "A tab with this name already exists.": "已存在同名标签页，不能重复命名。",
+        "Tab name cannot contain path characters (\\ / : * ? \" < > |) or reserved names.":
+            "标签名称不能包含系统路径非法字符（\\ / : * ? \" < > |）或系统保留名。",
         "Reason: {reason}": "申请原因：{reason}",
         "Authorization syncs automatically with the connected browser extension and applies read-only access to this conversation.":
             "授权决定将与已联动的浏览器扩展实时同步，且仅对当前对话生效（严格只读）。",

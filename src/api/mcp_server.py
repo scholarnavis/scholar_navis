@@ -76,6 +76,7 @@ def _tool_list_local_fulltext(args: Dict[str, Any]) -> Dict[str, Any]:
 
 def _tool_read_local_fulltext(args: Dict[str, Any]) -> Dict[str, Any]:
     from src.core import fulltext_store, pdf_text
+    from src.core.fulltext_trimmer import trim_fulltext_pages
 
     doi = str(args.get("doi") or "").strip()
     if not doi:
@@ -84,6 +85,7 @@ def _tool_read_local_fulltext(args: Dict[str, Any]) -> Dict[str, Any]:
     start_page = max(1, int(args.get("start_page") or 1))
     max_pages = max(1, min(int(args.get("max_pages") or 15), 60))
     max_chars = max(500, min(int(args.get("max_chars") or 36000), 120000))
+    trim_back_matter = bool(args.get("trim_back_matter", True))
 
     path = fulltext_store.resolve(doi, title)
     if not path:
@@ -104,6 +106,13 @@ def _tool_read_local_fulltext(args: Dict[str, Any]) -> Dict[str, Any]:
         meta = {"title": title}
     else:
         pages, meta = pdf_text.extract_pdf(path)
+
+    removed_sections: List[str] = []
+    if trim_back_matter and pages:
+        trim_res = trim_fulltext_pages(pages)
+        pages = trim_res.pages or pages
+        removed_sections = trim_res.removed_sections
+
     selected = [
         (pno, text)
         for pno, text in (pages or [])
@@ -124,7 +133,7 @@ def _tool_read_local_fulltext(args: Dict[str, Any]) -> Dict[str, Any]:
         chunks.append(block)
         total_chars += len(block) + 2
 
-    return {
+    res = {
         "status": "success",
         "doi": fulltext_store.normalize_doi(doi),
         "title": str(meta.get("title") or title),
@@ -134,6 +143,9 @@ def _tool_read_local_fulltext(args: Dict[str, Any]) -> Dict[str, Any]:
         "truncated": truncated,
         "text": "\n\n".join(chunks),
     }
+    if removed_sections:
+        res["trimmed_sections"] = removed_sections
+    return res
 
 
 def _resolve_tab_for_workspace(tab_id: Optional[str]) -> Tuple[str, str]:
@@ -301,6 +313,10 @@ _NATIVE_BRIDGE_SPECS: List[Tuple[Dict[str, Any], Callable[[Dict[str, Any]], Dict
                     "start_page": {"type": "integer", "description": "1-based start page (default 1)."},
                     "max_pages": {"type": "integer", "description": "Max pages to return (default 15, max 60)."},
                     "max_chars": {"type": "integer", "description": "Max characters to return (default 36000)."},
+                    "trim_back_matter": {
+                        "type": "boolean",
+                        "description": "Trim non-body back-matter (References, Acknowledgements, Disclaimers, etc.) to save context (default true).",
+                    },
                 },
                 "required": ["doi"],
             },
