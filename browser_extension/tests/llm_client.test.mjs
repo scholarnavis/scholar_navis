@@ -10,6 +10,7 @@ import {
   createScholarTab,
   fetchPendingExternalRead,
   fetchPendingFulltext,
+  fetchScholarLocalMedia,
   fetchScholarTabState,
   fetchScholarTabs,
   fetchScholarWorkspaceFile,
@@ -575,4 +576,37 @@ test('llm_client non-OA full-text bridge helpers hit pending/submit/cancel endpo
   assert.equal(can.cancelled, 1);
   assert.equal(seen[2].body.request_id, 'ft_1');
   assert.equal(seen[2].body.skip_all, false);
+});
+
+test('llm_client fetchScholarLocalMedia calls /api/media/local with auth headers', async () => {
+  const settings = {
+    backend: 'scholar_navis',
+    scholarBaseUrl: 'http://127.0.0.1:48600/',
+    scholarApiKey: 'media-key',
+  };
+  const fileUri =
+    'file:///home/shiyora/apps/scholar_navis/scholar_workspace/assets/d4/test.png';
+  let captured = null;
+  const mockFetch = async (url, init) => {
+    captured = { url, headers: init?.headers || {} };
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({
+        ok: true,
+        filename: 'test.png',
+        content_type: 'image/png',
+        data_url: 'data:image/png;base64,iVBORw0KGgo=',
+      }),
+    };
+  };
+
+  const res = await fetchScholarLocalMedia(settings, { fileUri }, mockFetch);
+  assert.equal(res.ok, true);
+  assert.equal(res.data_url, 'data:image/png;base64,iVBORw0KGgo=');
+  assert.equal(captured.headers.Authorization, 'Bearer media-key');
+  const parsed = new URL(captured.url);
+  assert.equal(parsed.pathname, '/api/media/local');
+  assert.equal(parsed.searchParams.get('file_uri'), fileUri);
+  assert.equal(parsed.searchParams.get('mode'), 'json');
 });

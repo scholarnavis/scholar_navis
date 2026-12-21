@@ -394,6 +394,26 @@ export async function fetchScholarWorkspaceFile(
   return res.json();
 }
 
+export async function fetchScholarLocalMedia(
+  settings,
+  { fileUri = '' } = {},
+  fetchImpl = fetch
+) {
+  const cfg = { ...DEFAULT_LLM_SETTINGS, ...settings };
+  const base = trimSlash(cfg.scholarBaseUrl);
+  const params = new URLSearchParams({
+    file_uri: String(fileUri || ''),
+    mode: 'json',
+  });
+  const res = await fetchImpl(`${base}/api/media/local?${params.toString()}`, {
+    headers: buildScholarHeaders(cfg, false),
+  });
+  if (!res.ok) {
+    throw new Error(`读取本地图片失败 (${res.status}): ${await readErrorBody(res)}`);
+  }
+  return res.json();
+}
+
 export async function importScholarWorkspaceFile(settings, tabId, payload = {}, fetchImpl = fetch) {
   const cfg = { ...DEFAULT_LLM_SETTINGS, ...settings };
   const base = trimSlash(cfg.scholarBaseUrl);

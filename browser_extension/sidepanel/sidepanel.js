@@ -1,4 +1,9 @@
 import {
+  computeTurnTopScrollY,
+  findCurrentTurnJumpTarget,
+  shouldShowScrollBottom,
+} from '../shared/chat_nav.js';
+import {
   buildGuideMessages,
   parseGuideResponse,
   resolveSelectLabelsInPlan,
@@ -217,6 +222,8 @@ const els = {
   btnGuideRelocate: document.getElementById('btnGuideRelocate'),
   btnGuideNext: document.getElementById('btnGuideNext'),
   chatContainer: document.getElementById('chatContainer'),
+  btnJumpTurnTop: document.getElementById('btnJumpTurnTop'),
+  btnScrollBottom: document.getElementById('btnScrollBottom'),
   welcomeCard: document.getElementById('welcomeCard'),
   composerOpts: document.getElementById('composerOpts'),
   scholarLitToggleWrap: document.getElementById('scholarLitToggleWrap'),
@@ -1013,15 +1020,143 @@ function buildCurrentWebContext(userQuery = '', bindingOverride = null) {
 }
 
 // =========================================================================
-// XSS-Safe Markdown Renderer
+// XSS-Safe Markdown Renderer & Local Image Hydration via Scholar Navis API
 // =========================================================================
+const LOCAL_IMAGE_CACHE_MAX = 64;
+const localImageDataUrlCache = new Map();
+const localImageInflight = new Map();
+
+function getLocalImageCacheKey(ref) {
+  const s = String(ref || '').trim();
+  if (!s) return '';
+  if (/^file:/i.test(s)) return s;
+  return `ws:${state.selectedScholarTabId || ''}:${s}`;
+}
+
+function getCachedLocalImageSrc(ref) {
+  const key = getLocalImageCacheKey(ref);
+  if (!key || !localImageDataUrlCache.has(key)) return '';
+  const val = localImageDataUrlCache.get(key);
+  localImageDataUrlCache.delete(key);
+  localImageDataUrlCache.set(key, val);
+  return val;
+}
+
+function setCachedLocalImageSrc(key, dataUrl) {
+  if (!key || !dataUrl) return;
+  if (localImageDataUrlCache.has(key)) {
+    localImageDataUrlCache.delete(key);
+  }
+  localImageDataUrlCache.set(key, dataUrl);
+  while (localImageDataUrlCache.size > LOCAL_IMAGE_CACHE_MAX) {
+    const oldestKey = localImageDataUrlCache.keys().next().value;
+    localImageDataUrlCache.delete(oldestKey);
+  }
+}
+
+function applyResolvedLocalImageToDom(attrName, attrVal, dataUrl, failed) {
+  const root = els.chatContainer || document;
+  const imgs = root.querySelectorAll('img.navis-local-image');
+  for (const img of imgs) {
+    if (img.getAttribute(attrName) !== attrVal) continue;
+    const wrap = img.closest('.md-image-wrap');
+    const status = wrap?.querySelector('.md-image-status');
+    if (dataUrl) {
+      if (img.src !== dataUrl) img.src = dataUrl;
+      wrap?.setAttribute('data-img-state', 'loaded');
+      status?.remove();
+    } else if (failed) {
+      wrap?.setAttribute('data-img-state', 'error');
+      if (status) {
+        status.textContent = msg('md_image_load_failed');
+      } else if (wrap) {
+        const s = document.createElement('span');
+        s.className = 'md-image-status';
+        s.textContent = msg('md_image_load_failed');
+        wrap.insertBefore(s, img);
+      }
+    }
+  }
+}
+
+function hydrateLocalImages(container) {
+  if (!container) return;
+  const imgs = container.querySelectorAll('img.navis-local-image');
+  if (!imgs.length) return;
+
+  for (const img of imgs) {
+    if (img.getAttribute('src')) continue;
+    const fileUri = img.getAttribute('data-local-file-uri') || '';
+    const wsPath = img.getAttribute('data-local-workspace-path') || '';
+    const ref = fileUri || wsPath;
+    if (!ref) continue;
+
+    const attrName = fileUri ? 'data-local-file-uri' : 'data-local-workspace-path';
+    const cached = getCachedLocalImageSrc(ref);
+    if (cached) {
+      applyResolvedLocalImageToDom(attrName, ref, cached, false);
+      continue;
+    }
+
+    const cacheKey = getLocalImageCacheKey(ref);
+    if (localImageInflight.has(cacheKey)) continue;
+
+    const task = (async () => {
+      try {
+        let dataUrl = '';
+        if (fileUri) {
+          const res = await sendBg({
+            type: 'NAVIS_SCHOLAR_FETCH_LOCAL_MEDIA',
+            settings: state.settings,
+            fileUri,
+          });
+          if (res?.ok) {
+            dataUrl =
+              res.data_url ||
+              (res.content_base64 && res.content_type
+                ? `data:${res.content_type};base64,${res.content_base64}`
+                : '');
+          }
+        } else if (wsPath && state.selectedScholarTabId) {
+          const isScratch = /^(inputs|scratch)\//i.test(wsPath);
+          const res = await sendBg({
+            type: 'NAVIS_SCHOLAR_READ_WORKSPACE_FILE',
+            settings: state.settings,
+            tabId: state.selectedScholarTabId,
+            scope: isScratch ? 'scratch' : 'output',
+            relativePath: wsPath,
+          });
+          if (res?.ok && res.content_base64 && res.content_type) {
+            dataUrl = `data:${res.content_type};base64,${res.content_base64}`;
+          }
+        }
+        if (dataUrl) {
+          setCachedLocalImageSrc(cacheKey, dataUrl);
+          applyResolvedLocalImageToDom(attrName, ref, dataUrl, false);
+          scrollChatToBottomIfNear();
+        } else {
+          applyResolvedLocalImageToDom(attrName, ref, '', true);
+        }
+      } catch {
+        applyResolvedLocalImageToDom(attrName, ref, '', true);
+      } finally {
+        localImageInflight.delete(cacheKey);
+      }
+    })();
+    localImageInflight.set(cacheKey, task);
+  }
+}
+
 function renderFormattedMarkdown(container, rawText) {
   renderMarkdownSafe(container, rawText, {
     copyLabel: msg('btn_copy_code'),
     copiedLabel: msg('btn_copied_code'),
     lang: state.resolvedLang,
     errorDetailsLabel: msg('error_panel_details'),
+    imageLoadingLabel: msg('md_image_loading'),
+    resolveLocalImageSrc: getCachedLocalImageSrc,
   });
+  hydrateLocalImages(container);
 }
 
 function splitPreviewForStreaming(rawContent) {
@@ -2667,6 +2802,7 @@ async function loadSettings() {
 // =========================================================================
 function clearChatMessagesDom() {
   els.chatContainer.querySelectorAll('.msg').forEach((n) => n.remove());
+  scheduleChatNavUpdate();
 }
 
 function scrollChatToBottomIfNear() {
@@ -2675,7 +2811,88 @@ function scrollChatToBottomIfNear() {
   if (distFromBottom < 120) {
     c.scrollTop = c.scrollHeight;
   }
+  scheduleChatNavUpdate();
 }
+
+let chatNavUpdateRaf = null;
+
+function collectVisibleChatMessageMetrics() {
+  const c = els.chatContainer;
+  if (!c) return [];
+  const containerTop = c.getBoundingClientRect().top;
+  const scrollTop = c.scrollTop;
+  const nodes = c.querySelectorAll(':scope > .msg');
+  const metrics = [];
+  for (const el of nodes) {
+    if (el.classList.contains('hidden')) continue;
+    const rect = el.getBoundingClientRect();
+    if (rect.height <= 0) continue;
+    metrics.push({
+      el,
+      top: rect.top - containerTop + scrollTop,
+      height: rect.height,
+      isUser: el.classList.contains('msg-user'),
+    });
+  }
+  return metrics;
+}
+
+function updateChatNavOverlay() {
+  chatNavUpdateRaf = null;
+  const c = els.chatContainer;
+  if (!c) return;
+  const metrics = collectVisibleChatMessageMetrics();
+  const jump = findCurrentTurnJumpTarget(metrics, c.scrollTop, c.clientHeight);
+  const showBottom = shouldShowScrollBottom(c.scrollTop, c.clientHeight, c.scrollHeight);
+
+  if (els.btnJumpTurnTop) {
+    els.btnJumpTurnTop.classList.toggle('hidden', !jump.shouldShow);
+    els.btnJumpTurnTop.setAttribute('aria-label', msg('btn_jump_turn_top_title'));
+  }
+  if (els.btnScrollBottom) {
+    els.btnScrollBottom.classList.toggle('hidden', !showBottom);
+    els.btnScrollBottom.setAttribute('aria-label', msg('btn_scroll_bottom_title'));
+  }
+}
+
+function scheduleChatNavUpdate() {
+  if (chatNavUpdateRaf !== null) return;
+  chatNavUpdateRaf = requestAnimationFrame(updateChatNavOverlay);
+}
+
+function jumpToCurrentTurnQuestion() {
+  const c = els.chatContainer;
+  if (!c) return;
+  const metrics = collectVisibleChatMessageMetrics();
+  const jump = findCurrentTurnJumpTarget(metrics, c.scrollTop, c.clientHeight);
+  if (jump.targetIndex < 0) return;
+  c.scrollTo({
+    top: computeTurnTopScrollY(jump.targetTop),
+    behavior: 'smooth',
+  });
+}
+
+function setupChatNavOverlay() {
+  const c = els.chatContainer;
+  if (!c) return;
+  c.addEventListener('scroll', scheduleChatNavUpdate, { passive: true });
+  els.btnJumpTurnTop?.addEventListener('click', jumpToCurrentTurnQuestion);
+  els.btnScrollBottom?.addEventListener('click', () => {
+    c.scrollTo({ top: c.scrollHeight, behavior: 'smooth' });
+  });
+  if (typeof MutationObserver === 'function') {
+    const mo = new MutationObserver(scheduleChatNavUpdate);
+    mo.observe(c, { childList: true, subtree: true });
+  }
+  if (typeof ResizeObserver === 'function') {
+    const ro = new ResizeObserver(scheduleChatNavUpdate);
+    ro.observe(c);
+  }
+  window.addEventListener('resize', scheduleChatNavUpdate);
+  scheduleChatNavUpdate();
+}
+
+setupChatNavOverlay();
 
 function createSectionTitle(iconName, text) {
   const title = document.createElement('div');
@@ -3880,6 +4097,27 @@ els.btnOpenOutputDir?.addEventListener('click', () =>
   openLocalWorkspaceTarget({ scope: 'output', relativePath: '', displayName: 'outputs/' })
 );
 els.chatContainer?.addEventListener('click', (e) => {
+  const localImg = e.target?.closest?.('img.navis-local-image');
+  if (localImg) {
+    const fileUri = localImg.getAttribute('data-local-file-uri') || '';
+    const wsPath = localImg.getAttribute('data-local-workspace-path') || '';
+    const label = (localImg.getAttribute('alt') || '').trim();
+    if (fileUri) {
+      e.preventDefault();
+      openLocalWorkspaceTarget({ fileUri, displayName: label });
+      return;
+    }
+    if (wsPath) {
+      e.preventDefault();
+      const isScratch = /^(inputs|scratch)\//i.test(wsPath);
+      openLocalWorkspaceTarget({
+        scope: isScratch ? 'scratch' : 'output',
+        relativePath: wsPath,
+        displayName: label || wsPath,
+      });
+      return;
+    }
+  }
   const link = e.target?.closest?.('a.navis-local-file-link');
   if (!link) return;
   e.preventDefault();

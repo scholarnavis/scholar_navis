@@ -424,3 +424,60 @@ test('renders diff code fences with +N/-M stats badge and colored diff rows', ()
   assert.equal(root.querySelectorAll('.md-diff-hunk').length, 1);
   assert.equal(root.querySelectorAll('.md-diff-file').length, 2);
 });
+
+test('renders synced HTML <img> tags and Markdown images without leaking raw HTML or file:// src', () => {
+  const doc = createMockDocument();
+  const root = doc.createElement('div');
+  const assetUri =
+    'file:///home/shiyora/apps/scholar_navis/scholar_workspace/assets/d4/d4c6cd0c60f9081d752125c65bd39fee95cc62dbf2b3249f043c7a74ec46ea0a.png';
+  const raw = [
+    `<img\nsrc="${assetUri}"\nalt="rice_fgn_full_gwas_manhattan.png" />`,
+    '',
+    '![Workspace Plot](outputs/plot.png)',
+    '',
+    '![Remote](https://example.org/fig.png)',
+    '',
+    "<img src='file:///app/Assets/Icons/pause_circle.svg' width='14' height='14' />",
+    '',
+    '<img src="javascript:alert(1)" alt="xss" />',
+    '',
+    '```html',
+    `<img src="${assetUri}" alt="literal-code" />`,
+    '```',
+  ].join('\n');
+
+  renderMarkdownSafe(root, raw, {
+    doc,
+    imageLoadingLabel: 'Loading...',
+    resolveLocalImageSrc: (ref) =>
+      ref === 'outputs/plot.png' ? 'data:image/png;base64,AAAA' : '',
+  });
+
+  const imgs = root.querySelectorAll('img');
+  // 3 real images (assetUri, outputs/plot.png, remote); desktop icon & javascript: blocked; code block untouched
+  assert.equal(imgs.length, 3);
+
+  // 1. file:// image does NOT set unsafe file:// src directly; defers to API hydration
+  assert.equal(imgs[0].getAttribute('data-local-file-uri'), assetUri);
+  assert.equal(imgs[0].getAttribute('src'), null);
+  assert.equal(imgs[0].getAttribute('alt'), 'rice_fgn_full_gwas_manhattan.png');
+
+  // 2. Cached relative workspace image resolves synchronously
+  assert.equal(imgs[1].getAttribute('data-local-workspace-path'), 'outputs/plot.png');
+  assert.equal(imgs[1].getAttribute('src'), 'data:image/png;base64,AAAA');
+
+  // 3. Remote https image sets src directly
+  assert.equal(imgs[2].getAttribute('src'), 'https://example.org/fig.png');
+
+  // 4. Raw <img> tag inside fenced code block stays literal text
+  const codeText = root.querySelector('code')?.textContent || '';
+  assert.ok(codeText.includes('literal-code'));
+
+  // 5. No leaked raw <img> text in paragraphs
+  const paraText = root
+    .querySelectorAll('p')
+    .map((p) => p.textContent)
+    .join('\n');
+  assert.ok(!paraText.includes('<img'));
+  assert.ok(!paraText.includes('javascript:'));
+});

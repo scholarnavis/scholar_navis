@@ -256,6 +256,97 @@ def folder_uri_for(
     return file_uri_for(tab_dir(scope, tab_name, conversation_id=conversation_id))
 
 
+def _parse_file_uri(raw_uri: str) -> str:
+    """Decode a ``file://`` URI to a normalized local filesystem path."""
+    from urllib.parse import unquote, urlparse
+
+    parsed = urlparse(str(raw_uri or "").strip())
+    if parsed.scheme.lower() != "file":
+        raise SandboxViolationError("Only file:// URIs are accepted.")
+    local_path = unquote(parsed.path or "")
+    # Windows file:///C:/... -> C:/...
+    if re.match(r"^/[A-Za-z]:/", local_path):
+        local_path = local_path[1:]
+    elif parsed.netloc and re.match(r"^[A-Za-z]:$", parsed.netloc):
+        local_path = f"{parsed.netloc}{local_path}"
+    if not local_path:
+        raise SandboxViolationError("Empty local path in file:// URI.")
+    return os.path.abspath(local_path)
+
+
+def _allowed_local_artifact_roots() -> Tuple[str, ...]:
+    """Authorized Scholar Navis roots for opening/serving synced chat assets & outputs."""
+    roots: List[str] = [
+        os.path.abspath(outputs_root()),
+        os.path.abspath(scratch_root()),
+    ]
+    try:
+        from src.core import chat_assets
+        roots.append(os.path.abspath(chat_assets.asset_store_dir()))
+    except Exception:
+        pass
+    try:
+        from src.core import workspace_refs
+        for r in workspace_refs.artifact_roots():
+            if r:
+                roots.append(os.path.abspath(r))
+    except Exception:
+        pass
+    return tuple(dict.fromkeys(roots))
+
+
+def read_local_image_bytes(
+    file_uri: str,
+    *,
+    max_bytes: int = 24 * 1024 * 1024,
+) -> Dict[str, Any]:
+    """安全读取同步消息里引用的本地图片（仅限 Scholar Navis 沙盒/资产目录内的图片文件）。
+
+    用于浏览器扩展通过本地 HTTP API 代理加载 ``file://`` 图片（MV3 扩展页默认禁止直连
+    ``file://`` 资源）。严格限制在允许的工作区/资产目录、无符号链接逃逸且仅放行图片扩展名。
+    """
+    from src.core.file_types import IMAGE_EXTS, file_extension
+    from src.core.image_utils import guess_mime
+
+    cand = _parse_file_uri(file_uri)
+    matched_root = None
+    for r in _allowed_local_artifact_roots():
+        if safe_io.ensure_within(r, cand):
+            matched_root = r
+            break
+    if matched_root is None:
+        raise SandboxViolationError("Requested file URI is outside Scholar Navis workspace.")
+    _assert_no_symlink_along(matched_root, cand)
+
+    ext = file_extension(cand)
+    if ext not in IMAGE_EXTS:
+        raise SandboxViolationError(
+            f"Only image files are allowed for local media preview (got '{ext or 'unknown'}')."
+        )
+    if not os.path.isfile(cand):
+        raise FileNotFoundError(f"Local image does not exist: {os.path.basename(cand)}")
+
+    size_bytes = os.path.getsize(cand)
+    limit = max(1, int(max_bytes or MAX_FILE_BYTES))
+    if size_bytes > limit:
+        raise SandboxViolationError(
+            f"Image '{os.path.basename(cand)}' ({size_bytes} bytes) exceeds transfer limit ({limit} bytes)."
+        )
+
+    with open(cand, "rb") as f:
+        raw_bytes = f.read()
+
+    content_type = "image/svg+xml" if ext == ".svg" else guess_mime(cand)
+    return {
+        "filename": os.path.basename(cand),
+        "local_path": cand,
+        "file_uri": file_uri_for(cand),
+        "size_bytes": len(raw_bytes),
+        "content_type": content_type,
+        "bytes": raw_bytes,
+    }
+
+
 def resolve_open_target(
     scope: str = SCOPE_OUTPUT,
     relative_path: Any = "",
@@ -267,30 +358,16 @@ def resolve_open_target(
 ) -> Tuple[str, bool]:
     """严格校验待通过系统打开/定位的沙盒目标路径，返回 ``(abs_path, is_dir)``。
 
-    - 传入 ``file_uri`` 时，解码并验证其位于 ``scholar_workspace/outputs`` 或
-      ``scholar_workspace/scratch`` 之内（防任意本机路径执行）；
+    - 传入 ``file_uri`` 时，解码并验证其位于 Scholar Navis 允许的工作区或资产目录之内
+      （防任意本机路径执行）；
     - 未传 ``relative_path`` 时返回当前对话对应的沙盒目录本身；
     - 否则按 ``resolve_sandbox_path`` 校验单文件。
     """
     raw_uri = str(file_uri or "").strip()
     if raw_uri:
-        from urllib.parse import unquote, urlparse
-
-        parsed = urlparse(raw_uri)
-        if parsed.scheme.lower() != "file":
-            raise SandboxViolationError("Only file:// URIs are accepted for workspace open.")
-        local_path = unquote(parsed.path or "")
-        # Windows file:///C:/... -> C:/...
-        if re.match(r"^/[A-Za-z]:/", local_path):
-            local_path = local_path[1:]
-        elif parsed.netloc and re.match(r"^[A-Za-z]:$", parsed.netloc):
-            local_path = f"{parsed.netloc}{local_path}"
-        if not local_path:
-            raise SandboxViolationError("Empty local path in file:// URI.")
-        cand = os.path.abspath(local_path)
-        allowed_roots = (os.path.abspath(outputs_root()), os.path.abspath(scratch_root()))
+        cand = _parse_file_uri(raw_uri)
         matched_root = None
-        for r in allowed_roots:
+        for r in _allowed_local_artifact_roots():
             if safe_io.ensure_within(r, cand):
                 matched_root = r
                 break

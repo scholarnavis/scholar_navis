@@ -255,9 +255,69 @@ export function sanitizeHref(rawUrl) {
   return '';
 }
 
+export function sanitizeImageSrc(rawUrl) {
+  const s = String(rawUrl || '').trim();
+  if (!s) return '';
+  if (/^data:image\/(?:png|jpe?g|gif|webp|bmp|svg\+xml);base64,[A-Za-z0-9+/=\s]+$/i.test(s)) {
+    return s.replace(/\s+/g, '');
+  }
+  return sanitizeHref(s);
+}
+
+function decodeHtmlAttrEntities(value) {
+  return String(value || '')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&amp;/gi, '&');
+}
+
+function parseHtmlImgTag(tagText) {
+  const attrs = {};
+  const attrRe = /([a-zA-Z_:][-a-zA-Z0-9_:.]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/g;
+  let m;
+  while ((m = attrRe.exec(tagText)) !== null) {
+    const key = m[1].toLowerCase();
+    const val = m[2] ?? m[3] ?? m[4] ?? '';
+    attrs[key] = decodeHtmlAttrEntities(val).trim();
+  }
+  const src = attrs.src || '';
+  const alt = attrs.alt || '';
+  const w = Number.parseInt(attrs.width || '', 10);
+  const h = Number.parseInt(attrs.height || '', 10);
+  const isDesktopIcon =
+    /(?:^|[\\/])assets[\\/]icons[\\/]/i.test(src) ||
+    (Number.isFinite(w) && w > 0 && w <= 20 && Number.isFinite(h) && h > 0 && h <= 20);
+  return { src, alt, isDesktopIcon };
+}
+
+function imageDisplayNameFromSrc(src) {
+  const cleaned = String(src || '').split(/[?#]/)[0];
+  const seg = cleaned.split(/[\\/]/).filter(Boolean).pop() || 'Image';
+  try {
+    return decodeURIComponent(seg);
+  } catch {
+    return seg;
+  }
+}
+
 function normalizeHtmlOutsideCode(segment) {
   let out = String(segment || '');
   out = out.replace(/<a\b[^>]*href=["']ref:\/\/[^"']*["'][^>]*>([\s\S]*?)<\/a>/gi, '$1');
+  out = out.replace(/<img\b[^>]*\/?>/gi, (tag) => {
+    const { src, alt, isDesktopIcon } = parseHtmlImgTag(tag);
+    if (isDesktopIcon) return '';
+    const safeSrc = sanitizeImageSrc(src);
+    if (!safeSrc) return '';
+    const safeAlt = (alt || imageDisplayNameFromSrc(safeSrc))
+      .replace(/\r?\n/g, ' ')
+      .replace(/\\/g, '\\\\')
+      .replace(/\[/g, '\\[')
+      .replace(/\]/g, '\\]');
+    const safeDest = safeSrc.replace(/\s+/g, '%20').replace(/>/g, '%3E');
+    return `![${safeAlt}](<${safeDest}>)`;
+  });
   out = out.replace(/<br\s*\/?>/gi, '\n');
   out = out.replace(/<(b|strong)\b[^>]*>([\s\S]*?)<\/\1>/gi, (_, _tag, inner) =>
     inner.trim() ? `**${inner}**` : inner
@@ -1118,7 +1178,78 @@ function matchBareUrl(text, startIdx) {
   return url ? { url, nextPos: startIdx + url.length } : null;
 }
 
-export function appendInlineFormatted(parent, rawText, doc = globalThis.document) {
+function buildImageNode(safeSrc, rawAlt, doc, options = {}) {
+  const altText = String(rawAlt || '')
+    .replace(/\\([\\[\]])/g, '$1')
+    .trim();
+  const displayName = altText || imageDisplayNameFromSrc(safeSrc);
+
+  const wrap = doc.createElement('span');
+  wrap.className = 'md-image-wrap';
+
+  const img = doc.createElement('img');
+  img.setAttribute('alt', displayName);
+  img.setAttribute('title', displayName);
+
+  const isLocalFile = /^file:/i.test(safeSrc);
+  const isWorkspaceRel = /^(outputs|inputs|scratch)\//i.test(safeSrc);
+
+  if (isLocalFile || isWorkspaceRel) {
+    img.className = 'md-inline-img navis-local-image';
+    if (isLocalFile) {
+      img.setAttribute('data-local-file-uri', safeSrc);
+    } else {
+      img.setAttribute('data-local-workspace-path', safeSrc);
+    }
+
+    const resolved =
+      typeof options.resolveLocalImageSrc === 'function'
+        ? String(options.resolveLocalImageSrc(safeSrc) || '')
+        : '';
+
+    if (resolved) {
+      img.setAttribute('src', resolved);
+      wrap.setAttribute('data-img-state', 'loaded');
+    } else {
+      wrap.setAttribute('data-img-state', 'loading');
+      const status = doc.createElement('span');
+      status.className = 'md-image-status';
+      status.textContent = options.imageLoadingLabel || 'Loading image...';
+      wrap.appendChild(status);
+    }
+    wrap.appendChild(img);
+
+    const caption = doc.createElement('a');
+    caption.className = 'md-image-caption navis-local-file-link';
+    if (isLocalFile) {
+      caption.href = safeSrc;
+      caption.setAttribute('data-file-uri', safeSrc);
+    } else {
+      caption.href = '#navis-workspace-file';
+      caption.setAttribute('data-workspace-path', safeSrc);
+    }
+    caption.setAttribute('title', safeSrc);
+    caption.textContent = displayName;
+    wrap.appendChild(caption);
+    return wrap;
+  }
+
+  img.className = 'md-inline-img';
+  img.setAttribute('src', safeSrc);
+  img.setAttribute('loading', 'lazy');
+  wrap.setAttribute('data-img-state', 'loaded');
+  wrap.appendChild(img);
+
+  if (altText) {
+    const caption = doc.createElement('span');
+    caption.className = 'md-image-caption';
+    caption.textContent = altText;
+    wrap.appendChild(caption);
+  }
+  return wrap;
+}
+
+export function appendInlineFormatted(parent, rawText, doc = globalThis.document, options = {}) {
   const text = String(rawText || '');
   let i = 0;
   let textBuf = '';
@@ -1203,6 +1334,20 @@ export function appendInlineFormatted(parent, rawText, doc = globalThis.document
       continue;
     }
 
+    // Markdown image ![alt](url)
+    if (ch === '!' && text[i + 1] === '[') {
+      const imgMatch = findMarkdownLink(text, i + 1);
+      if (imgMatch) {
+        const safeSrc = sanitizeImageSrc(imgMatch.rawUrl);
+        if (safeSrc) {
+          flushText();
+          parent.appendChild(buildImageNode(safeSrc, imgMatch.label, doc, options));
+          i = imgMatch.nextPos;
+          continue;
+        }
+      }
+    }
+
     // Markdown link [label](url)
     if (ch === '[') {
       const linkMatch = findMarkdownLink(text, i);
@@ -1226,10 +1371,10 @@ export function appendInlineFormatted(parent, rawText, doc = globalThis.document
             a.target = '_blank';
             a.rel = 'noopener noreferrer';
           }
-          appendInlineFormatted(a, linkMatch.label, doc);
+          appendInlineFormatted(a, linkMatch.label, doc, options);
           parent.appendChild(a);
         } else {
-          appendInlineFormatted(parent, linkMatch.label, doc);
+          appendInlineFormatted(parent, linkMatch.label, doc, options);
         }
         i = linkMatch.nextPos;
         continue;
@@ -1242,7 +1387,7 @@ export function appendInlineFormatted(parent, rawText, doc = globalThis.document
       if (delMatch) {
         flushText();
         const del = doc.createElement('del');
-        appendInlineFormatted(del, delMatch.inner, doc);
+        appendInlineFormatted(del, delMatch.inner, doc, options);
         parent.appendChild(del);
         i = delMatch.nextPos;
         continue;
@@ -1261,7 +1406,7 @@ export function appendInlineFormatted(parent, rawText, doc = globalThis.document
           flushText();
           const strong = doc.createElement('strong');
           const em = doc.createElement('em');
-          appendInlineFormatted(em, m3.inner, doc);
+          appendInlineFormatted(em, m3.inner, doc, options);
           strong.appendChild(em);
           parent.appendChild(strong);
           i = m3.nextPos;
@@ -1274,7 +1419,7 @@ export function appendInlineFormatted(parent, rawText, doc = globalThis.document
         if (m2) {
           flushText();
           const strong = doc.createElement('strong');
-          appendInlineFormatted(strong, m2.inner, doc);
+          appendInlineFormatted(strong, m2.inner, doc, options);
           parent.appendChild(strong);
           i = m2.nextPos;
           continue;
@@ -1285,7 +1430,7 @@ export function appendInlineFormatted(parent, rawText, doc = globalThis.document
       if (m1) {
         flushText();
         const em = doc.createElement('em');
-        appendInlineFormatted(em, m1.inner, doc);
+        appendInlineFormatted(em, m1.inner, doc, options);
         parent.appendChild(em);
         i = m1.nextPos;
         continue;
@@ -1507,7 +1652,7 @@ function renderBlocks(container, lines, doc, options) {
   const flushPara = () => {
     if (!paraLines.length) return;
     const p = doc.createElement('p');
-    appendInlineFormatted(p, paraLines.join('\n'), doc);
+    appendInlineFormatted(p, paraLines.join('\n'), doc, options);
     container.appendChild(p);
     paraLines = [];
   };
@@ -1561,10 +1706,10 @@ function renderBlocks(container, lines, doc, options) {
       li.appendChild(box);
       const textWrap = doc.createElement('span');
       textWrap.className = 'md-task-text';
-      appendInlineFormatted(textWrap, taskMatch[2], doc);
+      appendInlineFormatted(textWrap, taskMatch[2], doc, options);
       li.appendChild(textWrap);
     } else {
-      appendInlineFormatted(li, rawContent, doc);
+      appendInlineFormatted(li, rawContent, doc, options);
     }
     curLevel.listEl.appendChild(li);
     curLevel.lastLi = li;
@@ -1692,7 +1837,7 @@ function renderBlocks(container, lines, doc, options) {
       headers.forEach((cellText, colIdx) => {
         const th = doc.createElement('th');
         if (aligns[colIdx]) th.style.textAlign = aligns[colIdx];
-        appendInlineFormatted(th, cellText, doc);
+        appendInlineFormatted(th, cellText, doc, options);
         headTr.appendChild(th);
       });
       thead.appendChild(headTr);
@@ -1718,7 +1863,7 @@ function renderBlocks(container, lines, doc, options) {
         for (let colIdx = 0; colIdx < headers.length; colIdx++) {
           const td = doc.createElement('td');
           if (aligns[colIdx]) td.style.textAlign = aligns[colIdx];
-          appendInlineFormatted(td, cells[colIdx] ?? '', doc);
+          appendInlineFormatted(td, cells[colIdx] ?? '', doc, options);
           tr.appendChild(td);
         }
         tbody.appendChild(tr);
@@ -1761,7 +1906,7 @@ function renderBlocks(container, lines, doc, options) {
       const level = headingMatch[1].length;
       const h = doc.createElement('div');
       h.className = `md-heading md-h${level}`;
-      appendInlineFormatted(h, headingMatch[2], doc);
+      appendInlineFormatted(h, headingMatch[2], doc, options);
       container.appendChild(h);
       continue;
     }
@@ -1805,7 +1950,7 @@ function renderBlocks(container, lines, doc, options) {
       const targetLi = listStack[listStack.length - 1].lastLi;
       if (targetLi) {
         targetLi.appendChild(doc.createElement('br'));
-        appendInlineFormatted(targetLi, trimmed, doc);
+        appendInlineFormatted(targetLi, trimmed, doc, options);
         continue;
       }
     }

@@ -1701,6 +1701,49 @@ def api_read_tab_workspace_file(
     }
 
 
+@app.get(
+    "/api/media/local",
+    tags=["Chat Sync"],
+    summary="Read a sandboxed local image referenced by a file:// URI in synced chat messages",
+)
+def api_read_local_media(
+    file_uri: str,
+    mode: str = "raw",
+    api_key: str = Depends(verify_api_key),
+):
+    import base64
+    from src.core import workspace_files
+
+    try:
+        res = workspace_files.read_local_image_bytes(file_uri)
+    except workspace_files.SandboxViolationError as exc:
+        raise OpenAIException(str(exc), status_code=400)
+    except FileNotFoundError as exc:
+        raise OpenAIException(str(exc), status_code=404)
+
+    raw_bytes: bytes = res["bytes"]
+    content_type = res["content_type"]
+    if str(mode or "raw").strip().lower() == "json":
+        b64 = base64.b64encode(raw_bytes).decode("ascii")
+        return {
+            "ok": True,
+            "filename": res["filename"],
+            "file_uri": res["file_uri"],
+            "size_bytes": res["size_bytes"],
+            "content_type": content_type,
+            "content_base64": b64,
+            "data_url": f"data:{content_type};base64,{b64}",
+        }
+
+    headers = {
+        "Cache-Control": "private, max-age=300",
+        "X-Content-Type-Options": "nosniff",
+    }
+    if content_type == "image/svg+xml":
+        headers["Content-Security-Policy"] = "sandbox"
+    return Response(content=raw_bytes, media_type=content_type, headers=headers)
+
+
 def _fulltext_imports_dir() -> str:
     import os
     from src.core import BASE_DIR

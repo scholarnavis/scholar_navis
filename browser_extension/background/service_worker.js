@@ -22,6 +22,7 @@ import {
   createScholarTab,
   fetchPendingExternalRead,
   fetchPendingFulltext,
+  fetchScholarLocalMedia,
   fetchScholarTabState,
   fetchScholarTabs,
   fetchScholarWorkspaceFile,
@@ -1259,6 +1260,15 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         const res = await fetchScholarWorkspaceFile(settings, msg.tabId, {
           scope: msg.scope || 'output',
           relativePath: msg.relativePath,
+        });
+        sendResponse({ ok: true, ...res });
+        return;
+      }
+
+      case 'NAVIS_SCHOLAR_FETCH_LOCAL_MEDIA': {
+        const settings = await getSavedSettings(msg.settings);
+        const res = await fetchScholarLocalMedia(settings, {
+          fileUri: msg.fileUri || '',
         });
         sendResponse({ ok: true, ...res });
         return;

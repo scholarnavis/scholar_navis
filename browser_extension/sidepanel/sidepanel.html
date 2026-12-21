@@ -362,8 +362,9 @@
         </section>
 
         <!-- Main Conversation Area -->
-        <main id="chatContainer" class="chat-container">
-          <div id="welcomeCard" class="welcome-card">
+        <div class="chat-stage">
+          <main id="chatContainer" class="chat-container">
+            <div id="welcomeCard" class="welcome-card">
             <div class="welcome-title" data-i18n="welcome_title">科研网页 AI 引导助手</div>
             <p class="welcome-desc" data-i18n="welcome_desc">
               已自动读取当前网页与可访问 iframe 的菜单和表单结构。接入 Scholar Navis 后，两边标签页对话与网页上下文将实时同步并持久保存。
@@ -443,7 +444,35 @@
               </button>
             </div>
           </div>
-        </main>
+          </main>
+          <div class="chat-nav-overlay" aria-label="Chat scroll navigation">
+            <button
+              id="btnJumpTurnTop"
+              type="button"
+              class="chat-nav-fab hidden"
+              title="回到本轮用户提问"
+              data-i18n-title="btn_jump_turn_top_title"
+              aria-label="回到本轮用户提问"
+            >
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="9" />
+                <path d="m8.5 13.5 3.5-3.5 3.5 3.5" />
+              </svg>
+            </button>
+            <button
+              id="btnScrollBottom"
+              type="button"
+              class="chat-nav-fab hidden"
+              title="回到底部"
+              data-i18n-title="btn_scroll_bottom_title"
+              aria-label="回到底部"
+            >
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="m6 9 6 6 6-6" />
+              </svg>
+            </button>
+          </div>
+        </div>
 
         <!-- Composer -->
         <footer class="composer">

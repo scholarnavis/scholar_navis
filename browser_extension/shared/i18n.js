@@ -212,6 +212,8 @@ export const TRANSLATIONS = {
     // Composer & tool switches
     composer_placeholder: '输入你的科研目标或操作问题...',
     composer_resize_title: '拖动调整输入框高度（双击恢复默认）',
+    btn_jump_turn_top_title: '回到本轮用户提问',
+    btn_scroll_bottom_title: '回到底部',
     tool_literature_label: '文献搜索工具',
     tool_literature_title: '启用 Scholar Navis 学术文献检索与引文图谱工具（默认关闭以加快响应速度）',
     tool_other_label: '其他工具',
@@ -277,6 +279,8 @@ export const TRANSLATIONS = {
     step_suggested_value: '建议值: {val}',
     btn_copy_code: '复制',
     btn_copied_code: '已复制',
+    md_image_loading: '正在通过 Scholar Navis 加载本地图片...',
+    md_image_load_failed: '本地图片加载失败（点击文件名尝试在桌面打开）',
     error_panel_details: '查看技术详情',
 
     // Settings Page
@@ -548,6 +552,8 @@ export const TRANSLATIONS = {
     // Composer & tool switches
     composer_placeholder: 'Describe your research goal or question...',
     composer_resize_title: 'Drag to resize input height (double-click to reset)',
+    btn_jump_turn_top_title: 'Jump to current user question',
+    btn_scroll_bottom_title: 'Scroll to bottom',
     tool_literature_label: 'Literature Search Tools',
     tool_literature_title: 'Enable Scholar Navis academic literature & citation tools (disabled by default for faster responses)',
     tool_other_label: 'Other Tools',
@@ -613,6 +619,8 @@ export const TRANSLATIONS = {
     step_suggested_value: 'Suggested: {val}',
     btn_copy_code: 'Copy',
     btn_copied_code: 'Copied',
+    md_image_loading: 'Loading local image via Scholar Navis...',
+    md_image_load_failed: 'Failed to load local image (click filename to open locally)',
     error_panel_details: 'Show Technical Details',
 
     // Settings Page
