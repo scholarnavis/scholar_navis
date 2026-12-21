@@ -7,8 +7,8 @@
 import logging
 import os
 
-from PySide6.QtCore import Qt, Signal, QTimer, QSize
-from PySide6.QtGui import QPixmap
+from PySide6.QtCore import Qt, Signal, QTimer, QSize, QRectF
+from PySide6.QtGui import QPixmap, QPainter, QColor
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout,
                                QPlainTextEdit, QPushButton, QLabel, QFrame,
                                QMenu, QCheckBox, QWidgetAction,
@@ -252,12 +252,98 @@ class ChatDropTargetWidget(QWidget):
         event.acceptProposedAction()
 
 
+class _InputResizeHandle(QWidget):
+    """输入框顶部的纵向拖拽调高手柄（支持双击恢复默认高度）。"""
+    sig_drag_started = Signal()
+    sig_drag_delta = Signal(int)
+    sig_drag_finished = Signal()
+    sig_reset_requested = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("ChatInputResizeHandle")
+        self.setFixedHeight(10)
+        self.setCursor(Qt.SizeVerCursor)
+        self.setMouseTracking(True)
+        self.setToolTip(tr("Drag to resize input height (double-click to reset)"))
+        self._hovered = False
+        self._dragging = False
+        self._drag_start_y = 0.0
+        ThemeManager().theme_changed.connect(self.update)
+
+    def enterEvent(self, event):
+        self._hovered = True
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        self._hovered = False
+        self.update()
+        super().leaveEvent(event)
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            self._dragging = True
+            self._drag_start_y = event.globalPosition().y()
+            self.sig_drag_started.emit()
+            self.update()
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if self._dragging:
+            delta = int(round(self._drag_start_y - event.globalPosition().y()))
+            self.sig_drag_delta.emit(delta)
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if self._dragging and event.button() == Qt.LeftButton:
+            self._dragging = False
+            self.sig_drag_finished.emit()
+            self.update()
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+    def mouseDoubleClickEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            self._dragging = False
+            self.sig_reset_requested.emit()
+            self.update()
+            event.accept()
+            return
+        super().mouseDoubleClickEvent(event)
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        tm = ThemeManager()
+        active = self._hovered or self._dragging
+        pill_w = 48.0 if active else 36.0
+        pill_h = 3.0
+        if active:
+            color = QColor(tm.color("accent"))
+        else:
+            color = QColor(tm.color("text_muted"))
+            color.setAlpha(85)
+        x = (self.width() - pill_w) / 2.0
+        y = (self.height() - pill_h) / 2.0
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(color)
+        painter.drawRoundedRect(QRectF(x, y, pill_w, pill_h), 1.5, 1.5)
+
+
 class AutoResizingTextEdit(QPlainTextEdit):
     sig_send = Signal()
     # 剪贴板粘贴图片路由：sig_paste_image 无参（由 ChatTool 读剪贴板
     # 落盘），sig_paste_files 携带本地图片文件路径列表
     sig_paste_image = Signal()
     sig_paste_files = Signal(list)
+
+    MAX_HEIGHT = 480
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -273,9 +359,43 @@ class AutoResizingTextEdit(QPlainTextEdit):
         doc_margins = self.document().documentMargin()
         base_padding = self.contentsMargins().top() + self.contentsMargins().bottom() + int(doc_margins * 2)
 
-        # 3 行足够日常提问：输入框不再默认吃掉 5 行高度，多出的垂直空间还给对话区。
-        fixed_height = int((line_h * 3) + base_padding + 2)
-        self.setFixedHeight(fixed_height)
+        # 3 行足够日常提问：输入框不再默认吃掉 5 行高度，多出的垂直空间还给对话区；
+        # 同时允许用户拖拽顶部手柄在 [2 行, 上限] 间自由调整高度。
+        self._min_height = max(44, int((line_h * 2) + base_padding + 2))
+        self._default_height = max(self._min_height, int((line_h * 3) + base_padding + 2))
+        self.setFixedHeight(self._default_height)
+
+    @property
+    def min_height(self) -> int:
+        return self._min_height
+
+    @property
+    def default_height(self) -> int:
+        return self._default_height
+
+    def max_height(self) -> int:
+        limit = self.MAX_HEIGHT
+        win = self.window()
+        if (
+            win is not None
+            and win is not self
+            and win is not self.parent()
+            and win.isVisible()
+            and win.height() >= 360
+        ):
+            limit = min(limit, max(self._default_height + 40, int(win.height() * 0.55)))
+        return max(self._min_height, limit)
+
+    def current_target_height(self) -> int:
+        return self.minimumHeight() if self.minimumHeight() > 0 else self.height()
+
+    def set_input_height(self, height: int) -> int:
+        clamped = max(self._min_height, min(int(height), self.max_height()))
+        self.setFixedHeight(clamped)
+        return clamped
+
+    def reset_height(self) -> int:
+        return self.set_input_height(self._default_height)
 
     def canInsertFromMimeData(self, source):
         if source.hasImage() and not source.hasText():
@@ -339,11 +459,23 @@ class ChatInputContainer(QFrame):
         self.setStyleSheet("")
 
         main_layout = QVBoxLayout(self)
-        main_layout.setContentsMargins(10, 10, 10, 10)
+        main_layout.setContentsMargins(10, 2, 10, 10)
         main_layout.setSpacing(5)
 
+        self.resize_handle = _InputResizeHandle(self)
+        main_layout.addWidget(self.resize_handle)
+
         self.text_edit = AutoResizingTextEdit()
+        saved_height = self.config.user_settings.get("chat_input_height", 0)
+        if isinstance(saved_height, (int, float)) and saved_height > 0:
+            self.text_edit.set_input_height(int(saved_height))
         main_layout.addWidget(self.text_edit)
+
+        self._resize_start_height = self.text_edit.height()
+        self.resize_handle.sig_drag_started.connect(self._on_resize_started)
+        self.resize_handle.sig_drag_delta.connect(self._on_resize_delta)
+        self.resize_handle.sig_drag_finished.connect(self._on_resize_finished)
+        self.resize_handle.sig_reset_requested.connect(self._on_resize_reset)
 
         self.context_banner = QWidget()
         self.context_banner.setVisible(False)
@@ -429,7 +561,7 @@ class ChatInputContainer(QFrame):
             self.btn_mcp_tags.hide()
             self.lbl_tool_hint.hide()
         self.mcp_toolbar.addStretch()
-        main_layout.insertLayout(1, self.mcp_toolbar)
+        main_layout.insertLayout(main_layout.indexOf(self.text_edit) + 1, self.mcp_toolbar)
 
         self.chk_external_tools.toggled.connect(self._on_external_tools_toggled)
 
@@ -493,6 +625,21 @@ class ChatInputContainer(QFrame):
 
     def _save_agent_state(self, key, checked):
         self.config.user_settings[key] = checked
+        self.config.save_settings()
+
+    def _on_resize_started(self):
+        self._resize_start_height = self.text_edit.current_target_height()
+
+    def _on_resize_delta(self, delta_y: int):
+        self.text_edit.set_input_height(self._resize_start_height + delta_y)
+
+    def _on_resize_finished(self):
+        self.config.user_settings["chat_input_height"] = self.text_edit.current_target_height()
+        self.config.save_settings()
+
+    def _on_resize_reset(self):
+        self.text_edit.reset_height()
+        self.config.user_settings["chat_input_height"] = 0
         self.config.save_settings()
 
 

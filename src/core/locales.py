@@ -760,6 +760,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "📎 Attached: {name}": "📎 已附加：{name}",
         "Ask a question... (Enter to send, Shift+Enter for new line)":
             "输入问题…（Enter 发送，Shift+Enter 换行）",
+        "Drag to resize input height (double-click to reset)":
+            "拖动调整输入框高度（双击恢复默认）",
         "Knowledge base updated. Clear history to resume chat.": "知识库已更新。请清空历史以继续对话。",
         "The linked knowledge base or model has changed. Continuing may cause context inconsistency. Please click 'Clear' to reset history.":
             "关联的知识库或模型已变更，继续对话可能导致上下文不一致。请点击“清空”重置历史。",

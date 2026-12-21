@@ -347,6 +347,7 @@ class ConfigManager:
             "chat_use_external_tools": False,
             "agent_deep_mode": False,
             "chat_ribbon_state": "Pinned",
+            "chat_input_height": 0,
             # 用户可编辑的系统提示词。空串 = 使用 src.core.prompt_rules 里的出厂版本
             # （解析口径只在 resolve_system_prompt 一处，不要在调用方各写一份兜底）。
             "system_prompt": "",

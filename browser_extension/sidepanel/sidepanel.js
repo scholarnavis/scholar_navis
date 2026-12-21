@@ -47,6 +47,10 @@ const CONV_BINDINGS_KEY = 'navis_conv_tab_bindings_v1';
 const SCHOLAR_LIT_TOOLS_KEY = 'navis_scholar_use_literature';
 const SCHOLAR_OTHER_TOOLS_KEY = 'navis_scholar_use_other';
 const STANDALONE_HISTORY_KEY = 'navis_standalone_history';
+const COMPOSER_HEIGHT_KEY = 'navis_composer_input_height';
+const COMPOSER_MIN_HEIGHT = 44;
+const COMPOSER_MAX_HEIGHT_ABS = 480;
+const COMPOSER_MAX_HEIGHT_RATIO = 0.55;
 
 const TAB_SCOPED_BG_TYPES = new Set([
   'NAVIS_GET_SNAPSHOT',
@@ -225,6 +229,7 @@ const els = {
   btnUploadImage: document.getElementById('btnUploadImage'),
   imageFileInput: document.getElementById('imageFileInput'),
   btnStopGeneration: document.getElementById('btnStopGeneration'),
+  composerResizeHandle: document.getElementById('composerResizeHandle'),
   userInput: document.getElementById('userInput'),
   btnSend: document.getElementById('btnSend'),
   btnClearChat: document.getElementById('btnClearChat'),
@@ -2599,6 +2604,7 @@ async function loadSettings() {
     SCHOLAR_LIT_TOOLS_KEY,
     SCHOLAR_OTHER_TOOLS_KEY,
     STANDALONE_HISTORY_KEY,
+    COMPOSER_HEIGHT_KEY,
     standaloneWinKey,
   ]);
 
@@ -2638,6 +2644,7 @@ async function loadSettings() {
   if (els.chkScholarOtherTools) {
     els.chkScholarOtherTools.checked = state.useOtherTools;
   }
+  applyComposerInputHeight(res[COMPOSER_HEIGHT_KEY]);
 
   populateSettingsForm(state.settings);
   applyStaticI18nToDom();
@@ -4086,6 +4093,113 @@ els.imageFileInput?.addEventListener('change', async (e) => {
   if (els.imageFileInput) els.imageFileInput.value = '';
   renderImagePreviews();
 });
+function clampComposerInputHeight(heightPx) {
+  const viewportH = window.innerHeight || 600;
+  const maxH = Math.min(
+    COMPOSER_MAX_HEIGHT_ABS,
+    Math.max(140, Math.floor(viewportH * COMPOSER_MAX_HEIGHT_RATIO)),
+  );
+  return Math.max(COMPOSER_MIN_HEIGHT, Math.min(Math.round(heightPx), maxH));
+}
+
+function applyComposerInputHeight(heightPx) {
+  if (!els.userInput) return null;
+  const num = Number(heightPx);
+  if (Number.isFinite(num) && num > 0) {
+    const clamped = clampComposerInputHeight(num);
+    els.userInput.style.height = `${clamped}px`;
+    state.composerInputHeight = clamped;
+    return clamped;
+  }
+  els.userInput.style.height = '';
+  state.composerInputHeight = null;
+  return null;
+}
+
+function setupComposerResizeHandle() {
+  const handle = els.composerResizeHandle;
+  const input = els.userInput;
+  if (!handle || !input) return;
+
+  let dragging = false;
+  let activePointerId = null;
+  let startY = 0;
+  let startHeight = 0;
+
+  const endDrag = (persist) => {
+    if (!dragging) return;
+    dragging = false;
+    handle.classList.remove('dragging');
+    document.body.style.cursor = '';
+    if (activePointerId != null) {
+      try {
+        handle.releasePointerCapture(activePointerId);
+      } catch {
+        // ignore if capture already released
+      }
+      activePointerId = null;
+    }
+    if (persist && state.composerInputHeight != null) {
+      chrome.storage.local.set({ [COMPOSER_HEIGHT_KEY]: state.composerInputHeight }).catch(() => {});
+    }
+  };
+
+  handle.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    dragging = true;
+    activePointerId = e.pointerId;
+    startY = e.clientY;
+    startHeight = input.getBoundingClientRect().height;
+    handle.classList.add('dragging');
+    document.body.style.cursor = 'ns-resize';
+    try {
+      handle.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore
+    }
+  });
+
+  handle.addEventListener('pointermove', (e) => {
+    if (!dragging) return;
+    const deltaY = startY - e.clientY;
+    applyComposerInputHeight(startHeight + deltaY);
+  });
+
+  handle.addEventListener('pointerup', () => endDrag(true));
+  handle.addEventListener('pointercancel', () => endDrag(false));
+
+  handle.addEventListener('dblclick', (e) => {
+    e.preventDefault();
+    applyComposerInputHeight(null);
+    chrome.storage.local.remove(COMPOSER_HEIGHT_KEY).catch(() => {});
+  });
+
+  handle.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+      e.preventDefault();
+      const base = input.getBoundingClientRect().height;
+      const step = e.key === 'ArrowUp' ? 16 : -16;
+      const next = applyComposerInputHeight(base + step);
+      if (next != null) {
+        chrome.storage.local.set({ [COMPOSER_HEIGHT_KEY]: next }).catch(() => {});
+      }
+    } else if (e.key === 'Home' || e.key === 'Escape') {
+      e.preventDefault();
+      applyComposerInputHeight(null);
+      chrome.storage.local.remove(COMPOSER_HEIGHT_KEY).catch(() => {});
+    }
+  });
+
+  window.addEventListener('resize', () => {
+    if (state.composerInputHeight != null) {
+      applyComposerInputHeight(state.composerInputHeight);
+    }
+  });
+}
+
+setupComposerResizeHandle();
+
 els.userInput.addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && !e.shiftKey) {
     e.preventDefault();

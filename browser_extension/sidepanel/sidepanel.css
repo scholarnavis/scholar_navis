@@ -1731,12 +1731,45 @@ body {
 .composer {
   background: var(--surface);
   border-top: 1px solid var(--border);
-  padding: 8px 10px;
+  padding: 2px 10px 8px;
   flex-shrink: 0;
+}
+
+.composer-resize-handle {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 10px;
+  margin: 0 -10px 2px;
+  cursor: ns-resize;
+  user-select: none;
+  touch-action: none;
+}
+
+.composer-resize-handle:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+  border-radius: 4px;
+}
+
+.composer-resize-pill {
+  width: 36px;
+  height: 3px;
+  border-radius: 999px;
+  background: var(--border);
+  transition: background-color 0.15s ease, width 0.15s ease;
+}
+
+.composer-resize-handle:hover .composer-resize-pill,
+.composer-resize-handle.dragging .composer-resize-pill {
+  background: var(--primary);
+  width: 48px;
 }
 
 .composer-box textarea {
   width: 100%;
+  min-height: 44px;
+  max-height: 55vh;
   resize: none;
   border: 1px solid var(--input-border);
   border-radius: 8px;

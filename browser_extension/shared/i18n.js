@@ -211,6 +211,7 @@ export const TRANSLATIONS = {
 
     // Composer & tool switches
     composer_placeholder: '输入你的科研目标或操作问题...',
+    composer_resize_title: '拖动调整输入框高度（双击恢复默认）',
     tool_literature_label: '文献搜索工具',
     tool_literature_title: '启用 Scholar Navis 学术文献检索与引文图谱工具（默认关闭以加快响应速度）',
     tool_other_label: '其他工具',
@@ -546,6 +547,7 @@ export const TRANSLATIONS = {
 
     // Composer & tool switches
     composer_placeholder: 'Describe your research goal or question...',
+    composer_resize_title: 'Drag to resize input height (double-click to reset)',
     tool_literature_label: 'Literature Search Tools',
     tool_literature_title: 'Enable Scholar Navis academic literature & citation tools (disabled by default for faster responses)',
     tool_other_label: 'Other Tools',
