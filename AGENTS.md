@@ -294,7 +294,7 @@ browser_extension/   Chrome/Edge MV3 科研网页操作引导扩展（Side Panel
 
 - `src/services/file_service.py`：纯静态工具，打开文件、定位目录、读取 docx 与文本。注意其文本解析与 `chat_tasks.py` 内的附件解析是两份重复实现，属待清理点。
 - `src/api/api_server.py`：FastAPI 应用，OpenAI 兼容外壳 + 浏览器扩展同步/工作区导入 + 非 OA 全文回填桥接（`/api/fulltext/pending`、`/api/chat/tabs/{tab_id}/fulltext/{pending,submit,cancel}`）+ 标准 MCP Streamable HTTP 端点（`GET/POST /mcp`）。鉴权在 `api_server_key` 为空时不校验。
-- `src/api/mcp_server.py`：标准 MCP Server（JSON-RPC 2.0，支持 `main.py --mcp-server` 零 Qt stdio 传输与 `api_server.py` `/mcp` HTTP 传输），供 Cursor / Antigravity / Windsurf 等外部 Agent 调用 Scholar Navis 的 25 个原生生信/学术工具、本地非 OA 全文 PDF 库（`navis_*_local_fulltext`）、浏览器采数工作区（`navis_*_workspace_file*`）及逐字证据校验（`navis_verify_verbatim_evidence`），并在协议层拒绝 Claude/Anthropic 客户端。
+- `src/api/mcp_server.py`：标准 MCP Server（JSON-RPC 2.0，支持 `main.py --mcp-server` 零 Qt stdio 传输与 `api_server.py` `/mcp` HTTP 传输），采用「原子工具直调 + 高级研究委派」双层架构：供 Cursor / Antigravity / Windsurf 等外部 Agent 直接调用 25 个原生生信/学术工具、本地非 OA 全文 PDF 库（`navis_*_local_fulltext`）、浏览器采数工作区（`navis_*_workspace_file*`）及逐字证据校验（`navis_verify_verbatim_evidence`），同时支持通过 `navis_run_research` 将深度多路子任务研究、并行文献批审、沙盒 Python/`matplotlib` 分析出图与全链路证据门禁委派给 Scholar Navis 内部管线（GUI 在线走 `GuiChatBridge`，无头走零 Qt `ChatGenerationTask` 且自动确认深度计划），并在协议层拒绝 Claude/Anthropic 客户端。
 - `src/api/api_diagnostic_tool.py`：独立 CLI 自测脚本，含端点健康检查与 SSE 对话回放，可作手工验证入口。
 - API 模式只能通过 `main.py --api-server` 启动，GUI 内无开关，且与 GUI 共享单实例锁。
 

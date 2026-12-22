@@ -26,12 +26,16 @@ from __future__ import annotations
 import json
 import logging
 import re
+import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from src.core.token_estimator import estimate_tokens
 
 logger = logging.getLogger("Agent.LiteratureBatcher")
+
+#: 跨并行子 Agent 共享的批审全局并发闸门，防止 N 路子 Agent × 5 路批审同时争抢 GIL 导致 UI 卡顿。
+_GLOBAL_BATCH_SEM = threading.BoundedSemaphore(4)
 
 #: Tools whose ``{"results": [...]}`` payloads benefit from parallel subagent review.
 LITERATURE_BATCH_TOOLS = frozenset({
@@ -437,7 +441,10 @@ def batch_review_literature(
             {"role": "user", "content": user_msg},
         ]
         try:
-            resp = llm.chat(messages=msgs)
+            with _GLOBAL_BATCH_SEM:
+                if is_cancelled is not None and is_cancelled():
+                    return batch_idx, None, ""
+                resp = llm.chat(messages=msgs)
             if on_usage is not None and isinstance(resp, dict):
                 on_usage(resp, msgs)
             content = str((resp or {}).get("content") or "").strip()

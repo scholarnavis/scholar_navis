@@ -854,7 +854,7 @@ class TestScholarNavisMCPServer(unittest.TestCase):
         err_resp = mcp_server.handle_jsonrpc_message({"jsonrpc": "2.0", "id": 2, "method": "no/such_method"})
         self.assertEqual(err_resp["error"]["code"], -32601)
 
-        # 5. tools/list contains all 6 bridge tools + academic tools without duplicates
+        # 5. tools/list contains all 7 bridge tools + academic tools without duplicates
         list_resp = mcp_server.handle_jsonrpc_message({"jsonrpc": "2.0", "id": 3, "method": "tools/list"})
         tools = list_resp["result"]["tools"]
         names = [t["name"] for t in tools]
@@ -866,6 +866,7 @@ class TestScholarNavisMCPServer(unittest.TestCase):
             "navis_list_workspace_files",
             "navis_read_workspace_file",
             "navis_verify_verbatim_evidence",
+            "navis_run_research",
         ):
             self.assertIn(expected, names)
 
@@ -1092,6 +1093,152 @@ class TestScholarNavisMCPServer(unittest.TestCase):
                 )
             os.utime(md_path, (os.path.getatime(md_path), os.path.getmtime(md_path) + 5))
             self.assertEqual(fulltext_store.resolve(doi, title), "")
+
+    def test_mcp_navis_run_research_delegation_headless_and_gui_bridge(self):
+        from src.core.core_task import TaskState
+        from src.task import chat_tasks
+
+        # 1. Validation: empty query & invalid tab_id
+        raw_empty, err_empty = mcp_server.call_mcp_tool("navis_run_research", {"query": "   "})
+        self.assertTrue(err_empty)
+        self.assertEqual(json.loads(raw_empty)["status"], "error")
+
+        raw_bad_tab, err_bad_tab = mcp_server.call_mcp_tool(
+            "navis_run_research", {"query": "test", "tab_id": "../../bad"}
+        )
+        self.assertTrue(err_bad_tab)
+        self.assertEqual(json.loads(raw_bad_tab)["status"], "error")
+
+        # 2. Headless delegation path: runs ChatGenerationTask with auto_confirm_deep_plan=True
+        #    and collects sandbox output artifacts
+        captured_kwargs = {}
+        saved_tabs = {}
+        manifest_entries = []
+
+        class _FakeChatTask:
+            def __init__(self, task_id, task_queue, kwargs):
+                captured_kwargs.update(kwargs)
+                self._q = task_queue
+                self._kwargs = kwargs
+
+            def run(self):
+                workspace_files.write_file(
+                    "volcano.png",
+                    "fake-png-bytes",
+                    scope=workspace_files.SCOPE_OUTPUT,
+                    tab_name=self._kwargs["tab_name"],
+                    conversation_id=self._kwargs["conversation_id"],
+                )
+                self._q.put({
+                    "state": TaskState.PROCESSING.value,
+                    "payload": {
+                        "event": "answer_final",
+                        "text": "WRKY33 activates defense genes [1].",
+                        "references": [{"id": 1, "title": "Plant Defense", "doi": "10.1000/wrky33"}],
+                    },
+                })
+                self._q.put({
+                    "state": TaskState.PROCESSING.value,
+                    "payload": {
+                        "event": "usage",
+                        "prompt_tokens": 120,
+                        "completion_tokens": 45,
+                        "estimated": False,
+                        "elapsed_ms": 320,
+                    },
+                })
+                self._q.put({"state": TaskState.SUCCESS.value, "payload": "done"})
+
+            def cancel(self):
+                pass
+
+        def _fake_load_manifest():
+            return (manifest_entries[0]["id"] if manifest_entries else None, list(manifest_entries))
+
+        def _fake_save_manifest(active_id, entries):
+            manifest_entries[:] = list(entries)
+
+        def _fake_save_tab(tid, msgs, name=""):
+            saved_tabs[tid] = {"messages": list(msgs), "name": name}
+
+        def _fake_load_tab(tid):
+            return list((saved_tabs.get(tid) or {}).get("messages") or [])
+
+        with (
+            mock.patch.object(mcp_server, "_get_attached_gui_bridge", return_value=None),
+            mock.patch.object(
+                mcp_server,
+                "_resolve_headless_llm_configs",
+                return_value=({"id": "p1", "model_name": "gemini-2.5-pro", "base_url": "https://example.com"}, None),
+            ),
+            mock.patch.object(chat_tasks, "ChatGenerationTask", _FakeChatTask),
+            mock.patch.object(workspace_files, "BASE_DIR", self._tmp.name),
+            mock.patch.object(chat_session, "load_manifest", side_effect=_fake_load_manifest),
+            mock.patch.object(chat_session, "save_manifest", side_effect=_fake_save_manifest),
+            mock.patch.object(chat_session, "save_tab", side_effect=_fake_save_tab),
+            mock.patch.object(chat_session, "load_tab", side_effect=_fake_load_tab),
+            mock.patch.object(chat_session, "load_tab_payload", return_value=None),
+        ):
+            raw_res, is_err = mcp_server.call_mcp_tool(
+                "navis_run_research",
+                {
+                    "query": "Summarize WRKY33 regulation in plant immunity and plot results",
+                    "deep_mode": True,
+                    "language": "zh",
+                },
+            )
+            self.assertFalse(is_err, raw_res)
+            data = json.loads(raw_res)
+            self.assertEqual(data["status"], "success")
+            self.assertEqual(data["execution_mode"], "headless_pipeline")
+            self.assertTrue(data["deep_mode"])
+            self.assertTrue(captured_kwargs.get("auto_confirm_deep_plan"))
+            self.assertTrue(captured_kwargs.get("deep_mode"))
+            self.assertIn("WRKY33 activates defense genes", data["answer"])
+            self.assertEqual(len(data["references"]), 1)
+            self.assertEqual(data["usage"]["prompt_tokens"], 120)
+            self.assertTrue(any(f["relative_path"] == "volcano.png" for f in data["output_files"]))
+            # Persisted both user and assistant turns in chat_session
+            self.assertEqual(len(saved_tabs[data["tab_id"]]["messages"]), 2)
+
+        # 3. GUI bridge delegation path: forwards auto_confirm_deep_plan=True to attached GUI
+        gui_calls = {}
+
+        class _FakeGuiBridge:
+            def create_tab(self, name=None, web_context=None):
+                return {"id": "abcdef0123456789abcdef0123456789", "name": name or "MCP Research"}
+
+            def send_message_in_gui_tab(self, tab_id, prompt, **kwargs):
+                gui_calls["tab_id"] = tab_id
+                gui_calls["prompt"] = prompt
+                gui_calls["kwargs"] = kwargs
+                return {
+                    "ok": True,
+                    "status": "done",
+                    "message": {
+                        "content": "Synthesized GUI research result [1].",
+                        "references": [{"id": 1, "title": "GUI Paper"}],
+                        "follow_ups": ["Check downstream targets?"],
+                        "usage": {"prompt_tokens": 50, "completion_tokens": 30},
+                    },
+                }
+
+        with (
+            mock.patch.object(mcp_server, "_get_attached_gui_bridge", return_value=_FakeGuiBridge()),
+            mock.patch.object(workspace_files, "BASE_DIR", self._tmp.name),
+        ):
+            raw_gui, is_err_gui = mcp_server.call_mcp_tool(
+                "navis_run_research",
+                {"query": "Deep review of auxin transport", "deep_mode": True},
+            )
+            self.assertFalse(is_err_gui, raw_gui)
+            gui_data = json.loads(raw_gui)
+            self.assertEqual(gui_data["status"], "success")
+            self.assertEqual(gui_data["execution_mode"], "gui_bridge")
+            self.assertTrue(gui_calls["kwargs"]["auto_confirm_deep_plan"])
+            self.assertTrue(gui_calls["kwargs"]["deep_mode"])
+            self.assertEqual(gui_data["answer"], "Synthesized GUI research result [1].")
+            self.assertEqual(gui_data["follow_ups"], ["Check downstream targets?"])
 
 
 # ============================================================================

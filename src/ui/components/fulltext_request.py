@@ -18,12 +18,13 @@
 import logging
 import os
 
-from PySide6.QtCore import Qt, QStandardPaths, QUrl
+from PySide6.QtCore import Qt, QSize, QStandardPaths, QUrl
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import QFileDialog, QFrame, QLabel, QVBoxLayout
+from PySide6.QtWidgets import QFileDialog, QFrame, QHBoxLayout, QLabel, QVBoxLayout
 
 from src.core.i18n import tr
 from src.core.theme_manager import ThemeManager, strong_weight_css
+from src.ui.components.copy_button import CopyButton
 from src.ui.components.dialogs.base import BaseDialog
 
 logger = logging.getLogger(__name__)
@@ -151,18 +152,47 @@ class FullTextRequestDialog(BaseDialog):
         head.setObjectName("FulltextMeta")
         self.content_layout.addWidget(head)
 
+        self.btn_copy_title = None
+        self.btn_copy_doi = None
+
         paper = QLabel(title or doi or url or tr("(no title provided)"))
         paper.setWordWrap(True)
         paper.setObjectName("FulltextPaper")
         paper.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        self.content_layout.addWidget(paper)
+        if title:
+            title_row = QHBoxLayout()
+            title_row.setContentsMargins(0, 0, 0, 0)
+            title_row.setSpacing(8)
+            title_row.addWidget(paper, 1)
+            self.btn_copy_title = self._make_mini_copy_button(
+                provider=lambda t=title: t,
+                tooltip=tr("Copy title"),
+            )
+            title_row.addWidget(self.btn_copy_title, 0, Qt.AlignTop)
+            self.content_layout.addLayout(title_row)
+        else:
+            self.content_layout.addWidget(paper)
 
         meta_text = " · ".join(p for p in (f"DOI: {doi}" if doi else "", url) if p)
         self.lbl_meta = QLabel(meta_text or tr("(no DOI or link provided)"))
         self.lbl_meta.setWordWrap(True)
         self.lbl_meta.setObjectName("FulltextMeta")
         self.lbl_meta.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        self.content_layout.addWidget(self.lbl_meta)
+        if doi or url:
+            meta_row = QHBoxLayout()
+            meta_row.setContentsMargins(0, 0, 0, 0)
+            meta_row.setSpacing(8)
+            meta_row.addWidget(self.lbl_meta, 1)
+            copy_val = doi if doi else url
+            copy_tip = tr("Copy DOI") if doi else tr("Copy link")
+            self.btn_copy_doi = self._make_mini_copy_button(
+                provider=lambda v=copy_val: v,
+                tooltip=copy_tip,
+            )
+            meta_row.addWidget(self.btn_copy_doi, 0, Qt.AlignTop)
+            self.content_layout.addLayout(meta_row)
+        else:
+            self.content_layout.addWidget(self.lbl_meta)
 
         # reason = 模型自己写的“为什么需要它”；note = 自动升级带来的“为什么没拿到”
         # （已是完整句子，不再套 "Needed for:"）。两者只显示一条，优先 reason。
@@ -208,6 +238,15 @@ class FullTextRequestDialog(BaseDialog):
         btn_pick.setFixedWidth(112)
 
         self.set_queue_status(self._queue_index, self._queue_total)
+
+    def _make_mini_copy_button(self, *, provider, tooltip: str) -> CopyButton:
+        """创建紧凑型迷你复制按钮（仅显示小图标 + 悬停提示，复制后短时显示 ✓）。"""
+        btn = CopyButton("", copied_text="✓", provider=provider, parent=self)
+        btn.setObjectName("FulltextMiniCopy")
+        btn.setToolTip(tooltip)
+        btn.setIconSize(QSize(13, 13))
+        btn.setFixedSize(26, 24)
+        return btn
 
     def set_queue_status(self, current_index: int, total_count: int) -> None:
         """动态刷新队列进度提示与“跳过剩余”按钮可见性。"""
@@ -256,7 +295,24 @@ class FullTextRequestDialog(BaseDialog):
                 color: {tm.color('text_muted')}; font-size: 12px;
                 border: none; background: transparent;
             }}
+            QPushButton#FulltextMiniCopy {{
+                background: transparent;
+                color: {tm.color('text_muted')};
+                border: 1px solid transparent;
+                border-radius: 4px;
+                padding: 0px;
+                font-size: 12px;
+            }}
+            QPushButton#FulltextMiniCopy:hover {{
+                background-color: {tm.color('bg_input')};
+                border: 1px solid {tm.color('border')};
+                color: {tm.color('text_main')};
+            }}
         """)
+        copy_icon = tm.icon("copy", "text_muted")
+        for btn in (getattr(self, "btn_copy_title", None), getattr(self, "btn_copy_doi", None)):
+            if btn is not None:
+                btn.setIcon(copy_icon)
 
     # ------------------------------------------------------------------ 交付
 

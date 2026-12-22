@@ -1407,8 +1407,11 @@ class TextFormatter:
                               flags=re.IGNORECASE | re.DOTALL).strip()
                 if step:
                     cleaned_steps.append(step)
-            hidden_blocks.append("<b>🔎 Research Process:</b><br>"
-                                 + "<br><br>".join(render_hidden(c) for c in cleaned_steps))
+            steps_html = "<br>".join(render_hidden(c) for c in cleaned_steps)
+            if think_contents:
+                hidden_blocks.append("<b>🔎 Research Process:</b><br>" + steps_html)
+            else:
+                hidden_blocks.append(steps_html)
 
         hidden_content = "<br><br>".join(hidden_blocks)
         final_html = ""
@@ -1449,10 +1452,13 @@ class TextFormatter:
                                f"padding: 8px 12px; margin: 10px 0; border-radius: 4px; font-size: 13px;'>{link}</div>")
             else:
                 suffix = "" if is_closed else f" <span style='color:{accent_color};'><i>...</i></span>"
+                # 严禁在 data-navis-think 外层 div 内嵌套子 div：QTextBrowser 的
+                # RichText 盒模型遇到子 div 会截断外层 background，导致渲染成两个
+                # 断开的灰框。用行内 span + 单次 <br> 保持单盒连续背景。
                 final_html += (
                     f"<div {THINK_PANEL_ATTR}='1' style='background:{bg_color}; border-left: 3px solid {accent_color}; padding: 8px 12px; "
                     f"margin: 10px 0; border-radius: 4px; font-size: 13px; color: {text_muted};'>"
-                    f"{link}<br><br><div style='color:{text_muted};'>{hidden_content}{suffix}</div></div>")
+                    f"{link}<br><span style='color:{text_muted};'>{hidden_content}{suffix}</span></div>")
 
         if main_text:
             main_text = re.sub(r'\[FINAL_ANSWER\]\s*', '', main_text, flags=re.IGNORECASE)

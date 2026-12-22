@@ -243,6 +243,105 @@ class TestHitlCards(unittest.TestCase):
         self.assertIn(":enabled:hover", pp.styleSheet())
         pp.close()
 
+    def test_deep_plan_card_compact_layout_and_single_box_research_process(self):
+        import base64
+        import json
+        from PySide6.QtWidgets import QApplication, QScrollArea, QVBoxLayout, QWidget
+        from src.ui.components.chat_bubble import ChatBubbleWidget
+        from src.ui.components.text_formatter import TextFormatter
+
+        long_q = "请总结以下拟南芥基因功能：\n" + "\n".join(f"{i}. AT{i}G19090" for i in range(1, 11))
+        subs = [
+            {
+                "query": f"Summarize peer-reviewed literature for AT{i}G19090 and homologs in cotton " * 3,
+                "rationale": "Group related genes into one parallel investigation.",
+            }
+            for i in range(1, 6)
+        ]
+        payload = base64.b64encode(
+            json.dumps({"query": long_q, "sub_tasks": subs}, ensure_ascii=False).encode()
+        ).decode()
+        text = f'<deep_plan data="{payload}"></deep_plan>Plan ready.'
+
+        sa = QScrollArea()
+        sa.setWidgetResizable(True)
+        sa.resize(1200, 800)
+        container = QWidget()
+        lay = QVBoxLayout(container)
+        lay.setAlignment(Qt.AlignTop)
+        sa.setWidget(container)
+
+        bubble = ChatBubbleWidget(text, is_user=False, index=1)
+        lay.addWidget(bubble)
+        sa.show()
+        QApplication.processEvents()
+        bubble.force_resync_height()
+        QApplication.processEvents()
+
+        card = bubble.findChild(DeepPlanCardWidget)
+        self.assertIsNotNone(card)
+        # Card stays compact (< 680px) and header title/hint never bloat vertically
+        self.assertLess(card.height(), 680)
+        title_lbl = card.findChild(QWidget, "deepPlanTitle")
+        hint_lbl = card.findChild(QWidget, "deepPlanHint")
+        self.assertLessEqual(title_lbl.height(), 40)
+        self.assertLessEqual(hint_lbl.height(), 64)
+        sa.close()
+
+        # Research Process panel uses a single <div> (no nested <div> split in QTextBrowser)
+        # and does not repeat the "Research Process:" subheader when there is no <think> block.
+        proc_html = TextFormatter.format_chat_text(
+            "<mcp_process>⚙️ Query intent analyzed...</mcp_process>",
+            index=0,
+            expanded_indices={0},
+            user_toggled_thinks=set(),
+        )
+        self.assertEqual(proc_html.count("<div"), 1)
+        self.assertNotIn("🔎 Research Process:", proc_html)
+
+    def test_fulltext_request_dialog_mini_copy_buttons_and_log_pull_mode(self):
+        from PySide6.QtGui import QGuiApplication
+        from src.core.logger import QtLogHandler
+        from src.ui.components.fulltext_request import FullTextRequestDialog
+
+        # 1. Both title and DOI provided -> two mini copy buttons that copy exact values
+        dlg = FullTextRequestDialog(
+            data={
+                "title": "Golgi-localized membrane protein AtTMN1/EMP12",
+                "doi": "10.1111/tpj.12345",
+                "url": "https://doi.org/10.1111/tpj.12345",
+            }
+        )
+        self.assertIsNotNone(dlg.btn_copy_title)
+        self.assertIsNotNone(dlg.btn_copy_doi)
+        self.assertTrue(dlg.btn_copy_title.copy_now())
+        self.assertEqual(
+            QGuiApplication.clipboard().text(),
+            "Golgi-localized membrane protein AtTMN1/EMP12",
+        )
+        self.assertTrue(dlg.btn_copy_doi.copy_now())
+        self.assertEqual(QGuiApplication.clipboard().text(), "10.1111/tpj.12345")
+        dlg.close()
+
+        # 2. Only title provided (no DOI / URL) -> title copy button only
+        dlg_no_doi = FullTextRequestDialog(data={"title": "AtTMN1 paper"})
+        self.assertIsNotNone(dlg_no_doi.btn_copy_title)
+        self.assertIsNone(dlg_no_doi.btn_copy_doi)
+        dlg_no_doi.close()
+
+        # 3. QtLogHandler pull mode buffers records without emitting per-record signals
+        import logging
+        handler = QtLogHandler()
+        emitted = []
+        handler.new_log_signal.connect(lambda *a: emitted.append(a))
+        handler.enable_pull_mode()
+        rec = logging.LogRecord("subagent", logging.INFO, __file__, 1, "hello %s", ("world",), None)
+        handler.emit(rec)
+        self.assertEqual(emitted, [])
+        drained = handler.drain_pending(10)
+        self.assertEqual(len(drained), 1)
+        self.assertIn("hello world", drained[0][1])
+
 
 # ============================================================================
 # Merged from test_tab_lock.py

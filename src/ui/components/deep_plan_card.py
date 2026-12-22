@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QPlainTextEdit,
     QPushButton,
+    QSizePolicy,
     QVBoxLayout,
 )
 
@@ -62,6 +63,7 @@ class DeepPlanCardWidget(QFrame):
         self._resolved = False  # 确认/跳过均只允许一次，之后整卡锁定
         self._decision = ""     # "" | "confirm" | "skip"，用于历史快照与恢复
 
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Maximum)
         self._build_ui()
         self._apply_theme()
         ThemeManager().theme_changed.connect(self._apply_theme)
@@ -73,20 +75,22 @@ class DeepPlanCardWidget(QFrame):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(14, 12, 14, 12)
         layout.setSpacing(8)
+        layout.setAlignment(Qt.AlignTop)
 
-        # 头部：徽标 + 标题 + 提示
+        # 头部：徽标 + 标题 + 提示（顶对齐 + Maximum 垂直策略，杜绝多余空白拉伸）
         header = QHBoxLayout()
         header.setSpacing(10)
         self._badge = QLabel("DEEP")
         self._badge.setObjectName("deepPlanBadge")
         self._badge.setAlignment(Qt.AlignCenter)
-        self._badge.setFixedSize(40, 40)
-        header.addWidget(self._badge)
+        self._badge.setFixedSize(40, 36)
+        header.addWidget(self._badge, 0, Qt.AlignTop)
 
         title_box = QVBoxLayout()
         title_box.setSpacing(2)
         title = QLabel(tr("Proposed Deep-Research Plan"))
         title.setObjectName("deepPlanTitle")
+        title.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Maximum)
         title_box.addWidget(title)
         # 预估执行成本：确认后还需 N 路并行子 Agent + 1 次综合（分解已在
         # 出卡前完成）。让用户在确认闸门上有明确的 token/时间预期。
@@ -104,33 +108,49 @@ class DeepPlanCardWidget(QFrame):
         )
         hint.setObjectName("deepPlanHint")
         hint.setWordWrap(True)
+        hint.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Maximum)
         title_box.addWidget(hint)
         header.addLayout(title_box, 1)
         layout.addLayout(header)
 
-        # 原始问题（muted）
+        # 原始问题：用限高只读滚动框承载，避免长多行问题经 QLabel(wordWrap)
+        # 的 heightForWidth 错算把整张卡片撑成数千像素空白
         if self._query:
-            src = QLabel(tr("Query: {query}").format(query=self._query))
+            q_text = tr("Query: {query}").format(query=self._query)
+            src = QPlainTextEdit()
             src.setObjectName("deepPlanQuery")
-            src.setWordWrap(True)
-            src.setTextInteractionFlags(Qt.TextSelectableByMouse)
+            src.setReadOnly(True)
+            src.setPlainText(q_text)
+            src.setFrameShape(QFrame.NoFrame)
+            q_lines = max(1, min(len(q_text.splitlines()) + len(q_text) // 110, 4))
+            src.setFixedHeight(min(92, max(32, q_lines * 20 + 12)))
+            src.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
             layout.addWidget(src)
 
-        # 只读概览：子问题 + 分解理由
-        overview = self._build_overview_text()
+        # 只读概览（仅在存在分解理由时展示，避免与下方可编辑清单重复占满整屏）
+        has_rationale = any(
+            str((st or {}).get("rationale", "") or "").strip()
+            for st in self._sub_tasks
+        )
+        overview = self._build_overview_text() if has_rationale else ""
         if overview:
-            ov = QLabel(overview)
+            ov = QPlainTextEdit()
             ov.setObjectName("deepPlanOverview")
-            ov.setWordWrap(True)
-            ov.setTextInteractionFlags(Qt.TextSelectableByMouse)
+            ov.setReadOnly(True)
+            ov.setPlainText(overview)
+            ov_lines = max(2, min(len(overview.splitlines()) + len(overview) // 120, 7))
+            ov.setFixedHeight(min(148, max(56, ov_lines * 19 + 16)))
+            ov.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
             layout.addWidget(ov)
 
         # 可编辑的编号子问题清单（Confirm 提交后以此为准）
         self._edit = QPlainTextEdit()
         self._edit.setObjectName("deepPlanEdit")
-        self._edit.setPlainText(_numbered_lines(self._sub_tasks))
-        self._edit.setMinimumHeight(84)
-        self._edit.setMaximumHeight(200)
+        plan_lines_text = _numbered_lines(self._sub_tasks)
+        self._edit.setPlainText(plan_lines_text)
+        edit_est = max(4, min(len(plan_lines_text.splitlines()) + len(plan_lines_text) // 110, 9))
+        self._edit.setFixedHeight(min(210, max(96, edit_est * 20 + 16)))
+        self._edit.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self._edit.setPlaceholderText(
             tr("1. sub-investigation A\n2. sub-investigation B"))
         layout.addWidget(self._edit)
@@ -297,18 +317,21 @@ class DeepPlanCardWidget(QFrame):
                 color: {text_sub};
                 font-size: 11px;
             }}
-            QLabel#deepPlanQuery {{
+            QPlainTextEdit#deepPlanQuery {{
+                background: transparent;
                 color: {text_sub};
+                border: none;
+                padding: 2px 0px;
                 font-size: 11px;
                 font-style: italic;
             }}
-            QLabel#deepPlanOverview {{
+            QPlainTextEdit#deepPlanOverview {{
                 color: {text_main};
                 font-size: 12px;
                 background: {bg};
                 border: 1px dashed {border};
                 border-radius: 6px;
-                padding: 8px 10px;
+                padding: 6px 8px;
             }}
             QPlainTextEdit#deepPlanEdit {{
                 background: {bg};

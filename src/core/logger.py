@@ -8,6 +8,8 @@ import sys
 import threading
 import time
 from datetime import datetime
+import threading
+from collections import deque
 from PySide6.QtCore import QObject, Signal
 
 from src.core import BASE_DIR
@@ -38,7 +40,28 @@ class QtLogHandler(QObject, logging.Handler):
     def __init__(self):
         QObject.__init__(self)
         logging.Handler.__init__(self)
+        self._lock = threading.Lock()
         self.log_history = []
+        self._pending = deque(maxlen=2000)
+        self._pull_mode = False
+
+    def enable_pull_mode(self):
+        """由 LogTool 启用：后台线程只入队，主线程定时批量拉取，避免高并发子代理洪泛主线程事件队列。"""
+        with self._lock:
+            self._pull_mode = True
+            self._pending.clear()
+
+    def drain_pending(self, max_items: int = 200):
+        """主线程批量拉取新日志条目（线程安全）。"""
+        out = []
+        with self._lock:
+            while self._pending and len(out) < max_items:
+                out.append(self._pending.popleft())
+        return out
+
+    def snapshot_history(self):
+        with self._lock:
+            return list(self.log_history)
 
     def emit(self, record):
         # 日志管道不允许向调用方抛出异常（与 stdlib logging.Handler.emit 行为一致），
@@ -46,10 +69,18 @@ class QtLogHandler(QObject, logging.Handler):
         # noinspection PyBroadException
         try:
             msg = self.format(record)
-            self.log_history.append((record.levelname, msg, record.pathname, record.lineno))
-            if len(self.log_history) > 2000:
-                self.log_history.pop(0)
-            self.new_log_signal.emit(record.levelname, msg, record.pathname, record.lineno)
+            entry = (record.levelname, msg, record.pathname, record.lineno)
+            emit_direct = False
+            with self._lock:
+                self.log_history.append(entry)
+                if len(self.log_history) > 2000:
+                    del self.log_history[:len(self.log_history) - 2000]
+                if self._pull_mode:
+                    self._pending.append(entry)
+                else:
+                    emit_direct = True
+            if emit_direct:
+                self.new_log_signal.emit(record.levelname, msg, record.pathname, record.lineno)
         except Exception:
             self.handleError(record)
 

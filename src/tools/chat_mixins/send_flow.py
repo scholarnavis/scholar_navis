@@ -49,6 +49,7 @@ class ChatSendFlowMixin:
         academic_tags=None,
         use_external_tools=None,
         deep_mode=None,
+        auto_confirm_deep_plan=False,
         extra_instruction="",
         image_files=None,
     ):
@@ -59,6 +60,7 @@ class ChatSendFlowMixin:
             "academic_tags": list(academic_tags) if isinstance(academic_tags, list) else None,
             "use_external_tools": use_external_tools,
             "deep_mode": deep_mode,
+            "auto_confirm_deep_plan": bool(auto_confirm_deep_plan),
             "extra_instruction": str(extra_instruction or ""),
         }
         if isinstance(image_files, list) and image_files:
@@ -362,6 +364,7 @@ class ChatSendFlowMixin:
                 use_external_tools=use_external_tools,
                 external_tool_names=external_names if use_external_tools else [],
                 deep_mode=deep_mode,
+                auto_confirm_deep_plan=bool((bridge_opts or {}).get("auto_confirm_deep_plan", False)),
                 extra_instruction=extra_instruction,
             )
 

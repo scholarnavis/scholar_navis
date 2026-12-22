@@ -1271,6 +1271,7 @@ class ChatBubbleWidget(QWidget):
     def init_ui(self):
         tm = ThemeManager()
 
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Maximum)
         self.main_layout = QHBoxLayout(self)
         self.main_layout.setContentsMargins(10, 5, 10, 5)
         self.main_layout.setSpacing(10)
@@ -1283,7 +1284,7 @@ class ChatBubbleWidget(QWidget):
         self.content_container = QWidget()
         self.content_container.setObjectName("BubbleWrapper")
         self.content_container.setAttribute(Qt.WA_StyledBackground, True)
-        self.content_container.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Minimum)
+        self.content_container.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Maximum)
 
         self.content_layout = QVBoxLayout(self.content_container)
         self.content_layout.setContentsMargins(12, 12, 12, 12)

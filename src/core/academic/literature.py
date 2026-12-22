@@ -33,6 +33,8 @@ _MIN_FULLTEXT_CHARS = 500
 _FULLTEXT_MAX_BYTES = 12 * 1024 * 1024
 #: 交给模型的全文字符上限：一篇正文约 4-6 万字符，超出部分截断并显式标记。
 _FULLTEXT_CHARS = 60000
+#: 跨并行子 Agent 共享的 OA PDF 下载与抽取全局并发闸门，避免多线程同时解析 PDF 抢占 GIL。
+_GLOBAL_OA_FETCH_SEM = threading.BoundedSemaphore(3)
 #: 检索结果里自动附全文的条数与每条字符上限：保证"有全文就用全文"，又不至于
 #: 一次工具调用把上下文挤爆（30 条记录 × 全文 ≈ 上百万字符，必须设上限）。
 _FULLTEXT_ATTACH_LIMIT = 3
@@ -541,12 +543,17 @@ def _attach_oa_fulltext(window, pmcids, want: int, chars: int) -> int:
     fetched = {}
     if len(probe) == 1:
         idx, _rec, doi = probe[0]
-        fetched[idx] = _fetch_one_oa_record(doi)
+        with _GLOBAL_OA_FETCH_SEM:
+            fetched[idx] = _fetch_one_oa_record(doi)
     else:
-        with ThreadPoolExecutor(max_workers=min(4, len(probe)),
+        def _guarded_oa_fetch(d):
+            with _GLOBAL_OA_FETCH_SEM:
+                return _fetch_one_oa_record(d)
+
+        with ThreadPoolExecutor(max_workers=min(3, len(probe)),
                                 thread_name_prefix="oa-attach") as pool_exec:
             fut_map = {
-                pool_exec.submit(_fetch_one_oa_record, doi): idx
+                pool_exec.submit(_guarded_oa_fetch, doi): idx
                 for idx, _rec, doi in probe
             }
             for fut in as_completed(fut_map):

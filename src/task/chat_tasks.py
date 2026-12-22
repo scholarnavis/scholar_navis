@@ -775,6 +775,8 @@ class ChatGenerationTask(BackgroundTask):
         self.deep_mode = self.kwargs.get('deep_mode', None)
         if self.deep_mode is None:
             self.deep_mode = bool(self.config.user_settings.get("agent_deep_mode", False))
+        # 外部 Agent（MCP/API）委派深度研究时可跳过交互式确认卡直接执行子任务
+        self.auto_confirm_deep_plan = bool(self.kwargs.get('auto_confirm_deep_plan', False))
 
         self.full_response_cache = ""
 
@@ -1688,22 +1690,41 @@ class ChatGenerationTask(BackgroundTask):
                     is_cancelled=self.is_cancelled,
                     evidence_unsupported=gate_finder(sources_map),
                 )
-            # Human-in-the-loop：先出计划确认卡并结束本轮，用户确认后以
-            # [DEEP_PLAN_CONFIRMED] 哨兵重进管线；避免方向跑偏时白烧
-            # N 路并行子 Agent 的 token。
-            self._emit_token("[CLEAR_SEARCH]")
-            marker = self._propose_deep_plan(search_query, decomp)
-            waiting = self._deep_plan_waiting_text()
-            self._emit_token(waiting)
-            # 结构化事件：通知 UI 进入"等待用户确认计划"状态（锁定通用发送）。
-            self._emit_state(
-                TaskState.PROCESSING, -1, "",
-                payload={"event": "await_user", "source": "deep_plan"})
-            self.send_log("INFO",
-                          f"Deep plan proposed ({len(decomp.sub_tasks)} sub-tasks); waiting for user confirmation.")
-            # 标记必须随正文一起返回：本分支在毫秒内结束，UI 的渲染节拍（60ms）
-            # 都来不及触发，收口时整段替换正文就会把只上过屏的标记冲掉。
-            return marker + waiting
+            if self.auto_confirm_deep_plan:
+                sub_tasks = [st for st in decomp.sub_tasks if (st.query or "").strip()]
+                if len(sub_tasks) < MIN_SUB_QUERIES:
+                    single_query = sub_tasks[0].query if sub_tasks else search_query
+                    self.send_log("INFO", "Auto-confirmed plan collapsed to a single focus; single-agent path.")
+                    return agent.run(
+                        query=single_query,
+                        rag_messages=rag_messages,
+                        system_prompt=system_prompt,
+                        candidate_tools=candidate_tools,
+                        emit_token=self._emit_token,
+                        is_cancelled=self.is_cancelled,
+                        evidence_unsupported=gate_finder(sources_map),
+                    )
+                self.send_log(
+                    "INFO",
+                    f"Deep plan auto-confirmed for delegated run ({len(sub_tasks)} sub-tasks).",
+                )
+            else:
+                # Human-in-the-loop：先出计划确认卡并结束本轮，用户确认后以
+                # [DEEP_PLAN_CONFIRMED] 哨兵重进管线；避免方向跑偏时白烧
+                # N 路并行子 Agent 的 token。
+                self._emit_token("[CLEAR_SEARCH]")
+                marker = self._propose_deep_plan(search_query, decomp)
+                waiting = self._deep_plan_waiting_text()
+                self._emit_token(waiting)
+                # 结构化事件：通知 UI 进入"等待用户确认计划"状态（锁定通用发送）。
+                self._emit_state(
+                    TaskState.PROCESSING, -1, "",
+                    payload={"event": "await_user", "source": "deep_plan"})
+                self.send_log("INFO",
+                              f"Deep plan proposed ({len(decomp.sub_tasks)} sub-tasks); waiting for user confirmation.")
+                # 标记必须随正文一起返回：本分支在毫秒内结束，UI 的渲染节拍（60ms）
+                # 都来不及触发，收口时整段替换正文就会把只上过屏的标记冲掉。
+                return marker + waiting
 
         self.send_log("INFO", f"Deep mode: launching {len(sub_tasks)} parallel sub-investigation(s).")
         self._emit_token(
@@ -1785,7 +1806,10 @@ class ChatGenerationTask(BackgroundTask):
                 text = f"[Sub-investigation unavailable: {e}]"
             return idx, text, local_sources, dict(getattr(sub_agent, "last_usage", {}) or {})
 
-        with ThreadPoolExecutor(max_workers=len(sub_tasks)) as pool:
+        # 限制单进程内并发子 Agent 数量上限，避免与每路子 Agent 内部的文献检索 /
+        # OA PDF 抽取 / 批审线程池发生乘数级线程爆炸、抢占 GIL 导致 UI 卡死。
+        sub_pool_workers = max(1, min(3, len(sub_tasks)))
+        with ThreadPoolExecutor(max_workers=sub_pool_workers, thread_name_prefix="deep-sub") as pool:
             futures = [pool.submit(_run_sub, i, st) for i, st in enumerate(sub_tasks)]
             done_count = 0
             for fut in as_completed(futures):

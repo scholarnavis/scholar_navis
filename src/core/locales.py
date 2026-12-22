@@ -1186,6 +1186,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "Copy Suggestion": "复制方案",
         "Copy citation": "复制引文",
         "Copy link": "复制链接",
+        "Copy title": "复制标题",
+        "Copy DOI": "复制 DOI",
         "Edit": "编辑",
         "Copy Plain Text": "复制纯文本",
         "Copy Markdown": "复制 Markdown",

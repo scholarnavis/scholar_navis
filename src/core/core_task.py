@@ -364,6 +364,8 @@ class TaskManager(QObject):
         if not self.task_queue:
             return
         processed = 0
+        budget_deadline = time.monotonic() + 0.012  # 单 tick 最多占用 12ms，保证主线程 UI 响应
+        hit_budget = False
         while processed < self._POLL_BATCH_CAP:
             try:
                 data = self.task_queue.get_nowait()
@@ -374,9 +376,12 @@ class TaskManager(QObject):
                 break
             self._dispatch_message(data)
             processed += 1
+            if time.monotonic() >= budget_deadline:
+                hit_budget = True
+                break
 
         # 自适应轮询节奏：按本 tick 的消化情况动态调整下次唤醒间隔
-        if processed >= self._POLL_BATCH_CAP:
+        if processed >= self._POLL_BATCH_CAP or hit_budget:
             self._queue_timer.setInterval(self._POLL_FLOODED_MS)
         elif processed > 0:
             self._queue_timer.setInterval(self._POLL_ACTIVE_MS)

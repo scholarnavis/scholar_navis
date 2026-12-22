@@ -2,7 +2,7 @@ import html
 import logging
 import os
 
-from PySide6.QtCore import QObject, Slot
+from PySide6.QtCore import QObject, QTimer, Slot
 from PySide6.QtGui import QShortcut, QKeySequence
 from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QLabel, QPlainTextEdit
 
@@ -54,7 +54,7 @@ class LogTool(BaseTool):
         self._receiver = LogReceiver(self.append_log)
 
         handler = get_qt_log_handler()
-        for log_entry in handler.log_history:
+        for log_entry in handler.snapshot_history():
             if len(log_entry) == 4:
                 lvl, msg, path, line = log_entry
             else:
@@ -67,7 +67,33 @@ class LogTool(BaseTool):
         if len(self._all_logs) > self.MAX_LOGS:
             self._all_logs = self._all_logs[-self.MAX_LOGS:]
 
-        handler.new_log_signal.connect(self._receiver.receive_log)
+        # 切换到主线程批量拉取模式：防止深度研究多路子代理高并发写日志把 Qt 主线程事件循环塞满卡死
+        handler.enable_pull_mode()
+        self._log_handler = handler
+        self._poll_timer = QTimer(self._receiver)
+        self._poll_timer.setInterval(120)
+        self._poll_timer.timeout.connect(self._flush_pending_logs)
+        self._poll_timer.start()
+
+    def _flush_pending_logs(self):
+        batch = self._log_handler.drain_pending(max_items=150)
+        if not batch:
+            return
+        if not self.log_viewer:
+            self._all_logs.extend(batch)
+            self._log_buffer.extend(batch)
+            if len(self._all_logs) > self.MAX_LOGS:
+                self._all_logs = self._all_logs[-self.MAX_LOGS:]
+            if len(self._log_buffer) > self.MAX_LOGS:
+                self._log_buffer = self._log_buffer[-self.MAX_LOGS:]
+            return
+        for lvl, msg, path, line in batch:
+            self._all_logs.append((lvl, msg, path, line))
+            self._render_text(lvl, msg, path, line)
+        if len(self._all_logs) > self.MAX_LOGS:
+            self._all_logs = self._all_logs[-self.MAX_LOGS:]
+        if self.search_bar.isVisible() and self.search_bar.text():
+            self._searcher.schedule_refresh(500)
 
     def get_ui_widget(self) -> QWidget:
         if self.widget: return self.widget
