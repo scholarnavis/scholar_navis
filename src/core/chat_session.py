@@ -182,7 +182,7 @@ def save_manifest(active_id: Optional[str], tabs: Any) -> bool:
     只动清单，不触碰任何标签页的会话内容：本函数成本与标签页**数量**相关，
     与对话长度无关，因此在新建 / 关闭 / 改名 / 切换标签页时调用都是安全的。
     """
-    entries: List[Dict[str, str]] = []
+    entries: List[Dict[str, Any]] = []
     seen = set()
     for tab in tabs or []:
         if not isinstance(tab, dict):
@@ -195,6 +195,7 @@ def save_manifest(active_id: Optional[str], tabs: Any) -> bool:
         entries.append({
             "id": tab_id,
             "name": clean_tab_name(tab.get("name")) or DEFAULT_TAB_NAME,
+            "locked": bool(tab.get("locked")),
         })
     if not entries:
         # 清单为空既没有意义，也会让下次启动无处恢复：宁可保留上一份也不写空。
@@ -242,9 +243,9 @@ def load_manifest() -> Tuple[Optional[str], List[Dict[str, str]]]:
         conn.close()
 
 
-def _normalize_entries(tabs: List[Dict[str, str]]) -> List[Dict[str, str]]:
-    """清单条目归一：名称限长、空名回退默认值、丢弃非法 id。"""
-    entries: List[Dict[str, str]] = []
+def _normalize_entries(tabs: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """清单条目归一：名称限长、空名回退默认值、丢弃非法 id、保留锁定态。"""
+    entries: List[Dict[str, Any]] = []
     seen = set()
     for raw in tabs or []:
         if not isinstance(raw, dict):
@@ -253,8 +254,11 @@ def _normalize_entries(tabs: List[Dict[str, str]]) -> List[Dict[str, str]]:
         if not is_valid_tab_id(tab_id) or tab_id in seen:
             continue
         seen.add(tab_id)
-        entries.append({"id": tab_id,
-                        "name": clean_tab_name(raw.get("name")) or DEFAULT_TAB_NAME})
+        entries.append({
+            "id": tab_id,
+            "name": clean_tab_name(raw.get("name")) or DEFAULT_TAB_NAME,
+            "locked": bool(raw.get("locked")),
+        })
     return entries
 
 

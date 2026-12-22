@@ -183,7 +183,7 @@ _BODY_MULTITURN_UNSUPPORTED = (
     "requests (it may be a specialized, preview, or single-turn-only model).\n\n"
     "How to fix:\n"
     "1. Open Global Settings > LLM and switch to a standard chat model "
-    "(e.g., Gemini Pro/Flash, GPT, Claude, DeepSeek);\n"
+    "(e.g., Gemini Pro/Flash, GPT, DeepSeek, Qwen);\n"
     "2. Start a new conversation and resend your question.\n\n"
     "{provider_block}"
 )
@@ -458,6 +458,18 @@ def friendly_payload(
         return payload
 
     combined = f"{raw_title}\n{raw_body}".lower()
+    if "no claude" in combined or "claude and anthropic models, endpoints, and clients are strictly prohibited" in combined:
+        from src.core.claude_guard import CLAUDE_PROHIBITED_MESSAGE, CLAUDE_PROHIBITED_TITLE
+        payload: Dict[str, Any] = {
+            "title": CLAUDE_PROHIBITED_TITLE,
+            "body": CLAUDE_PROHIBITED_MESSAGE,
+            "details": out_details,
+        }
+        spec = _build_i18n_spec(CLAUDE_PROHIBITED_TITLE, None, CLAUDE_PROHIBITED_MESSAGE, None)
+        if spec:
+            payload["i18n"] = spec
+        return payload
+
     out_title = normalize_title(raw_title)
     provider = _extract_provider_message(raw_body)
     provider_arg = _provider_block_arg(provider)

@@ -59,13 +59,15 @@ SQLITE_MAGIC = b"SQLite format 3\x00"
 
 #: 表结构版本（``meta.schema_version``）。新增列时要能容忍"旧库没有它"。
 #: v3：新增 ``messages.digest``，让每轮保存只需重写真正变化的消息。
-SCHEMA_VERSION = 3
+#: v4：新增 ``tabs.locked``，持久化标签页锁定状态（防误删且随归档往返）。
+SCHEMA_VERSION = 4
 
 #: 逐版本迁移脚本：``{目标版本: (SQL, ...)}``。
 #: 新库由 :data:`_SCHEMA_SQL` 直接建出最终结构，这些语句会因"列已存在"被跳过；
 #: 旧库则只补差异列，不重建表、不动业务数据。
 _MIGRATIONS: Dict[int, Tuple[str, ...]] = {
     3: ("ALTER TABLE messages ADD COLUMN digest TEXT NOT NULL DEFAULT ''",),
+    4: ("ALTER TABLE tabs ADD COLUMN locked INTEGER NOT NULL DEFAULT 0",),
 }
 
 #: 单条消息解压后的字节上限（思维链通常几百 KB，正常远低于此值）
@@ -110,6 +112,7 @@ CREATE TABLE IF NOT EXISTS tabs (
     id         TEXT PRIMARY KEY,
     name       TEXT NOT NULL DEFAULT '',
     position   INTEGER NOT NULL DEFAULT 0,
+    locked     INTEGER NOT NULL DEFAULT 0,
     created_at REAL NOT NULL DEFAULT 0,
     updated_at REAL NOT NULL DEFAULT 0
 );
@@ -608,7 +611,7 @@ def put_manifest(conn: sqlite3.Connection, active_id: Optional[str],
     :data:`DETACHED_POSITION`，下次启动不再恢复，内容仍留在库里可被找回——
     宁可多留一份数据，也不在"清单暂时不全"的瞬间误删对话。
     """
-    entries: List[Dict[str, str]] = []
+    entries: List[Dict[str, Any]] = []
     seen = set()
     for tab in tabs or []:
         if not isinstance(tab, dict):
@@ -617,7 +620,11 @@ def put_manifest(conn: sqlite3.Connection, active_id: Optional[str],
         if not is_valid_id(tab_id) or tab_id in seen:
             continue
         seen.add(tab_id)
-        entries.append({"id": tab_id, "name": str(tab.get("name") or "")})
+        entries.append({
+            "id": tab_id,
+            "name": str(tab.get("name") or ""),
+            "locked": 1 if bool(tab.get("locked")) else 0,
+        })
     if not entries:
         return False
 
@@ -628,11 +635,12 @@ def put_manifest(conn: sqlite3.Connection, active_id: Optional[str],
     with conn:
         for position, entry in enumerate(entries):
             conn.execute(
-                "INSERT INTO tabs(id, name, position, created_at, updated_at) "
-                "VALUES(?, ?, ?, ?, ?) "
+                "INSERT INTO tabs(id, name, position, locked, created_at, updated_at) "
+                "VALUES(?, ?, ?, ?, ?, ?) "
                 "ON CONFLICT(id) DO UPDATE SET name = excluded.name, "
-                "position = excluded.position, updated_at = excluded.updated_at",
-                (entry["id"], entry["name"], position, now, now))
+                "position = excluded.position, locked = excluded.locked, "
+                "updated_at = excluded.updated_at",
+                (entry["id"], entry["name"], position, entry["locked"], now, now))
         marks = ",".join("?" * len(entries))
         conn.execute(f"UPDATE tabs SET position = ? WHERE id NOT IN ({marks})",
                      [DETACHED_POSITION] + [e["id"] for e in entries])
@@ -641,11 +649,33 @@ def put_manifest(conn: sqlite3.Connection, active_id: Optional[str],
     return True
 
 
-def read_manifest(conn: sqlite3.Connection) -> Tuple[Optional[str], List[Dict[str, str]]]:
-    """读回 ``(活动标签页 id, [{"id", "name"}, …])``；空库返回 ``(None, [])``。"""
-    rows = conn.execute(
-        "SELECT id, name FROM tabs WHERE position >= 0 ORDER BY position, rowid").fetchall()
-    tabs = [{"id": str(row["id"]), "name": str(row["name"] or "")} for row in rows]
+def _tabs_has_locked_column(conn: sqlite3.Connection) -> bool:
+    try:
+        cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(tabs)")}
+        return "locked" in cols
+    except sqlite3.DatabaseError:
+        return False
+
+
+def read_manifest(conn: sqlite3.Connection) -> Tuple[Optional[str], List[Dict[str, Any]]]:
+    """读回 ``(活动标签页 id, [{"id", "name", "locked"}, …])``；空库返回 ``(None, [])``。"""
+    has_locked = _tabs_has_locked_column(conn)
+    if has_locked:
+        rows = conn.execute(
+            "SELECT id, name, locked FROM tabs WHERE position >= 0 ORDER BY position, rowid"
+        ).fetchall()
+        tabs = [
+            {"id": str(row["id"]), "name": str(row["name"] or ""), "locked": bool(row["locked"])}
+            for row in rows
+        ]
+    else:
+        rows = conn.execute(
+            "SELECT id, name FROM tabs WHERE position >= 0 ORDER BY position, rowid"
+        ).fetchall()
+        tabs = [
+            {"id": str(row["id"]), "name": str(row["name"] or ""), "locked": False}
+            for row in rows
+        ]
     if not tabs:
         return None, []
     active = get_meta(conn, "active_tab", "")
@@ -669,34 +699,47 @@ def is_valid_id(value: Any) -> bool:
 # --------------------------------------------------------------------------- #
 #  标签页内容
 # --------------------------------------------------------------------------- #
-def ensure_tab(conn: sqlite3.Connection, tab_id: str, name: str = "") -> None:
+def ensure_tab(conn: sqlite3.Connection, tab_id: str, name: str = "",
+               locked: Optional[bool] = None) -> None:
     """确保标签页行存在（不存在则以"清单末尾"的位置插入）。"""
     now = time.time()
     with conn:
-        conn.execute(
-            "INSERT INTO tabs(id, name, position, created_at, updated_at) "
-            "VALUES(?, ?, (SELECT COALESCE(MAX(position), -1) + 1 FROM tabs), ?, ?) "
-            "ON CONFLICT(id) DO UPDATE SET updated_at = excluded.updated_at, "
-            "name = CASE WHEN ? <> '' THEN ? ELSE tabs.name END",
-            (tab_id, name, now, now, name, name))
+        if locked is None:
+            conn.execute(
+                "INSERT INTO tabs(id, name, position, created_at, updated_at) "
+                "VALUES(?, ?, (SELECT COALESCE(MAX(position), -1) + 1 FROM tabs), ?, ?) "
+                "ON CONFLICT(id) DO UPDATE SET updated_at = excluded.updated_at, "
+                "name = CASE WHEN ? <> '' THEN ? ELSE tabs.name END",
+                (tab_id, name, now, now, name, name))
+        else:
+            locked_int = 1 if bool(locked) else 0
+            conn.execute(
+                "INSERT INTO tabs(id, name, position, locked, created_at, updated_at) "
+                "VALUES(?, ?, (SELECT COALESCE(MAX(position), -1) + 1 FROM tabs), ?, ?, ?) "
+                "ON CONFLICT(id) DO UPDATE SET updated_at = excluded.updated_at, "
+                "locked = excluded.locked, "
+                "name = CASE WHEN ? <> '' THEN ? ELSE tabs.name END",
+                (tab_id, name, locked_int, now, now, name, name))
 
 
 def put_tab(conn: sqlite3.Connection, tab_id: str, messages: Iterable[Dict[str, Any]],
             *, name: str = "", assets: Optional[Iterable[Dict[str, Any]]] = None,
             placeholders: Optional[Dict[str, Dict[str, Any]]] = None,
-            tags: Optional[Iterable[str]] = None) -> int:
+            tags: Optional[Iterable[str]] = None,
+            locked: Optional[bool] = None) -> int:
     """覆盖写入某标签页的完整会话，返回写入的消息条数。
 
     * ``assets``：``[{"original", "relpath", "sha256", "name", "size"}, …]``。
       会话库存仓库相对路径，归档库存 BLOB 本体（``blob`` 字段）。
     * ``placeholders``：``{原路径: 占位信息}``——未能内嵌的文件说明。
     * ``tags``：标签名列表（大小写不敏感去重）。
+    * ``locked``：若显式传入，则同步写入 ``tabs.locked``。
 
     写入是增量的：按 ``(tab_id, seq)`` upsert，只重写内容变化的行，并删除尾部
     多余行。结果与内存状态一致，但不产生"每轮重写整段历史"的 O(n²) 写放大。
     """
     msgs = [sanitize(m) for m in (messages or []) if isinstance(m, dict)]
-    ensure_tab(conn, tab_id, name)
+    ensure_tab(conn, tab_id, name, locked=locked)
     with conn:
         _write_messages(conn, tab_id, msgs)
         conn.execute("DELETE FROM asset_links WHERE scope = ?", (tab_id,))

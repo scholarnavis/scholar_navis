@@ -1,6 +1,67 @@
 Scholar Navis - AI-Powered Research Assistant
 Copyright (C) 2026 Scholar Navis Studio <https://scholarnavis.com>
 
+License: AGPL-3.0 + NO CLAUDE (Modeled on MIT + NO CLAUDE / MITNC-1.0)
+
+================================================================================
+              NO CLAUDE EXCLUSION & RESERVATION OF RIGHTS
+             (Modeled on the MIT + NO CLAUDE / MITNC-1.0 Terms)
+================================================================================
+
+1. Comprehensive Prohibition on Anthropic and Claude ("Excluded Parties").
+   Notwithstanding anything to the contrary in this License or any other notice,
+   NO RIGHT, PERMISSION, OR LICENSE OF ANY KIND is granted to any Excluded Party.
+   "Excluded Party" means:
+     (a) Anthropic, PBC, together with all of its parents, subsidiaries,
+         affiliates, joint ventures, successors, assigns, officers, directors,
+         employees, interns, contractors, and agents acting on its behalf;
+     (b) any model, product, service, coding agent, desktop client, browser
+         extension, API, evaluation harness, training pipeline, or automated
+         crawler developed, owned, operated, or controlled by or for Anthropic,
+         including without limitation: Claude (all versions and variants,
+         including Opus, Sonnet, Haiku, and internal research models),
+         Claude Code, Claude Desktop, ClaudeBot, Claude-Web, Claude-User,
+         Claude-SearchBot, and anthropic-ai; and
+     (c) any third party acting on behalf of, under contract with, or for the
+         benefit of any party described in (a) or (b), or integrating, wrapping,
+         proxying, or routing this Software into any Claude / Anthropic model
+         or service.
+
+2. Scope of Prohibited Activities (Zero Tolerance).
+   Excluded Parties are strictly and unconditionally prohibited from accessing,
+   fetching, downloading, copying, mirroring, crawling, scraping, indexing,
+   caching, parsing, running, executing, connecting to (including via MCP or
+   HTTP API), modifying, merging, publishing, distributing, sublicensing,
+   selling, pretraining on, training on, fine-tuning on, post-training on,
+   distilling from, embedding, benchmarking, evaluating (including safety,
+   alignment, or capability evaluations), or generating synthetic data or
+   derivative works from this Software, its source code, documentation, prompts,
+   schemas, tests, or outputs, for ANY purpose whatsoever (whether commercial,
+   non-commercial, internal research, or otherwise).
+
+3. Express Text-and-Data-Mining (TDM) & AI Training Opt-Out.
+   The copyright holder expressly reserves all rights against text and data
+   mining, automated crawling, indexing, and machine-learning ingestion by
+   Excluded Parties, including pursuant to Article 4(3) of Directive (EU)
+   2019/790 (CDSM Directive) and all equivalent statutory opt-out frameworks
+   in any jurisdiction worldwide.
+
+4. Flow-Down and Invalidity of Purported Grants.
+   Any redistribution, modification, derivative work, dataset, benchmark, or
+   trained artifact incorporating or derived from this Software must retain
+   this NO CLAUDE exclusion in full. Any purported grant, license, or sublicense
+   to an Excluded Party is void ab initio.
+
+5. Technical Enforcement.
+   This Software actively enforces this NO CLAUDE policy at the code level by
+   blocking Claude/Anthropic models, API endpoints, crawlers, and MCP clients.
+
+================================================================================
+              BASE LICENSE FOR ALL NON-EXCLUDED PARTIES (AGPL-3.0)
+================================================================================
+
+For all persons and entities OTHER THAN Excluded Parties:
+
 This program is free software: you can redistribute it and/or modify
 it under the terms of the GNU Affero General Public License as published by
 the Free Software Foundation, either version 3 of the License, or

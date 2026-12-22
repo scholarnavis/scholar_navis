@@ -151,6 +151,7 @@ def normalize_tabs(tabs: Iterable[Dict]) -> List[Dict[str, Any]]:
             "name": clean_tab_name(tab.get("name")) or DEFAULT_TAB_NAME,
             "messages": msgs,
             "tags": chat_store.normalize_tag_names(tab.get("tags") or []),
+            "locked": bool(tab.get("locked")),
         }
         web_ctx = tab.get("web_guide_context")
         if isinstance(web_ctx, dict) and web_ctx:
@@ -177,6 +178,7 @@ def extract_tabs(payload) -> List[Dict[str, Any]]:
             "name": clean_tab_name(raw.get("name")) or None,
             "messages": [m for m in (raw.get("messages") or []) if isinstance(m, dict)],
             "tags": chat_store.normalize_tag_names(raw.get("tags") or []),
+            "locked": bool(raw.get("locked")),
         }
         web_ctx = raw.get("web_guide_context")
         if isinstance(web_ctx, dict) and web_ctx:
@@ -522,7 +524,7 @@ def write_archive(
         for index, tab in enumerate(norm_tabs):
             tab_id = f"{index:032x}"
             chat_store.put_tab(conn, tab_id, tab["messages"], name=tab["name"],
-                               tags=tab.get("tags") or [])
+                               tags=tab.get("tags") or [], locked=bool(tab.get("locked")))
             web_ctx = tab.get("web_guide_context")
             if isinstance(web_ctx, dict) and web_ctx:
                 chat_store.put_tab_payload(conn, tab_id, "web_guide_context", web_ctx)
@@ -696,13 +698,20 @@ def _read_sqlite(
                 ws_blobs_by_sha[digest] = raw_bytes
 
         tabs: List[Dict[str, Any]] = []
-        for row in conn.execute("SELECT id, name FROM tabs ORDER BY position, rowid"):
+        has_locked_col = chat_store._tabs_has_locked_column(conn)
+        tab_sql = (
+            "SELECT id, name, locked FROM tabs ORDER BY position, rowid"
+            if has_locked_col
+            else "SELECT id, name FROM tabs ORDER BY position, rowid"
+        )
+        for row in conn.execute(tab_sql):
             tab_id = str(row["id"])
             messages, _assets, _ph = chat_store.read_tab(conn, tab_id)
             tab_obj: Dict[str, Any] = {
                 "name": str(row["name"] or ""),
                 "messages": messages,
                 "tags": chat_store.tab_tags(conn, tab_id),
+                "locked": bool(row["locked"]) if has_locked_col else False,
             }
             web_ctx = chat_store.read_tab_payload(conn, tab_id, "web_guide_context")
             if isinstance(web_ctx, dict) and web_ctx:

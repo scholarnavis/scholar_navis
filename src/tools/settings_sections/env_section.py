@@ -662,7 +662,7 @@ class EnvSectionMixin:
         self.btn_copy_mcp_stdio = QPushButton(tr("Copy Stdio Config"))
         self.btn_copy_mcp_stdio.setCursor(Qt.PointingHandCursor)
         self.btn_copy_mcp_stdio.setToolTip(
-            tr("Copy zero-Qt stdio MCP JSON config for Claude Code / Cursor / Antigravity")
+            tr("Copy zero-Qt stdio MCP JSON config for Cursor / Antigravity / Windsurf")
         )
         self.btn_copy_mcp_stdio.clicked.connect(lambda: self._on_copy_mcp_config("stdio"))
 

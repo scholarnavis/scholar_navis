@@ -28,7 +28,7 @@ Usage: ./run.sh [options passed to main.py]
 
   (no arguments)   start the GUI
   --api-server     run only the API server (no GUI, for headless hosts)
-  --mcp-server     run standard stdio MCP server (no GUI, for Claude Code / Cursor / Antigravity)
+  --mcp-server     run standard stdio MCP server (no GUI, for Cursor / Antigravity / Windsurf)
   -h, --help       show this help
 
 Environment: the first run downloads the runtime dependencies into ./.venv

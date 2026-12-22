@@ -12,6 +12,7 @@
 * 新建：右侧的 **SVG 加号**（``Assets/Icons/add.svg``，按主题着色）；
 * 切换：左键单击标签；
 * 改名：双击标签、或按 **F2**、或右键菜单 → Rename（就地编辑，Esc 取消）；
+* 锁定：右键菜单 → Lock Tab / Unlock Tab（锁定后显示锁图标并隐藏关闭按钮，禁止关闭/删除，直至解锁）；
 * 关闭：标签上的 **SVG 关闭按钮**、鼠标 **中键**、或右键菜单 → Close Tab。
 
 外观
@@ -51,11 +52,13 @@ class ChatTabItem(QWidget):
     #: 标签高度（与标签栏一致，仅作视觉基线）
     HEIGHT = 30
 
-    def __init__(self, tab_id: str, name: str, parent: Optional[QWidget] = None):
+    def __init__(self, tab_id: str, name: str, parent: Optional[QWidget] = None,
+                 locked: bool = False):
         super().__init__(parent)
         self.tab_id = tab_id
         self._name = name
         self._active = False
+        self._locked = bool(locked)
         self._edit: Optional[QLineEdit] = None
 
         self.setObjectName("ChatTabItem")
@@ -68,8 +71,14 @@ class ChatTabItem(QWidget):
 
         self._layout = QHBoxLayout(self)
         layout = self._layout
-        layout.setContentsMargins(10, 0, 4, 0)
+        layout.setContentsMargins(10, 0, 10 if self._locked else 4, 0)
         layout.setSpacing(4)
+
+        self._lock_icon = QLabel(self)
+        self._lock_icon.setObjectName("ChatTabLockIcon")
+        self._lock_icon.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self._lock_icon.setFixedSize(12, 12)
+        self._lock_icon.setVisible(self._locked)
 
         self._label = QLabel()
         # 名称不参与鼠标事件：点击落到标签自身（激活/右键菜单统一在标签上处理）
@@ -83,8 +92,10 @@ class ChatTabItem(QWidget):
         self._btn_close.setFixedSize(18, 18)
         self._btn_close.setIconSize(QSize(12, 12))
         self._btn_close.setToolTip(tr("Close Tab"))
+        self._btn_close.setVisible(not self._locked)
         self._btn_close.clicked.connect(lambda: self.sig_close_requested.emit(self.tab_id))
 
+        layout.addWidget(self._lock_icon)
         layout.addWidget(self._label)
         layout.addWidget(self._btn_close)
 
@@ -99,6 +110,20 @@ class ChatTabItem(QWidget):
     def name(self) -> str:
         return self._name
 
+    def set_locked(self, locked: bool) -> None:
+        locked = bool(locked)
+        if locked == self._locked:
+            return
+        self._locked = locked
+        self._layout.setContentsMargins(10, 0, 10 if self._locked else 4, 0)
+        if self._edit is None:
+            self._lock_icon.setVisible(self._locked)
+            self._btn_close.setVisible(not self._locked)
+        self._refresh_label()
+
+    def is_locked(self) -> bool:
+        return self._locked
+
     def set_active(self, active: bool) -> None:
         if active == self._active:
             return
@@ -109,7 +134,7 @@ class ChatTabItem(QWidget):
         elided = self._label.fontMetrics().elidedText(
             self._name, Qt.ElideMiddle, self.LABEL_MAX_WIDTH)
         self._label.setText(elided)
-        self.setToolTip(self._name)
+        self.setToolTip(f"{self._name} ({tr('Locked')})" if self._locked else self._name)
 
     # ---------- 外观 ----------
     def apply_theme(self) -> None:
@@ -148,8 +173,9 @@ class ChatTabItem(QWidget):
                 background-color: {tm.color('bg_input')};
             }}
         """)
-        # 关闭图标是 SVG（Assets/Icons/close.svg），按主题角色色着色后交给 QToolButton
+        # 关闭/锁定图标是 SVG（Assets/Icons/close.svg, lock.svg），按主题角色色着色
         self._btn_close.setIcon(tm.icon("close", "text_muted"))
+        self._lock_icon.setPixmap(tm.icon("lock", "accent").pixmap(12, 12))
 
     # ---------- 就地改名 ----------
     def start_rename(self) -> None:
@@ -177,6 +203,7 @@ class ChatTabItem(QWidget):
             }}
         """)
         self._layout.insertWidget(0, edit)
+        self._lock_icon.setVisible(False)
         self._label.setVisible(False)
         self._btn_close.setVisible(False)
         self._edit = edit
@@ -198,8 +225,9 @@ class ChatTabItem(QWidget):
             self._layout.removeWidget(edit)
             edit.hide()
             edit.deleteLater()
+        self._lock_icon.setVisible(self._locked)
         self._label.setVisible(True)
-        self._btn_close.setVisible(True)
+        self._btn_close.setVisible(not self._locked)
 
     def _commit_rename(self) -> None:
         edit = self._edit
@@ -263,6 +291,7 @@ class ChatTabBar(QWidget):
     sig_close_requested = Signal(str)
     sig_close_all_requested = Signal()
     sig_renamed = Signal(str, str)
+    sig_toggle_lock_requested = Signal(str)
 
     #: 标签栏总高：标签 30px + 溢出时那条 6px 横向滚动条，二者相加仍有余量，
     #: 保证标签在需要横向翻阅时不会被滚动条压扁。
@@ -315,11 +344,12 @@ class ChatTabBar(QWidget):
         self._apply_theme()
 
     # ---------- 标签增删改 ----------
-    def add_tab_item(self, tab_id: str, name: str) -> None:
+    def add_tab_item(self, tab_id: str, name: str, locked: bool = False) -> None:
         if tab_id in self._items:
             self.set_name(tab_id, name)
+            self.set_locked(tab_id, locked)
             return
-        item = ChatTabItem(tab_id, name, self._inner)
+        item = ChatTabItem(tab_id, name, self._inner, locked=locked)
         item.sig_activated.connect(self.sig_activated.emit)
         item.sig_close_requested.connect(self.sig_close_requested.emit)
         item.sig_renamed.connect(self._on_item_renamed)
@@ -339,6 +369,15 @@ class ChatTabBar(QWidget):
         if item is not None:
             item.set_name(name)
 
+    def set_locked(self, tab_id: str, locked: bool) -> None:
+        item = self._items.get(tab_id)
+        if item is not None:
+            item.set_locked(locked)
+
+    def is_locked(self, tab_id: str) -> bool:
+        item = self._items.get(tab_id)
+        return item.is_locked() if item is not None else False
+
     def set_active(self, tab_id: str) -> None:
         for tid, item in self._items.items():
             item.set_active(tid == tab_id)
@@ -356,16 +395,23 @@ class ChatTabBar(QWidget):
     # ---------- 上下文菜单 ----------
     def _show_context_menu(self, tab_id: str, global_pos: QPoint) -> None:
         tm = ThemeManager()
+        locked = self.is_locked(tab_id)
         menu = QMenu(self)
         menu.setStyleSheet(f"""
             QMenu {{ background-color: {tm.color('bg_card')}; color: {tm.color('text_main')};
                      border: 1px solid {tm.color('border')}; border-radius: 6px; padding: 4px; }}
             QMenu::item {{ padding: 6px 20px; border-radius: 4px; }}
             QMenu::item:selected {{ background-color: {tm.color('accent')}; color: #fff; }}
+            QMenu::item:disabled {{ color: {tm.color('text_muted')}; }}
             QMenu::separator {{ height: 1px; background: {tm.color('border')}; margin: 4px 8px; }}
         """)
         act_rename = menu.addAction(tm.icon("edit", "text_main"), tr("Rename Tab"))
-        act_close = menu.addAction(tm.icon("close", "text_main"), tr("Close Tab"))
+        act_lock = menu.addAction(
+            tm.icon("unlock" if locked else "lock", "text_main"),
+            tr("Unlock Tab") if locked else tr("Lock Tab"),
+        )
+        act_close = menu.addAction(tm.icon("close", "text_muted" if locked else "text_main"), tr("Close Tab"))
+        act_close.setEnabled(not locked)
         menu.addSeparator()
         act_close_all = menu.addAction(tm.icon("delete", "danger"), tr("Delete All Tabs"))
 
@@ -374,6 +420,8 @@ class ChatTabBar(QWidget):
             item = self._items.get(tab_id)
             if item is not None:
                 item.start_rename()
+        elif action is act_lock:
+            self.sig_toggle_lock_requested.emit(tab_id)
         elif action is act_close:
             self.sig_close_requested.emit(tab_id)
         elif action is act_close_all:

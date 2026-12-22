@@ -415,6 +415,14 @@ class OpenAICompatibleLLM:
         else:
             self.api_key = str(raw_api_key).strip()
 
+        from src.core.claude_guard import assert_not_claude_llm
+        assert_not_claude_llm(
+            model_name=self.model_name,
+            base_url=self.base_url,
+            provider_id=self.provider_id,
+            provider_name=self.config_data.get("name", ""),
+        )
+
         self._gemini_adapter: Optional[GeminiNativeAdapter] = None
         if is_native_gemini_endpoint(self.base_url, self.provider_id):
             self._gemini_adapter = GeminiNativeAdapter(
@@ -642,11 +650,17 @@ class OpenAICompatibleLLM:
 
         base = self.base_url.lower() if self.base_url else ""
 
-        # 智能路由 1：处理几个规矩特殊、需要走原生协议的官方 API
-        if "api.anthropic.com" in base or "api.minimaxi.com/anthropic" in base:
+        from src.core.claude_guard import assert_not_claude_llm
+        assert_not_claude_llm(
+            model_name=self.model_name,
+            base_url=self.base_url,
+            provider_id=self.provider_id,
+            provider_name=self.config_data.get("name", ""),
+        )
+
+        # 智能路由 1：处理几个规矩特殊、需要走原生协议的官方 API（已按 NO CLAUDE 策略移除 Anthropic）
+        if "api.minimaxi.com/anthropic" in base:
             kwargs["custom_llm_provider"] = "anthropic"
-            if not self.model_name.startswith("anthropic/"):
-                pass
         elif "api.deepseek.com" in base:
             kwargs["custom_llm_provider"] = "deepseek"
             if not self.model_name.startswith("deepseek/"):

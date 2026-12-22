@@ -700,7 +700,7 @@ class MainWindow(QMainWindow):
                     f"• <b style='color:{text_main_hex};'>{tr('Authenticated Browser Co-Pilot & 25 Bio Tools:')}</b> "
                     f"{tr('Guide complex bio-database forms, capture cookie-protected tables/datasets into your workspace, and query NCBI + 13 life-science databases natively.')}",
                     f"• <b style='color:{text_main_hex};'>{tr('Built-In Python Sandbox & Standard MCP Server:')}</b> "
-                    f"{tr('Analyze data and render inline matplotlib PNG/SVG figures out of the box, or expose your tools and local PDF library to Claude Code / Cursor / Antigravity via MCP.')}",
+                    f"{tr('Analyze data and render inline matplotlib PNG/SVG figures out of the box, or expose your tools and local PDF library to Cursor / Antigravity / Windsurf via MCP.')}",
                 ],
             )
         )

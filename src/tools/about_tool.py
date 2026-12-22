@@ -164,7 +164,7 @@ class AboutTool(BaseTool):
         # 版权/许可行：公司名取自 version.py 的 __company__，年份取当前年份 ——
         # 原先公司名与年份都硬编码在字符串里，改公司名或跨年后必须改代码。
         self.lbl_copy = QLabel(
-            tr("Licensed under AGPL-3.0 | © {year} {company}").format(
+            tr("Licensed under AGPL-3.0 + NO CLAUDE | © {year} {company}").format(
                 year=datetime.date.today().year, company=__company__))
         self.lbl_copy.setAlignment(Qt.AlignCenter)
         layout.addWidget(self.lbl_copy)

@@ -18,13 +18,13 @@ Scholar Navis 是一个面向计算生物学与分子植物科学的本地化学
 1. **浏览器扩展（Chrome/Edge MV3）引导与认证态采数闭环**：动态索引复杂生信数据库菜单/表单/iframe（适配 Drupal/Tripal 等），Shadow DOM 高亮引导与一键填值；复用用户浏览器 Cookie 抓取受保护数据集/表格/序列与正文直达沙盒工作区（`scratch/<tab>/inputs/`）。
 2. **OA + 非 OA 机构全文同轮续跑与逐字证据门禁**：6 源文献聚合 + 上下文预算感知并行子 Agent 逐字筛选（`literature_batcher.py`）；付费墙论文触发 `fulltext_bridge` 同轮挂起，支持桌面弹窗或浏览器扩展一键提交认证态 PDF / 期刊正文 Markdown 唤醒续跑并持久化关联（`fulltext_store`），全部引用经 `EvidenceStore` 逐字校验与 `evidence_gate` 门禁审计。
 3. **25 个原生生信/学术工具 + 开箱即用内置 Python（`matplotlib`）沙盒**：零延迟调用 NCBI + 13 个生物/化学数据库；沙盒内置 `matplotlib`（Agg/SVG）、`pillow`、`numpy`、`pandas`、`scipy`、`Biopython`，输出到 `NAVIS_OUTPUT_DIR` 的 PNG/SVG 图表自动去重并内联呈现在聊天气泡与扩展抽屉中。
-4. **标准 MCP Server（`--mcp-server` stdio + `/mcp` HTTP）**：将 25 个学术/生信工具、本地非 OA 全文 PDF 库、浏览器采数工作区与逐字证据校验暴露给 Claude Code / Cursor / Antigravity 等外部 Agent。
+4. **标准 MCP Server（`--mcp-server` stdio + `/mcp` HTTP）**：将 25 个学术/生信工具、本地非 OA 全文 PDF 库、浏览器采数工作区与逐字证据校验暴露给 Cursor / Antigravity / Windsurf 等外部 Agent（代码层面通过 `claude_guard.py` 全面禁止 Claude/Anthropic 模型、端点与客户端）。
 
 - Python 版本：3.12（`pyproject.toml` 限定 `>=3.12, <3.13`）
 - 依赖管理：uv，`required-version = ">=0.13.0"`
 - 入口：`main.py`（GUI、`--api-server` 与零 Qt `--mcp-server` 三种模式，另含冻结包 `--run-python-sandbox`）
 - 打包：`build_app.py`（Linux 出源码包，Windows/macOS 出 PyInstaller 冻结包，已内置 `matplotlib` Agg/SVG 与 `src.api.mcp_server` 收集）
-- 自动化测试：`tests/` 按模块拆分的 `unittest` 套件（51 项）+ `browser_extension/tests/` Node.js 套件（32 项）
+- 自动化测试：`tests/` 按 5 大业务域合并的 `unittest` 套件（117 项）+ `browser_extension/tests/` Node.js 套件（56 项），通过 `tests/run_tests.py` 一键多进程并行执行
 
 ---
 
@@ -294,7 +294,7 @@ browser_extension/   Chrome/Edge MV3 科研网页操作引导扩展（Side Panel
 
 - `src/services/file_service.py`：纯静态工具，打开文件、定位目录、读取 docx 与文本。注意其文本解析与 `chat_tasks.py` 内的附件解析是两份重复实现，属待清理点。
 - `src/api/api_server.py`：FastAPI 应用，OpenAI 兼容外壳 + 浏览器扩展同步/工作区导入 + 非 OA 全文回填桥接（`/api/fulltext/pending`、`/api/chat/tabs/{tab_id}/fulltext/{pending,submit,cancel}`）+ 标准 MCP Streamable HTTP 端点（`GET/POST /mcp`）。鉴权在 `api_server_key` 为空时不校验。
-- `src/api/mcp_server.py`：标准 MCP Server（JSON-RPC 2.0，支持 `main.py --mcp-server` 零 Qt stdio 传输与 `api_server.py` `/mcp` HTTP 传输），供 Claude Code / Cursor / Antigravity 等外部 Agent 调用 Scholar Navis 的 25 个原生生信/学术工具、本地非 OA 全文 PDF 库（`navis_*_local_fulltext`）、浏览器采数工作区（`navis_*_workspace_file*`）及逐字证据校验（`navis_verify_verbatim_evidence`）。
+- `src/api/mcp_server.py`：标准 MCP Server（JSON-RPC 2.0，支持 `main.py --mcp-server` 零 Qt stdio 传输与 `api_server.py` `/mcp` HTTP 传输），供 Cursor / Antigravity / Windsurf 等外部 Agent 调用 Scholar Navis 的 25 个原生生信/学术工具、本地非 OA 全文 PDF 库（`navis_*_local_fulltext`）、浏览器采数工作区（`navis_*_workspace_file*`）及逐字证据校验（`navis_verify_verbatim_evidence`），并在协议层拒绝 Claude/Anthropic 客户端。
 - `src/api/api_diagnostic_tool.py`：独立 CLI 自测脚本，含端点健康检查与 SSE 对话回放，可作手工验证入口。
 - API 模式只能通过 `main.py --api-server` 启动，GUI 内无开关，且与 GUI 共享单实例锁。
 
@@ -357,19 +357,16 @@ browser_extension/   Chrome/Edge MV3 科研网页操作引导扩展（Side Panel
 
 - **局部精准编辑**：大文件（如 `runtime.py`、`chat_bubble.py`、`locales.py`、`attachments.py`、`developer_dialog.py`）的小范围改动优先通过带唯一性断言的局部替换完成，不在不确定行内容时整文件读取或全量覆写。
 - **并发与少轮次**：互相独立的读文件或独立模块编辑尽量同轮并发，减少串行工具往返次数。
-- **测试拆分（`tests/`）**：
-  - `tests/test_i18n.py`：译表结构与关键界面/HITL 文案中英文校验（纯 Python，毫秒级）；
-  - `tests/test_workspace_sandbox.py`：`outputs/` 与 `scratch/` 隔离、路径穿越/符号链接拦截与 `workspace_refs`（纯 Python）；
-  - `tests/test_storage_and_archive.py`：`safe_io` 原子写与 `.schat` 归档往返（纯 Python）；
-  - `tests/test_hitl_cards.py`：`AskUserCardWidget`/`DeepPlanCardWidget`/`PlotPlanCardWidget` 锁定态、光标/禁用 QSS 及导出导入重放（Qt `offscreen`）；
-  - `tests/test_formatting_and_media.py`：`TextFormatter` 卡片标记保留、`tool_pool` 组装与媒体能力查表（Qt `offscreen`）。
-  - `tests/test_web_guide_sync.py`：`chat_store.tab_payloads` 压缩持久化、`web_guide_sync` 解析格式化与 `/api/chat/tabs*` 双向同步恢复；
-  - `tests/test_workspace_python_pipeline.py`：Python 沙盒运行时探测、内置 `matplotlib` PNG/SVG 真出图与气泡内联去重预览、工作区导入/读取 API 及 `_test_python_plotting` 开发者自检；
-  - `tests/test_browser_fulltext_bridge.py`：非 OA 全文桥接（`/fulltext/pending|submit|cancel` PDF/Markdown 双路径、证据入库）、`MEDIA_GENERATION_TOOLS_ENABLED` 硬闸、R 绘图提示词清理及开发者面板 `Tool Pool` / `Bridge & MCP Server` 自检；
-  - `tests/test_mcp_server.py`：标准 MCP Server（JSON-RPC 2.0、stdio 帧隔离、`/mcp` HTTP 鉴权与批处理、6 个本家护城河工具）。
+- **测试合并与并行入口（`tests/`）**：
+  - `tests/run_tests.py`：零依赖多进程并行测试入口（AST 极速发现 + 按模块亲和度与重型用例分片），单命令同时并行执行全部 Python（117 项）与浏览器扩展 JS（56 项）测试，支持 `-k <关键词>`、`--py-only`、`--js-only`、`-j <进程数>`；
+  - `tests/test_chat_ui.py`：输入框拖拽调高、HITL 卡片、标签页锁定、文档/图片查看器、标签页与工作区 UX 规则；
+  - `tests/test_core_platform.py`：原子写/SQLite/归档往返、i18n 译表、No-Claude 代码层拦截、格式化/工具池与模型/媒体路由；
+  - `tests/test_bridges_and_api.py`：非 OA 全文桥接、工作区外只读审批桥接、本地媒体代理 API、MCP Server、扩展商店与网页引导双向同步；
+  - `tests/test_literature_and_fulltext.py`：文献并行检索与上下文感知子 Agent 批审、透明非 OA 全文工具与长文裁剪；
+  - `tests/test_workspace_and_python.py`：沙盒路径安全隔离与 Python/`matplotlib` 沙盒执行出图流水线。
 - **分级校验**：
-  - 默认先跑 `.venv/bin/python -m py_compile <改动文件>` + 对应 `tests/test_*.py` 子模块；
-  - 仅在跨模块或涉及 UI/归档/格式化链路改动时运行全套：`QT_QPA_PLATFORM=offscreen .venv/bin/python -m unittest discover -s tests -v`。
+  - 默认先跑 `.venv/bin/python -m py_compile <改动文件>` + `.venv/bin/python tests/run_tests.py -k <相关关键词> --py-only`；
+  - 全量验证直接跑 `.venv/bin/python tests/run_tests.py`（并行全量，约 5–6s；亦兼容标准 `QT_QPA_PLATFORM=offscreen .venv/bin/python -m unittest discover -s tests`）。
 
 ---
 

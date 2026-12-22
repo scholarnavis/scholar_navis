@@ -90,7 +90,7 @@ class LiteLLMConfigDialog(BaseDialog):
     def _build_search(self):
         self._search = QLineEdit()
         self._search.setPlaceholderText(
-            tr("Search models, e.g. gpt-4o / claude / deepseek"))
+            tr("Search models, e.g. gpt-4o / gemini / deepseek"))
         self._search.setClearButtonEnabled(True)
         self._search.setStyleSheet(f"""
             QLineEdit {{
@@ -135,6 +135,8 @@ class LiteLLMConfigDialog(BaseDialog):
             import litellm
             models = {name: entry for name, entry in litellm.model_cost.items()
                       if isinstance(entry, dict) and entry.get("mode")}
+        from src.core.claude_guard import is_claude_model
+        models = {name: entry for name, entry in models.items() if not is_claude_model(name)}
         self._models = models
 
         count = _as_int(meta.get("entry_count")) or len(models)
@@ -177,10 +179,15 @@ class LiteLLMConfigDialog(BaseDialog):
         self._last_section = ""
 
     def _show_model(self, name: str):
+        from src.core.claude_guard import CLAUDE_PROHIBITED_MESSAGE, is_claude_model
         from src.core.token_estimator import litellm_model_entry
 
         searched = (name or "").strip()
         if not searched:
+            return
+        if is_claude_model(searched):
+            self._clear_info()
+            self._lbl_hint.setText(tr(CLAUDE_PROHIBITED_MESSAGE))
             return
         key, entry = litellm_model_entry(searched)
         if not entry:

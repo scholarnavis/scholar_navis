@@ -11,7 +11,7 @@ Instead of competing as another generic AI chat wrapper, Scholar Navis focuses o
 1. **Authenticated Browser Co-Pilot for Complex Bio-Databases**: Guides you through menu-heavy, form-heavy biological portals (NCBI GEO/SRA, CottonGen, TAIR, Ensembl Plants, UniProt, Drupal/Tripal sites) with Shadow DOM highlighting and one-click form filling, and captures login-protected tables, FASTA/GFF/VCF/CSV downloads, and article text directly into a sandboxed workspace using your browser's own session cookies.
 2. **OA + Non-OA Institutional Full-Text Loop & Verbatim Evidence Gate**: Aggregates 6 academic databases with parallel context-aware screening, pauses mid-turn when a paywalled full text is required so you can hand over the PDF—or submit the authenticated page/PDF in one click from the browser extension—and verifies every cited snippet verbatim against primary source text.
 3. **25 Native Bio/Literature Tools + Built-In Python Analysis & Inline Plotting**: Queries NCBI and 13 authoritative biological/chemical databases with zero IPC overhead, then analyzes and visualizes captured data directly in an isolated Python 3 sandbox with built-in **`matplotlib`** (`Agg`/`SVG`), **`numpy`**, **`pandas`**, **`scipy`**, and **`Biopython`**—automatically rendering high-DPI figures inline in chat bubbles and syncing deliverables back to the browser extension.
-4. **Standard MCP Server for External Coding Agents**: Exposes Scholar Navis's 25 academic/bio tools, locally linked non-OA full-text PDFs, browser-captured workspace files, and verbatim evidence verification over standard JSON-RPC 2.0 MCP (`uv run main.py --mcp-server` or `POST /mcp`) so **Claude Code**, **Cursor**, **Antigravity**, and other agents can plug directly into your verified local research stack.
+4. **Standard MCP Server for External Coding Agents**: Exposes Scholar Navis's 25 academic/bio tools, locally linked non-OA full-text PDFs, browser-captured workspace files, and verbatim evidence verification over standard JSON-RPC 2.0 MCP (`uv run main.py --mcp-server` or `POST /mcp`) so **Cursor**, **Antigravity**, **Windsurf**, and other permitted agents can plug directly into your verified local research stack.
 
 ---
 
@@ -61,7 +61,7 @@ flowchart TB
     subgraph Clients["Clients & External Agents"]
         GUI["PySide6 Desktop GUI\n(src/ui, src/tools)"]
         EXT["Chrome / Edge MV3 Extension\n(Site Guide, Cookie Capture, Non-OA Full-Text)"]
-        AGENTS["External Coding Agents\n(Claude Code / Cursor / Antigravity)"]
+        AGENTS["External Coding Agents\n(Cursor / Antigravity / Windsurf)"]
     end
 
     subgraph Bridges["Local API & Standard MCP Layer (src/api/)"]
@@ -190,7 +190,7 @@ uv run main.py --api-server
 
 Scholar Navis exposes its 25 academic/bio tools, locally linked non-OA full-text PDFs, browser-captured workspace files, and verbatim evidence verification over standard MCP (JSON-RPC 2.0):
 
-- **Stdio transport (Claude Code / Cursor / Antigravity — zero Qt, runs alongside or without GUI)**:
+- **Stdio transport (Cursor / Antigravity / Windsurf — zero Qt, runs alongside or without GUI)**:
 
 ```json
 {
@@ -304,7 +304,11 @@ When utilizing Scholar Navis for academic research, please cite the foundational
 
 Copyright (C) 2026 Scholar Navis Studio.
 
-Scholar Navis is free software released under the **GNU Affero General Public License v3.0**; see [`LICENSE`](LICENSE) for the full text. You may use, study, modify, and redistribute it. Derivative works must be distributed under the same license, and if you offer the program to users over a network, you must offer them the Corresponding Source.
+Scholar Navis is distributed under **AGPL-3.0 + NO CLAUDE** (incorporating a comprehensive **NO CLAUDE** exclusion modeled on MIT + NO CLAUDE / MITNC-1.0); see [`LICENSE`](LICENSE) for the full terms.
+
+> **NO CLAUDE Policy**: All use, access, crawling, indexing, training, fine-tuning, distillation, evaluation, benchmarking, MCP/API integration, or execution by or with **Anthropic, PBC** or **Claude** (including Claude models, Claude Code, Claude Desktop, ClaudeBot, Claude-Web, Claude-User, Claude-SearchBot, and `anthropic-ai`) is **strictly prohibited** by both the license and technical code-level enforcement.
+
+For all non-excluded parties, you may use, study, modify, and redistribute this software under the terms of GNU Affero General Public License v3.0. Derivative works must retain the same license and NO CLAUDE exclusion, and if you offer the program to users over a network, you must offer them the Corresponding Source.
 
 This project is distributed as a desktop application. The maintainers do not operate a hosted network service on top of it, so the additional network-source obligation of AGPL-3.0 §13 is not triggered by an official deployment. The bundled `--api-server` mode is a local convenience feature; it reports the source location at `GET /api/source`.
 

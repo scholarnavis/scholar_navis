@@ -539,7 +539,7 @@ class LlmSectionMixin:
         self.combo_vision_mode.setCurrentIndex(mode_idx if mode_idx >= 0 else 0)
         self.combo_vision_mode.blockSignals(False)
 
-        default_ids = ["openai", "deepseek", "gemini", "anthropic", "nvidia", "qwen", "zhipu", "siliconflow","mimo",
+        default_ids = ["openai", "deepseek", "gemini", "nvidia", "qwen", "zhipu", "siliconflow", "mimo",
                        "lmstudio", "ollma", "minimax"]
         self.btn_del_llm.setEnabled(conf.get("id") not in default_ids)
 
@@ -557,7 +557,7 @@ class LlmSectionMixin:
             self.btn_fetch_models.setIcon(tm.icon("api", "bg_main"))
             self.btn_fetch_models.setToolTip("")
 
-        hide_url_providers = ["anthropic", "gemini", "zhipu", "qwen", "minimax", "deepseek", "openai", "mimo"]
+        hide_url_providers = ["gemini", "zhipu", "qwen", "minimax", "deepseek", "openai", "mimo"]
         is_native = conf.get("id") in hide_url_providers
 
         form_layout = self.input_llm_url.parentWidget().layout()
@@ -1069,7 +1069,7 @@ class LlmSectionMixin:
         idx = self.combo_llm_preset.currentIndex()
         if idx < 0: return
         conf = self.llm_configs[idx]
-        default_ids = ["openai", "deepseek", "gemini", "anthropic", "nvidia", "qwen", "zhipu", "siliconflow","mimo",
+        default_ids = ["openai", "deepseek", "gemini", "nvidia", "qwen", "zhipu", "siliconflow", "mimo",
                        "lmstudio", "local"]
         if conf.get("id") in default_ids:
             StandardDialog(

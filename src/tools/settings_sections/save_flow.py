@@ -109,6 +109,33 @@ class SaveFlowMixin:
 
         if hasattr(self, '_sync_llm_data_execute'):
             self._sync_llm_data_execute()
+
+        from src.core.claude_guard import (
+            CLAUDE_PROHIBITED_MESSAGE,
+            CLAUDE_PROHIBITED_TITLE,
+            ClaudeProhibitedError,
+            assert_not_claude_llm,
+        )
+        try:
+            for conf in getattr(self, 'llm_configs', []) or []:
+                if not isinstance(conf, dict):
+                    continue
+                assert_not_claude_llm(
+                    model_name=conf.get("model_name", ""),
+                    base_url=conf.get("base_url", ""),
+                    provider_id=conf.get("id", ""),
+                    provider_name=conf.get("name", ""),
+                )
+        except ClaudeProhibitedError:
+            if hasattr(self, 'save_pd'):
+                self.save_pd.close_safe()
+            StandardDialog(
+                self.widget,
+                tr(CLAUDE_PROHIBITED_TITLE),
+                tr(CLAUDE_PROHIBITED_MESSAGE),
+            ).exec()
+            return
+
         self._save_llm_config()
 
         new_mcp_servers = {}

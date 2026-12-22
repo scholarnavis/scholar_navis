@@ -48,9 +48,12 @@ _lock = threading.Lock()
 _waiters: Dict[str, Dict[str, Dict[str, Any]]] = {}
 #: conversation_id -> list[grant_dict]
 _grants: Dict[str, List[Dict[str, Any]]] = {}
+#: conversation_ids already hydrated from persisted tab_payloads in this process
+_hydrated_grant_cids: set[str] = set()
 #: request_id -> last decision summary (for desktop/browser sync feedback)
 _recent_decisions: Dict[str, Dict[str, Any]] = {}
 _grants_version: int = 0
+_GRANTS_PAYLOAD_KEY = "external_read_grants"
 
 
 class ExternalReadError(ValueError):
@@ -152,6 +155,73 @@ def inspect_target(raw_path: Any, *, expect_dir: bool = False) -> Dict[str, Any]
 # --------------------------------------------------------------------------- #
 #  Synchronized Read-Only Grants Store
 # --------------------------------------------------------------------------- #
+def _path_covered_by_grant(scope: str, grant_path: str, candidate_path: str) -> bool:
+    if not grant_path or not candidate_path:
+        return False
+    gpath = os.path.realpath(grant_path)
+    target = os.path.realpath(candidate_path)
+    if scope == SCOPE_SESSION_FILE:
+        return target == gpath
+    if scope == SCOPE_SESSION_DIR:
+        return target == gpath or safe_io.ensure_within(gpath, target)
+    return False
+
+
+def _persist_grants_best_effort(cid: str, grants_snapshot: List[Dict[str, Any]]) -> None:
+    """Persist per-conversation read-only grants in chat_store tab_payloads (best-effort)."""
+    try:
+        from src.core import chat_session
+
+        if not chat_session.is_valid_tab_id(cid):
+            return
+        chat_session.save_tab_payload(cid, _GRANTS_PAYLOAD_KEY, grants_snapshot)
+    except Exception as exc:
+        logger.debug("External read grants persistence skipped for %s: %s", cid, exc)
+
+
+def _ensure_grants_loaded_locked(cid: str) -> List[Dict[str, Any]]:
+    """Lazy-load persisted session grants for ``cid`` once per process."""
+    if cid in _hydrated_grant_cids:
+        return _grants.get(cid) or []
+    _hydrated_grant_cids.add(cid)
+    if cid in _grants:
+        return _grants[cid]
+    try:
+        from src.core import chat_session
+
+        if not chat_session.is_valid_tab_id(cid):
+            return []
+        raw = chat_session.load_tab_payload(cid, _GRANTS_PAYLOAD_KEY)
+        if not isinstance(raw, list) or not raw:
+            return []
+        loaded: List[Dict[str, Any]] = []
+        for item in raw:
+            if not isinstance(item, dict):
+                continue
+            scope = str(item.get("scope") or "").strip().lower()
+            raw_path = str(item.get("path") or "").strip()
+            if scope not in (SCOPE_SESSION_FILE, SCOPE_SESSION_DIR) or not raw_path:
+                continue
+            real_path = os.path.realpath(raw_path)
+            loaded.append({
+                "grant_id": str(item.get("grant_id") or f"gr_{uuid.uuid4().hex[:10]}"),
+                "conversation_id": cid,
+                "scope": scope,
+                "target_type": "directory" if scope == SCOPE_SESSION_DIR else "file",
+                "path": real_path,
+                "name": str(item.get("name") or os.path.basename(real_path) or real_path),
+                "read_only": True,
+                "decided_by": str(item.get("decided_by") or "desktop"),
+                "granted_at": float(item.get("granted_at") or time.time()),
+            })
+        if loaded:
+            _grants[cid] = loaded
+            return loaded
+    except Exception as exc:
+        logger.debug("External read grants hydration skipped for %s: %s", cid, exc)
+    return []
+
+
 def _record_grant_locked(
     cid: str,
     *,
@@ -162,11 +232,16 @@ def _record_grant_locked(
 ) -> Optional[Dict[str, Any]]:
     if scope not in (SCOPE_SESSION_FILE, SCOPE_SESSION_DIR):
         return None
-    target_path = parent_dir if scope == SCOPE_SESSION_DIR else resolved_path
+    _ensure_grants_loaded_locked(cid)
+    raw_target = parent_dir if scope == SCOPE_SESSION_DIR else resolved_path
+    target_path = os.path.realpath(raw_target) if raw_target else ""
+    if not target_path:
+        return None
     target_type = "directory" if scope == SCOPE_SESSION_DIR else "file"
     grants = _grants.setdefault(cid, [])
     for existing in grants:
-        if existing["path"] == target_path and existing["scope"] == scope:
+        if os.path.realpath(str(existing.get("path") or "")) == target_path and existing["scope"] == scope:
+            existing["path"] = target_path
             existing["granted_at"] = time.time()
             existing["decided_by"] = decided_by
             _bump_grants_version_locked()
@@ -195,15 +270,11 @@ def is_authorized(conversation_id: str, resolved_path: str) -> Optional[Dict[str
         return None
     target = os.path.realpath(resolved_path)
     with _lock:
-        grants = list(_grants.get(cid) or [])
+        grants = list(_ensure_grants_loaded_locked(cid))
     for grant in grants:
         gpath = str(grant.get("path") or "")
         gscope = str(grant.get("scope") or "")
-        if not gpath:
-            continue
-        if gscope == SCOPE_SESSION_FILE and target == gpath:
-            return dict(grant)
-        if gscope == SCOPE_SESSION_DIR and (target == gpath or safe_io.ensure_within(gpath, target)):
+        if _path_covered_by_grant(gscope, gpath, target):
             return dict(grant)
     return None
 
@@ -213,7 +284,7 @@ def list_grants(conversation_id: Optional[str] = None) -> List[Dict[str, Any]]:
     with _lock:
         if conversation_id is not None and str(conversation_id).strip():
             cid = str(conversation_id).strip()
-            return [dict(g) for g in (_grants.get(cid) or [])]
+            return [dict(g) for g in _ensure_grants_loaded_locked(cid)]
         out: List[Dict[str, Any]] = []
         for items in _grants.values():
             out.extend(dict(g) for g in items)
@@ -225,24 +296,31 @@ def revoke_grant(conversation_id: str, grant_id: Optional[str] = None) -> int:
     cid = str(conversation_id or "").strip()
     if not cid:
         return 0
+    snapshot: Optional[List[Dict[str, Any]]] = None
     with _lock:
+        _ensure_grants_loaded_locked(cid)
         items = _grants.get(cid)
         if not items:
             return 0
         if not grant_id:
             removed = len(items)
             _grants.pop(cid, None)
+            snapshot = []
         else:
             before = len(items)
             kept = [g for g in items if g.get("grant_id") != str(grant_id)]
             removed = before - len(kept)
             if kept:
                 _grants[cid] = kept
+                snapshot = [dict(g) for g in kept]
             else:
                 _grants.pop(cid, None)
+                snapshot = []
         if removed > 0:
             _bump_grants_version_locked()
-        return removed
+    if removed > 0 and snapshot is not None:
+        _persist_grants_best_effort(cid, snapshot)
+    return removed
 
 
 def clear_all_state() -> None:
@@ -256,6 +334,7 @@ def clear_all_state() -> None:
                     ev.set()
         _waiters.clear()
         _grants.clear()
+        _hydrated_grant_cids.clear()
         _recent_decisions.clear()
         _bump_grants_version_locked()
 
@@ -387,14 +466,18 @@ def signal(
             return False
 
         meta = handle.get("metadata") or {}
+        recorded_grant = None
+        grants_snapshot: Optional[List[Dict[str, Any]]] = None
         if approved and norm_scope in (SCOPE_SESSION_FILE, SCOPE_SESSION_DIR):
-            _record_grant_locked(
+            recorded_grant = _record_grant_locked(
                 cid,
                 scope=norm_scope,
                 resolved_path=str(meta.get("path") or ""),
                 parent_dir=str(meta.get("parent_dir") or meta.get("path") or ""),
                 decided_by=decided_by,
             )
+            if recorded_grant is not None:
+                grants_snapshot = [dict(g) for g in (_grants.get(cid) or [])]
 
         rid = str(handle.get("request_id") or _DEFAULT_REQUEST_ID)
         _recent_decisions[rid] = {
@@ -405,16 +488,47 @@ def signal(
             "decided_by": str(decided_by or "desktop"),
             "decided_at": time.time(),
         }
-        # Keep recent decision map bounded
-        if len(_recent_decisions) > 200:
-            oldest_key = next(iter(_recent_decisions))
-            _recent_decisions.pop(oldest_key, None)
 
         note = str(message or "").strip() or (
             f"approved ({norm_scope}) via {decided_by}" if approved else f"denied via {decided_by}"
         )
         handle["result"] = (bool(approved), norm_scope, note)
         handle["event"].set()
+
+        # When the user approves a directory (or file) for the session, immediately auto-approve
+        # and wake any other concurrently queued waiters in the same conversation that are now
+        # covered by the grant — preventing repetitive popups for parallel tool calls in that dir.
+        if recorded_grant is not None:
+            gscope = str(recorded_grant.get("scope") or "")
+            gpath = str(recorded_grant.get("path") or "")
+            for other_rid, other_handle in list(slots.items()):
+                if other_handle is handle or other_handle["event"].is_set():
+                    continue
+                other_meta = other_handle.get("metadata") or {}
+                other_path = str(other_meta.get("path") or "").strip()
+                if other_path and _path_covered_by_grant(gscope, gpath, other_path):
+                    _recent_decisions[other_rid] = {
+                        "request_id": other_rid,
+                        "conversation_id": cid,
+                        "approved": True,
+                        "scope": gscope,
+                        "decided_by": str(decided_by or "desktop"),
+                        "decided_at": time.time(),
+                    }
+                    other_handle["result"] = (
+                        True,
+                        gscope,
+                        f"auto-approved by {gscope} grant ({decided_by})",
+                    )
+                    other_handle["event"].set()
+
+        # Keep recent decision map bounded
+        while len(_recent_decisions) > 200:
+            oldest_key = next(iter(_recent_decisions))
+            _recent_decisions.pop(oldest_key, None)
+
+    if grants_snapshot is not None:
+        _persist_grants_best_effort(cid, grants_snapshot)
     return True
 
 

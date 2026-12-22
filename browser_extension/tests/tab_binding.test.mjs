@@ -16,6 +16,7 @@ import {
   lockConversationBinding,
   normalizeTabMode,
   rebindPinnedTab,
+  resolveHttpOpenStrategy,
   resolveTargetParams,
   shouldRefreshOnTabActivated,
   shouldRefreshOnTabUpdated,
@@ -255,4 +256,50 @@ test('saved chats & legacy web contexts hydrate binding cleanly for restart / .s
   );
   assert.equal(desktopOnly.binding.locked, false);
   assert.equal(isConversationBlocked(desktopOnly.binding), false);
+});
+
+test('resolveHttpOpenStrategy opens in bound tab for pinned mode and new tab for follow mode', () => {
+  // 1. Locked pinned conversation -> update the designated bound tab
+  const pinnedLocked = lockConversationBinding(createConversationBinding(TAB_MODE_PINNED, 10), {
+    defaultMode: TAB_MODE_PINNED,
+    windowId: 10,
+    tab: { id: 77, windowId: 10, url: 'https://www.ncbi.nlm.nih.gov/', title: 'NCBI' },
+  });
+  assert.deepEqual(resolveHttpOpenStrategy(pinnedLocked, { windowId: 10, activeTabId: 88 }), {
+    mode: TAB_MODE_PINNED,
+    action: 'update_tab',
+    tabId: 77,
+    windowId: 10,
+  });
+
+  // 2. Unlocked pinned conversation -> update current active tab in this window
+  const pinnedUnlocked = createConversationBinding(TAB_MODE_PINNED, 10);
+  assert.deepEqual(resolveHttpOpenStrategy(pinnedUnlocked, { windowId: 10, activeTabId: 88 }), {
+    mode: TAB_MODE_PINNED,
+    action: 'update_tab',
+    tabId: 88,
+    windowId: 10,
+  });
+
+  // 3. Pinned conversation whose bound tab was closed -> create new tab
+  const { binding: pinnedClosed } = handlePinnedTabRemoved(pinnedLocked, 77);
+  assert.deepEqual(resolveHttpOpenStrategy(pinnedClosed, { windowId: 10, activeTabId: 88 }), {
+    mode: TAB_MODE_PINNED,
+    action: 'create_tab',
+    tabId: null,
+    windowId: 10,
+  });
+
+  // 4. Follow mode -> ALWAYS create a new tab
+  const followLocked = lockConversationBinding(createConversationBinding(TAB_MODE_FOLLOW, 20), {
+    defaultMode: TAB_MODE_FOLLOW,
+    windowId: 20,
+    tab: { id: 99, windowId: 20, url: 'https://ensembl.org', title: 'Ensembl' },
+  });
+  assert.deepEqual(resolveHttpOpenStrategy(followLocked, { windowId: 20, activeTabId: 99 }), {
+    mode: TAB_MODE_FOLLOW,
+    action: 'create_tab',
+    tabId: null,
+    windowId: 20,
+  });
 });

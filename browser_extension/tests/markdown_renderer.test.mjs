@@ -481,3 +481,36 @@ test('renders synced HTML <img> tags and Markdown images without leaking raw HTM
   assert.ok(!paraText.includes('<img'));
   assert.ok(!paraText.includes('javascript:'));
 });
+
+test('renders HTTP links (HTML <a>, bare URLs, www, backtick URLs, Markdown) with navis-http-link for tab-mode routing', () => {
+  const doc = createMockDocument();
+  const root = doc.createElement('div');
+  const raw = [
+    'HTML link: <a href="https://www.ncbi.nlm.nih.gov/gene/819292">AT2G46340</a>',
+    'Bare uppercase: HTTPS://rice.uga.edu/index.shtml and www.arabidopsis.org/index.jsp',
+    'Code URL: `https://blast.ncbi.nlm.nih.gov/Blast.cgi` and normal code `foo_bar()`.',
+    'Markdown: [Ensembl Plants](https://plants.ensembl.org/)',
+  ].join('\n\n');
+
+  renderMarkdownSafe(root, raw, { doc });
+  const httpLinks = root.querySelectorAll('.navis-http-link');
+  const urls = httpLinks.map((a) => a.getAttribute('data-http-url'));
+  assert.deepEqual(urls, [
+    'https://www.ncbi.nlm.nih.gov/gene/819292',
+    'HTTPS://rice.uga.edu/index.shtml',
+    'https://www.arabidopsis.org/index.jsp',
+    'https://blast.ncbi.nlm.nih.gov/Blast.cgi',
+    'https://plants.ensembl.org/',
+  ]);
+  assert.equal(httpLinks[0].textContent, 'AT2G46340');
+  assert.equal(httpLinks[2].textContent, 'www.arabidopsis.org/index.jsp');
+  // Normal non-URL inline code remains plain <code>
+  const codes = root.querySelectorAll('code').map((c) => c.textContent);
+  assert.ok(codes.includes('foo_bar()'));
+
+  // Transient desktop status-msg banners never leak into rendered prose
+  const cleaned = cleanSyncedText(
+    "<div class='status-msg' style='color:#05B8CC;'>📄 Loading 1 attached file(s) into memory...</div>\n\nActual reply."
+  );
+  assert.equal(cleaned, 'Actual reply.');
+});

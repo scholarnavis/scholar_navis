@@ -409,16 +409,21 @@ chrome.runtime.onConnect.addListener((port) => {
   let disconnected = false;
   let activeController = null;
   let activeScholarInfo = null;
+  let abortRequested = false;
+  let cancelSent = false;
 
   const abortActive = async (overrideSettings = null, overrideTabId = null) => {
+    abortRequested = true;
     if (activeController && !activeController.signal.aborted) {
       activeController.abort();
     }
     const info = activeScholarInfo;
     activeScholarInfo = null;
+    if (cancelSent) return;
     const cancelTabId = info?.tabId || overrideTabId || null;
     const cancelSettings = info?.settings || (overrideSettings ? await getSavedSettings(overrideSettings) : null);
     if (cancelTabId && cancelSettings) {
+      cancelSent = true;
       await cancelScholarTabGeneration(cancelSettings, cancelTabId).catch(() => {});
     }
   };
@@ -440,12 +445,20 @@ chrome.runtime.onConnect.addListener((port) => {
   port.onMessage.addListener(async (msg) => {
     if (!msg || typeof msg !== 'object') return;
     if (msg.type === 'NAVIS_ABORT_STREAM') {
-      await abortActive(msg.settings || null, msg.tabId || null);
+      abortRequested = true;
+      if (activeController && !activeController.signal.aborted) {
+        activeController.abort();
+      }
+      // Notify sidepanel immediately so Stop never stalls behind backend cancel latency,
+      // while still cancelling the backend tab generation in parallel.
       safePost({ type: 'aborted' });
+      await abortActive(msg.settings || null, msg.tabId || null);
       return;
     }
     try {
       if (msg.type === 'NAVIS_LLM_CHAT_STREAM') {
+        abortRequested = false;
+        cancelSent = false;
         activeController = new AbortController();
         activeScholarInfo = null;
         const settings = await getSavedSettings(msg.settings);
@@ -454,6 +467,7 @@ chrome.runtime.onConnect.addListener((port) => {
           msg.messages,
           { ...(msg.options || {}), signal: activeController.signal },
           (chunk) => {
+            if (abortRequested) return;
             if (chunk.type === 'status') {
               safePost({ type: 'status', phase: chunk.phase, detail: chunk.detail });
             } else if (chunk.type === 'delta') {
@@ -465,11 +479,17 @@ chrome.runtime.onConnect.addListener((port) => {
             }
           }
         );
-        safePost({ type: 'done', content });
+        if (abortRequested || activeController?.signal?.aborted) {
+          safePost({ type: 'aborted' });
+        } else {
+          safePost({ type: 'done', content });
+        }
         return;
       }
 
       if (msg.type === 'NAVIS_SCHOLAR_SEND_IN_TAB_STREAM') {
+        abortRequested = false;
+        cancelSent = false;
         activeController = new AbortController();
         const settings = await getSavedSettings(msg.settings);
         activeScholarInfo = { settings, tabId: msg.tabId };
@@ -488,6 +508,7 @@ chrome.runtime.onConnect.addListener((port) => {
             images: Array.isArray(msg.images) ? msg.images : undefined,
           },
           (chunk) => {
+            if (abortRequested) return;
             if (chunk.type === 'status') {
               safePost({ type: 'status', phase: chunk.phase, detail: chunk.detail });
             } else if (chunk.type === 'clear_status') {
@@ -504,13 +525,17 @@ chrome.runtime.onConnect.addListener((port) => {
           activeController.signal
         );
         activeScholarInfo = null;
-        safePost({ type: 'done', result });
+        if (abortRequested || activeController?.signal?.aborted) {
+          safePost({ type: 'aborted' });
+        } else {
+          safePost({ type: 'done', result });
+        }
         return;
       }
 
       safePost({ type: 'error', error: `Unknown stream message type: ${msg.type}` });
     } catch (err) {
-      if (err?.name === 'AbortError' || activeController?.signal?.aborted) {
+      if (abortRequested || err?.name === 'AbortError' || activeController?.signal?.aborted) {
         safePost({ type: 'aborted' });
       } else {
         safePost({ type: 'error', error: err?.message || String(err) });
@@ -976,7 +1001,12 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       case 'NAVIS_SCHOLAR_CANCEL_TAB': {
         const settings = await getSavedSettings(msg.settings);
         const res = await cancelScholarTabGeneration(settings, msg.tabId);
-        sendResponse({ ok: true, ...res });
+        sendResponse({
+          ok: Boolean(res?.ok),
+          cancelled: Boolean(res?.cancelled),
+          status: res?.status || 0,
+          error: res?.error || undefined,
+        });
         return;
       }
 
@@ -1337,15 +1367,62 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
 
       case 'NAVIS_OPEN_URL': {
         if (!msg.url || !/^https?:/i.test(msg.url)) {
-          sendResponse({ ok: false, error: '无效的论文链接' });
+          sendResponse({ ok: false, error: '无效的 HTTP 链接（仅支持 http/https）' });
           return;
         }
-        const openOpts = { url: msg.url, active: true };
-        if (msg.windowId != null && Number.isInteger(Number(msg.windowId))) {
-          openOpts.windowId = Number(msg.windowId);
+        const winId =
+          msg.windowId != null && Number.isInteger(Number(msg.windowId))
+            ? Number(msg.windowId)
+            : null;
+        const targetTabId =
+          msg.targetTabId != null && Number.isInteger(Number(msg.targetTabId)) && Number(msg.targetTabId) >= 0
+            ? Number(msg.targetTabId)
+            : null;
+        const openMode = String(msg.openMode || '').toLowerCase();
+
+        if (openMode === 'pinned' && targetTabId != null) {
+          try {
+            const updated = await chrome.tabs.update(targetTabId, {
+              url: msg.url,
+              active: true,
+            });
+            if (updated?.windowId != null) {
+              await chrome.windows.update(updated.windowId, { focused: true }).catch(() => {});
+            }
+            sendResponse({
+              ok: true,
+              action: 'updated',
+              tab: {
+                id: updated?.id ?? targetTabId,
+                url: updated?.url || updated?.pendingUrl || msg.url,
+                title: updated?.title || '',
+                windowId: updated?.windowId ?? winId,
+              },
+            });
+            return;
+          } catch {
+            // Bound tab no longer exists; fall through to creating a new tab.
+          }
         }
-        await chrome.tabs.create(openOpts);
-        sendResponse({ ok: true });
+
+        const openOpts = { url: msg.url, active: true };
+        if (winId != null) {
+          openOpts.windowId = winId;
+        }
+        const created = await chrome.tabs.create(openOpts);
+        if (created?.windowId != null) {
+          await chrome.windows.update(created.windowId, { focused: true }).catch(() => {});
+        }
+        sendResponse({
+          ok: true,
+          action: 'created',
+          tab: {
+            id: created?.id ?? null,
+            url: created?.url || created?.pendingUrl || msg.url,
+            title: created?.title || '',
+            windowId: created?.windowId ?? winId,
+          },
+        });
         return;
       }
 

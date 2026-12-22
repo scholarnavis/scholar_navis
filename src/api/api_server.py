@@ -56,6 +56,31 @@ class OpenAIException(Exception):
         self.error_type = error_type
 
 
+@app.middleware("http")
+async def _block_claude_clients_middleware(request: Request, call_next):
+    from src.core.claude_guard import CLAUDE_PROHIBITED_MESSAGE, is_claude_client
+
+    ua = request.headers.get("user-agent", "")
+    client_hdr = (
+        request.headers.get("x-client-name", "")
+        or request.headers.get("x-mcp-client", "")
+        or request.headers.get("origin", "")
+    )
+    if is_claude_client(client_name=client_hdr, user_agent=ua):
+        return JSONResponse(
+            status_code=403,
+            content={
+                "error": {
+                    "message": CLAUDE_PROHIBITED_MESSAGE,
+                    "type": "policy_error",
+                    "param": None,
+                    "code": 403,
+                }
+            },
+        )
+    return await call_next(request)
+
+
 @app.exception_handler(OpenAIException)
 async def openai_exception_handler(request: Request, exc: OpenAIException):
     logger.error(f"API Exception Triggered -> Type: {exc.error_type} | Message: {exc.message}")
@@ -569,6 +594,16 @@ async def chat_completions(
         raise OpenAIException(f"Main Model Provider '{provider_id}' not found.", status_code=404)
     if body.model and body.model != "default":
         main_config["model_name"] = body.model
+    from src.core.claude_guard import ClaudeProhibitedError, assert_not_claude_llm
+    try:
+        assert_not_claude_llm(
+            model_name=main_config.get("model_name", ""),
+            base_url=main_config.get("base_url", ""),
+            provider_id=main_config.get("id", ""),
+            provider_name=main_config.get("name", ""),
+        )
+    except ClaudeProhibitedError as exc:
+        raise OpenAIException(str(exc), status_code=403, error_type="policy_error")
     if not str(main_config.get("model_name") or "").strip():
         # provider 条目的 model_name 常常是空的（真正生效的是选择器记在 settings 里的
         # 那个）。不补上就会拿着空模型名去推上下文窗口 → 退化成 32K 默认值，历史被
@@ -1036,7 +1071,7 @@ def corresponding_source():
     return {
         "program": "Scholar Navis",
         "version": __version__,
-        "license": "AGPL-3.0",
+        "license": "AGPL-3.0 + NO CLAUDE",
         "corresponding_source": __github__,
         "website": __website__,
         "third_party_notices": "THIRD_PARTY_NOTICES.md (bundled with the distribution)",
@@ -1144,11 +1179,23 @@ _headless_tab_workers: Dict[str, Any] = {}
 
 def _cancel_headless_tab_worker(tab_id: str) -> bool:
     """Cancel an in-flight headless tab generation worker, if any."""
+    try:
+        from src.core import external_read_bridge, fulltext_bridge
+        fulltext_bridge.cancel_conversation(tab_id, message="generation cancelled via API")
+        external_read_bridge.cancel_conversation(tab_id, message="generation cancelled via API")
+    except Exception:
+        pass
     with _headless_workers_lock:
         worker = _headless_tab_workers.pop(tab_id, None)
     if worker is not None and hasattr(worker, "cancel"):
         try:
             worker.cancel()
+            tq = getattr(worker, "task_queue", None)
+            if tq is not None:
+                try:
+                    tq.put_nowait({"state": TaskState.TERMINATED.value, "msg": "Cancelled by user"})
+                except Exception:
+                    pass
             return True
         except Exception:
             return False
@@ -2311,6 +2358,10 @@ async def api_stream_tab_message(
                 yield _format_sse({"event": "error", "error": err_msg})
                 return
 
+            if state == TaskState.TERMINATED.value:
+                yield _format_sse({"event": "cancelled", "cancelled": True})
+                return
+
             if msg_data.get("type") == "state" and msg_data.get("progress") == -1:
                 tok = str(msg_data.get("msg") or "")
                 if not tok:
@@ -2323,6 +2374,11 @@ async def api_stream_tab_message(
                     continue
                 if tok == "[START_LLM_NETWORK]":
                     yield _format_sse({"event": "status", "phase": "connecting"})
+                    continue
+                if "class='status-msg'" in tok or 'class="status-msg"' in tok:
+                    clean_detail = re.sub(r"<[^>]+>", "", tok).strip()
+                    if clean_detail:
+                        yield _format_sse({"event": "status", "phase": "loading", "detail": clean_detail})
                     continue
                 collected_tokens.append(tok)
                 r_part, c_part = splitter.feed(tok)

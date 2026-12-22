@@ -561,9 +561,12 @@ class ChatAttachmentsMixin:
         if tabs is not None:
             export_tabs = tabs
         else:
+            container = getattr(self, "tabs_container", None)
+            is_locked_fn = getattr(container, "is_tab_locked", None)
             single_tab = {
                 "id": self._tab_id(),
                 "name": self._current_conversation_name(),
+                "locked": bool(is_locked_fn(self._tab_id())) if callable(is_locked_fn) else False,
                 "messages": self.history,
             }
             web_ctx = chat_session.load_tab_payload(self._tab_id(), "web_guide_context")
@@ -750,6 +753,9 @@ class ChatAttachmentsMixin:
         rename = getattr(container, "rename_tab", None)
         if imported_name and imported_name != DEFAULT_TAB_NAME and callable(rename):
             rename(self._tab_id(), imported_name)
+        set_locked = getattr(container, "set_tab_locked", None)
+        if callable(set_locked):
+            set_locked(self._tab_id(), bool(tabs[0].get("locked")), silent=True)
 
         effective_tab_name = self._current_conversation_name() or imported_name or DEFAULT_TAB_NAME
         restored_ws = 0

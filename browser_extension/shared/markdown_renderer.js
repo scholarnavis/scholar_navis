@@ -305,6 +305,24 @@ function imageDisplayNameFromSrc(src) {
 function normalizeHtmlOutsideCode(segment) {
   let out = String(segment || '');
   out = out.replace(/<a\b[^>]*href=["']ref:\/\/[^"']*["'][^>]*>([\s\S]*?)<\/a>/gi, '$1');
+  out = out.replace(/<a\b([^>]*)>([\s\S]*?)<\/a>/gi, (full, attrStr, inner) => {
+    const hrefMatch = /\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i.exec(attrStr || '');
+    const rawHref = decodeHtmlAttrEntities(
+      (hrefMatch && (hrefMatch[1] ?? hrefMatch[2] ?? hrefMatch[3])) || ''
+    ).trim();
+    const safeHref = sanitizeHref(rawHref);
+    if (!safeHref) return inner;
+    const label = String(inner || '')
+      .replace(/<[^>]+>/g, '')
+      .replace(/\r?\n/g, ' ')
+      .trim() || safeHref;
+    const safeLabel = label
+      .replace(/\\/g, '\\\\')
+      .replace(/\[/g, '\\[')
+      .replace(/\]/g, '\\]');
+    const safeDest = safeHref.replace(/\s+/g, '%20').replace(/>/g, '%3E');
+    return `[${safeLabel}](<${safeDest}>)`;
+  });
   out = out.replace(/<img\b[^>]*\/?>/gi, (tag) => {
     const { src, alt, isDesktopIcon } = parseHtmlImgTag(tag);
     if (isDesktopIcon) return '';
@@ -537,6 +555,7 @@ export function cleanSyncedText(rawText) {
   txt = txt.replace(/<mcp_process\b[^>]*>[\s\S]*?<\/mcp_process>\n*/gi, '');
   txt = txt.replace(/<mcp_process\b[^>]*>[\s\S]*$/gi, '');
   txt = txt.replace(/\[mcp_process\][\s\S]*?\[\/mcp_process\]\n*/gi, '');
+  txt = txt.replace(/<div\b[^>]*class=["'][^"']*\bstatus-msg\b[^"']*["'][^>]*>[\s\S]*?<\/div>\s*/gi, '');
   txt = txt.replace(DESKTOP_CARD_CLEANUP_RE, '');
   txt = txt.replace(ERROR_PANEL_RE, (_, b64) => {
     const decoded = decodeErrorPanelPayload(b64, 'zh');
@@ -1153,29 +1172,35 @@ function findMarkdownLink(text, startIdx) {
 }
 
 function matchBareUrl(text, startIdx) {
-  if (!(text.startsWith('https://', startIdx) || text.startsWith('http://', startIdx))) {
-    return null;
-  }
-  if (startIdx > 0 && /[A-Za-z0-9]/.test(text[startIdx - 1])) {
-    return null;
-  }
   const slice = text.slice(startIdx);
-  const m = /^https?:\/\/[^\s<>"'`\u3000-\u303f\uff00-\uffef]+/.exec(slice);
-  if (!m) return null;
-  let url = m[0];
-  while (url.length > 0 && /[.,;:!?'"\]]$/.test(url)) {
-    url = url.slice(0, -1);
+  const isHttp = /^https?:\/\//i.test(slice);
+  const isWww = !isHttp && /^www\.[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+/i.test(slice);
+  if (!isHttp && !isWww) {
+    return null;
   }
-  while (url.endsWith(')')) {
-    const opens = (url.match(/\(/g) || []).length;
-    const closes = (url.match(/\)/g) || []).length;
+  if (startIdx > 0 && /[A-Za-z0-9./:@_-]/.test(text[startIdx - 1])) {
+    return null;
+  }
+  const m = isHttp
+    ? /^https?:\/\/[^\s<>"'`\u3000-\u303f\uff00-\uffef]+/i.exec(slice)
+    : /^www\.[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+(?:\/[^\s<>"'`\u3000-\u303f\uff00-\uffef]*)?/i.exec(slice);
+  if (!m) return null;
+  let display = m[0];
+  while (display.length > 0 && /[.,;:!?'"\]]$/.test(display)) {
+    display = display.slice(0, -1);
+  }
+  while (display.endsWith(')')) {
+    const opens = (display.match(/\(/g) || []).length;
+    const closes = (display.match(/\)/g) || []).length;
     if (closes > opens) {
-      url = url.slice(0, -1);
+      display = display.slice(0, -1);
     } else {
       break;
     }
   }
-  return url ? { url, nextPos: startIdx + url.length } : null;
+  if (!display) return null;
+  const url = isHttp ? display : `https://${display}`;
+  return { url, display, nextPos: startIdx + display.length };
 }
 
 function buildImageNode(safeSrc, rawAlt, doc, options = {}) {
@@ -1300,14 +1325,30 @@ export function appendInlineFormatted(parent, rawText, doc = globalThis.document
       }
     }
 
-    // Inline code span
+    // Inline code span (if the entire span is a bare http(s) URL, make it directly clickable)
     if (ch === '`') {
       const codeMatch = findMatchingCodeSpan(text, i);
       if (codeMatch) {
         flushText();
-        const code = doc.createElement('code');
-        code.textContent = codeMatch.codeText;
-        parent.appendChild(code);
+        const trimmedCode = String(codeMatch.codeText || '').trim();
+        const codeHref = /^https?:\/\/\S+$/i.test(trimmedCode) ? sanitizeHref(trimmedCode) : '';
+        if (codeHref) {
+          const a = doc.createElement('a');
+          a.href = codeHref;
+          a.className = 'navis-http-link md-code-link';
+          a.setAttribute('data-http-url', codeHref);
+          a.setAttribute('title', codeHref);
+          a.target = '_blank';
+          a.rel = 'noopener noreferrer';
+          const code = doc.createElement('code');
+          code.textContent = codeMatch.codeText;
+          a.appendChild(code);
+          parent.appendChild(a);
+        } else {
+          const code = doc.createElement('code');
+          code.textContent = codeMatch.codeText;
+          parent.appendChild(code);
+        }
         i = codeMatch.nextPos;
         continue;
       }
@@ -1368,6 +1409,9 @@ export function appendInlineFormatted(parent, rawText, doc = globalThis.document
             a.setAttribute('title', href);
           } else {
             a.href = href;
+            a.className = 'navis-http-link';
+            a.setAttribute('data-http-url', href);
+            a.setAttribute('title', href);
             a.target = '_blank';
             a.rel = 'noopener noreferrer';
           }
@@ -1437,8 +1481,8 @@ export function appendInlineFormatted(parent, rawText, doc = globalThis.document
       }
     }
 
-    // Bare URL https://...
-    if (ch === 'h') {
+    // Bare URL https://... / http://... / www....
+    if (ch === 'h' || ch === 'H' || ch === 'w' || ch === 'W') {
       const bare = matchBareUrl(text, i);
       if (bare) {
         const href = sanitizeHref(bare.url);
@@ -1446,9 +1490,12 @@ export function appendInlineFormatted(parent, rawText, doc = globalThis.document
           flushText();
           const a = doc.createElement('a');
           a.href = href;
+          a.className = 'navis-http-link';
+          a.setAttribute('data-http-url', href);
+          a.setAttribute('title', href);
           a.target = '_blank';
           a.rel = 'noopener noreferrer';
-          a.textContent = bare.url;
+          a.textContent = bare.display || bare.url;
           parent.appendChild(a);
           i = bare.nextPos;
           continue;

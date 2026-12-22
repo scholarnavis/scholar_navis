@@ -1,3 +1,4 @@
+import { assertNotClaudeConfig } from '../shared/claude_guard.js';
 import {
   computeTurnTopScrollY,
   findCurrentTurnJumpTarget,
@@ -37,6 +38,7 @@ import {
   normalizeBinding,
   normalizeTabMode,
   rebindPinnedTab,
+  resolveHttpOpenStrategy,
   resolveTargetParams,
   shouldRefreshOnTabActivated,
   shouldRefreshOnTabUpdated,
@@ -94,6 +96,10 @@ const state = {
   history: [], // { role, content, ... }
   busy: false,
   remoteGenerating: false,
+  stopRequested: false,
+  stoppingInFlight: false,
+  stopCooldownUntil: 0,
+  activeQuerySeq: 0,
   activeStreamPort: null,
   attachedImages: [], // [{ name, dataUrl }]
   selectedScholarTabId: null,
@@ -417,8 +423,8 @@ function setSendButtonState(busy, label = null) {
   els.btnSend.disabled = isGenerating || blocked;
   els.btnSend.classList.toggle('hidden', isGenerating);
   els.btnStopGeneration?.classList.toggle('hidden', !isGenerating);
-  if (els.btnStopGeneration && !isGenerating) {
-    els.btnStopGeneration.disabled = false;
+  if (els.btnStopGeneration) {
+    els.btnStopGeneration.disabled = isGenerating ? Boolean(state.stoppingInFlight) : false;
   }
   const icon = createSvgIcon(isBusy ? 'loader' : 'send', {
     size: 13,
@@ -476,11 +482,25 @@ async function captureVisibleTabImage() {
 }
 
 async function abortActiveStream() {
+  state.stopRequested = true;
+  state.stoppingInFlight = true;
+  state.stopCooldownUntil = Date.now() + 1800;
+  state.activeQuerySeq += 1;
   if (els.btnStopGeneration) {
     els.btnStopGeneration.disabled = true;
   }
   const port = state.activeStreamPort;
   const tabId = isScholarBackend() ? state.selectedScholarTabId : null;
+
+  // Always issue an explicit backend cancel in parallel for Scholar Navis tabs
+  // so cancellation never depends solely on port liveness or SSE disconnect detection.
+  const directCancelPromise = tabId
+    ? sendBg({
+        type: 'NAVIS_SCHOLAR_CANCEL_TAB',
+        settings: state.settings,
+        tabId,
+      }).catch(() => null)
+    : Promise.resolve(null);
 
   if (port) {
     port._abortRequested = true;
@@ -491,61 +511,39 @@ async function abortActiveStream() {
         settings: state.settings,
       });
     } catch {
-      try {
-        port.disconnect();
-      } catch {
-        // ignore
-      }
+      port._forceAbort?.();
     }
-    // Safety net: if the port fails to settle within 2.5s (e.g. MV3 worker restarted),
-    // disconnect it and cancel the Scholar Navis tab directly so UI never stays stuck.
-    setTimeout(async () => {
+    // Fast safety net: if the MV3 service worker doesn't reply 'aborted' within 400ms,
+    // settle the stream promise locally so UI immediately unlocks and never hangs.
+    setTimeout(() => {
       if (state.activeStreamPort === port) {
-        try {
-          port.disconnect();
-        } catch {
-          // ignore
-        }
-        state.activeStreamPort = null;
-        if (tabId) {
-          await sendBg({
-            type: 'NAVIS_SCHOLAR_CANCEL_TAB',
-            settings: state.settings,
-            tabId,
-          }).catch(() => {});
-        }
-        state.busy = false;
-        state.remoteGenerating = false;
-        setSendButtonState(false, msg('btn_send'));
-        if (tabId) {
-          await loadScholarTab(tabId, { forceRender: true }).catch(() => {});
-        }
+        port._forceAbort?.();
       }
-    }, 2500);
+    }, 400);
+    await directCancelPromise;
+    state.stoppingInFlight = false;
+    setSendButtonState(state.busy, state.busy ? msg('btn_send_syncing') : msg('btn_send'));
     return;
   }
 
-  // No local stream port, but Desktop Scholar Navis tab is currently generating:
-  // send an explicit cancel request and refresh synced state immediately.
-  if (tabId) {
-    await sendBg({
-      type: 'NAVIS_SCHOLAR_CANCEL_TAB',
-      settings: state.settings,
-      tabId,
-    }).catch(() => {});
-    state.remoteGenerating = false;
+  // Either pre-stream (snapshot/create_tab in flight) or desktop-initiated generation:
+  await directCancelPromise;
+  state.stoppingInFlight = false;
+  state.remoteGenerating = false;
+  if (!state.busy) {
     setSendButtonState(false, msg('btn_send'));
-    await new Promise((r) => setTimeout(r, 150));
-    const tabState = await loadScholarTab(tabId, { forceRender: true }).catch(() => null);
-    if (tabState?.is_generating) {
-      await new Promise((r) => setTimeout(r, 300));
-      await loadScholarTab(tabId, { forceRender: true }).catch(() => null);
+    if (tabId) {
+      await new Promise((r) => setTimeout(r, 150));
+      let tabState = await loadScholarTab(tabId, { forceRender: true }).catch(() => null);
+      if (tabState?.is_generating) {
+        await new Promise((r) => setTimeout(r, 350));
+        tabState = await loadScholarTab(tabId, { forceRender: true }).catch(() => null);
+      }
+      await refreshScholarTabs({ autoLoad: false }).catch(() => {});
+      showBannerNotice(msg('notice_generation_stopped'), 2500);
     }
-    await refreshScholarTabs({ autoLoad: false }).catch(() => {});
-    showBannerNotice(msg('notice_generation_stopped'), 2500);
   } else {
-    state.remoteGenerating = false;
-    setSendButtonState(false, msg('btn_send'));
+    setSendButtonState(true, msg('btn_send_syncing'));
   }
 }
 
@@ -935,6 +933,10 @@ function sendBgStream(msgPayload, { onStatus, onClearStatus, onChunk } = {}) {
         // ignore
       }
       fn(value);
+    };
+    port._forceAbort = () => {
+      port._abortRequested = true;
+      finish(resolve, { aborted: true });
     };
 
     port.onMessage.addListener((ev) => {
@@ -3129,6 +3131,40 @@ function createStreamingAssistantCard(initialStatusText = null) {
   };
 }
 
+async function openHttpUrlByTabMode(url) {
+  const cleanUrl = String(url || '').trim();
+  if (!/^https?:\/\//i.test(cleanUrl)) return false;
+  const binding = getCurrentBinding();
+  const strategy = resolveHttpOpenStrategy(binding, {
+    windowId: state.currentWindowId,
+    activeTabId: state.activeBrowserTabId,
+  });
+  const res = await sendBg({
+    type: 'NAVIS_OPEN_URL',
+    url: cleanUrl,
+    openMode: strategy.mode,
+    targetTabId: strategy.tabId,
+    windowId: strategy.windowId,
+  });
+  if (res?.ok && strategy.mode === TAB_MODE_PINNED && res.tab?.id != null) {
+    const cur = getCurrentBinding();
+    if (cur.mode === TAB_MODE_PINNED) {
+      const next = {
+        ...cur,
+        boundTabId: Number(res.tab.id),
+        boundTabUrl: String(res.tab.url || cleanUrl),
+        boundTabTitle: String(res.tab.title || cur.boundTabTitle || ''),
+        boundTabClosed: false,
+        windowId: res.tab.windowId ?? cur.windowId ?? state.currentWindowId,
+        updatedAt: Date.now(),
+      };
+      await saveCurrentBinding(next);
+      renderTabModeUi();
+    }
+  }
+  return Boolean(res?.ok);
+}
+
 function appendCitedSourcesSection(card, citedSources) {
   if (!Array.isArray(citedSources) || citedSources.length === 0) return;
   const sec = document.createElement('div');
@@ -3138,10 +3174,30 @@ function appendCitedSourcesSection(card, citedSources) {
   const row = document.createElement('div');
   row.className = 'cited-sources-row';
   for (const [idx, src] of citedSources.slice(0, 12).entries()) {
-    const chip = document.createElement('span');
-    chip.className = 'cited-chip';
-    chip.textContent = `[${idx + 1}] ${String(src)}`;
-    row.appendChild(chip);
+    const raw = String(src || '');
+    const urlMatch = /https?:\/\/[^\s<>"')\]）]+/i.exec(raw);
+    const doiMatch = !urlMatch ? /\b10\.\d{4,9}\/[-._;()/:A-Za-z0-9]+/i.exec(raw) : null;
+    const href = urlMatch
+      ? urlMatch[0].replace(/[.,;:!?]+$/, '')
+      : doiMatch
+        ? `https://doi.org/${doiMatch[0].replace(/[.,;:!?]+$/, '')}`
+        : '';
+    if (href) {
+      const chip = document.createElement('a');
+      chip.className = 'cited-chip navis-http-link';
+      chip.href = href;
+      chip.setAttribute('data-http-url', href);
+      chip.setAttribute('title', href);
+      chip.target = '_blank';
+      chip.rel = 'noopener noreferrer';
+      chip.textContent = `[${idx + 1}] ${raw}`;
+      row.appendChild(chip);
+    } else {
+      const chip = document.createElement('span');
+      chip.className = 'cited-chip';
+      chip.textContent = `[${idx + 1}] ${raw}`;
+      row.appendChild(chip);
+    }
   }
   sec.appendChild(row);
   card.appendChild(sec);
@@ -3465,7 +3521,9 @@ function renderSyncedMessages(tabState) {
   }
 
   const msgs = Array.isArray(tabState?.messages) ? tabState.messages : [];
-  const isRemoteGen = Boolean(tabState?.is_generating);
+  const rawRemoteGen = Boolean(tabState?.is_generating);
+  // Ignore transient stale is_generating=true right after user clicked Stop while desktop finalizes
+  const isRemoteGen = rawRemoteGen && Date.now() >= (state.stopCooldownUntil || 0);
   if (state.remoteGenerating !== isRemoteGen) {
     state.remoteGenerating = isRemoteGen;
     if (!state.busy) {
@@ -3639,8 +3697,13 @@ async function handleSendQuery(overrideQuery = null) {
   if (!overrideQuery) els.userInput.value = '';
   state.attachedImages = [];
   renderImagePreviews();
+  const querySeq = ++state.activeQuerySeq;
+  state.stopRequested = false;
+  state.stoppingInFlight = false;
   state.busy = true;
   setSendButtonState(true, msg(isScholarBackend() ? 'btn_send_syncing' : 'btn_send_analyzing'));
+
+  const isQueryAborted = () => state.stopRequested || querySeq !== state.activeQuerySeq;
 
   appendUserMessage(query || msg('quick_vision_label'));
   const streamCard = createStreamingAssistantCard(
@@ -3649,6 +3712,11 @@ async function handleSendQuery(overrideQuery = null) {
 
   try {
     await refreshSnapshot();
+    if (isQueryAborted()) {
+      streamCard.remove();
+      showBannerNotice(msg('notice_generation_stopped'), 2500);
+      return;
+    }
 
     // Re-check in case the pinned tab closed right during snapshot refresh
     if (isConversationBlocked(getCurrentBinding())) {
@@ -3678,6 +3746,11 @@ async function handleSendQuery(overrideQuery = null) {
         state.selectedScholarTabId = created.tab.id;
         await saveSelectedScholarTabForWindow(state.selectedScholarTabId);
         await refreshScholarTabs({ autoLoad: false });
+      }
+      if (isQueryAborted()) {
+        streamCard.remove();
+        showBannerNotice(msg('notice_generation_stopped'), 2500);
+        return;
       }
 
       // Lock this Scholar conversation tab to a single mode (Pinned or Follow) on first turn
@@ -3859,6 +3932,8 @@ async function handleSendQuery(overrideQuery = null) {
     showFriendlyActionError('err_request_failed', err);
   } finally {
     state.busy = false;
+    state.stopRequested = false;
+    state.stoppingInFlight = false;
     setSendButtonState(false, msg('btn_send'));
   }
 }
@@ -4118,6 +4193,17 @@ els.chatContainer?.addEventListener('click', (e) => {
       return;
     }
   }
+  const httpLink = e.target?.closest?.('a.navis-http-link');
+  if (httpLink) {
+    // Allow Ctrl/Cmd/Shift-click or non-primary button to fall back to native browser behavior
+    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+    const targetUrl = httpLink.getAttribute('data-http-url') || httpLink.getAttribute('href') || '';
+    if (/^https?:\/\//i.test(targetUrl)) {
+      e.preventDefault();
+      openHttpUrlByTabMode(targetUrl).catch(() => {});
+      return;
+    }
+  }
   const link = e.target?.closest?.('a.navis-local-file-link');
   if (!link) return;
   e.preventDefault();
@@ -4196,6 +4282,13 @@ els.btnTestConn.addEventListener('click', async () => {
 
 els.btnSaveSettings.addEventListener('click', async () => {
   const cfg = readSettingsForm();
+  try {
+    assertNotClaudeConfig(cfg);
+  } catch {
+    els.settingsStatus.className = 'settings-status err';
+    els.settingsStatus.textContent = msg('err_claude_prohibited');
+    return;
+  }
   const nextTheme = els.cfgTheme?.value || state.theme || 'auto';
   const nextLang = els.cfgLanguage?.value || state.langPref || 'auto';
   applyTheme(nextTheme);
@@ -4281,7 +4374,7 @@ els.btnFulltextOpenPage?.addEventListener('click', async () => {
   if (!item) return;
   const targetUrl = item.url || (item.doi ? `https://doi.org/${item.doi}` : '');
   if (!targetUrl) return;
-  await sendBg({ type: 'NAVIS_OPEN_URL', url: targetUrl });
+  await openHttpUrlByTabMode(targetUrl);
 });
 els.btnFulltextSubmit?.addEventListener('click', () => handleSubmitCurrentPageFulltext());
 els.btnFulltextPickPdf?.addEventListener('click', () => els.fulltextPdfInput?.click());
@@ -4313,23 +4406,92 @@ els.btnExtReadDeny?.addEventListener('click', () => handleRespondExternalRead(fa
 els.btnStopGeneration?.addEventListener('click', () => abortActiveStream());
 els.btnCaptureScreen?.addEventListener('click', () => captureVisibleTabImage());
 els.btnUploadImage?.addEventListener('click', () => els.imageFileInput?.click());
-els.imageFileInput?.addEventListener('change', async (e) => {
-  const files = Array.from(e.target?.files || []);
-  for (const file of files) {
-    if (!file.type.startsWith('image/')) continue;
+async function attachImageBlobs(files, { announcePaste = false } = {}) {
+  const imageFiles = Array.from(files || []).filter((f) => f && String(f.type || '').startsWith('image/'));
+  if (imageFiles.length === 0) return 0;
+
+  let added = 0;
+  for (let i = 0; i < imageFiles.length; i++) {
+    const file = imageFiles[i];
     const dataUrl = await new Promise((resolve) => {
       const reader = new FileReader();
       reader.onload = () => resolve(String(reader.result || ''));
       reader.onerror = () => resolve('');
       reader.readAsDataURL(file);
     });
-    if (dataUrl) {
-      if (state.attachedImages.length >= 6) state.attachedImages.shift();
-      state.attachedImages.push({ name: file.name, dataUrl });
+    if (!dataUrl) continue;
+    const ext = (String(file.type || '').split('/')[1] || 'png').replace(/[^a-z0-9]/gi, '') || 'png';
+    const name = file.name && String(file.name).trim()
+      ? String(file.name).trim()
+      : `pasted-image-${Date.now()}-${i + 1}.${ext}`;
+    if (state.attachedImages.length >= 6) state.attachedImages.shift();
+    state.attachedImages.push({ name, dataUrl });
+    added += 1;
+  }
+
+  if (added > 0) {
+    renderImagePreviews();
+    if (announcePaste) {
+      showBannerNotice(msg('notice_image_pasted', { n: added }), 2400);
     }
   }
+  return added;
+}
+
+function extractClipboardImageFiles(clipboardData) {
+  if (!clipboardData) return [];
+  const out = [];
+  const seen = new Set();
+  const pushFile = (f) => {
+    if (!f || !String(f.type || '').startsWith('image/')) return;
+    const key = `${f.name || ''}:${f.size || 0}:${f.type || ''}:${f.lastModified || 0}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push(f);
+  };
+  for (const item of Array.from(clipboardData.items || [])) {
+    if (item && item.kind === 'file' && String(item.type || '').startsWith('image/')) {
+      const file = item.getAsFile?.();
+      if (file) pushFile(file);
+    }
+  }
+  for (const file of Array.from(clipboardData.files || [])) {
+    pushFile(file);
+  }
+  return out;
+}
+
+els.imageFileInput?.addEventListener('change', async (e) => {
+  await attachImageBlobs(e.target?.files || []);
   if (els.imageFileInput) els.imageFileInput.value = '';
-  renderImagePreviews();
+});
+
+async function handleChatImagePaste(e) {
+  if (!state.privacyAccepted || state.currentView !== 'chat') return;
+  if (els.userInput?.disabled) return;
+  const cd = e.clipboardData;
+  if (!cd) return;
+  const imageFiles = extractClipboardImageFiles(cd);
+  if (imageFiles.length === 0) return;
+
+  // Match desktop behavior: if clipboard has pure image (no plain text), prevent raw paste noise;
+  // if plain text is also present (e.g. rich copy), let text paste naturally while attaching image files.
+  const plainText = String(cd.getData?.('text/plain') || '');
+  if (!plainText) {
+    e.preventDefault();
+  }
+  await attachImageBlobs(imageFiles, { announcePaste: true });
+}
+
+els.userInput?.addEventListener('paste', (e) => {
+  handleChatImagePaste(e).catch(() => {});
+});
+
+document.addEventListener('paste', (e) => {
+  if (e.target === els.userInput) return;
+  const tag = String(e.target?.tagName || '').toLowerCase();
+  if (tag === 'input' || tag === 'textarea' || e.target?.isContentEditable) return;
+  handleChatImagePaste(e).catch(() => {});
 });
 function clampComposerInputHeight(heightPx) {
   const viewportH = window.innerHeight || 600;

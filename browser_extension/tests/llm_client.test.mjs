@@ -6,6 +6,7 @@ import {
   ThinkTagStreamSplitter,
   activateScholarTab,
   cancelScholarFulltext,
+  cancelScholarTabGeneration,
   clearScholarTab,
   createScholarTab,
   fetchPendingExternalRead,
@@ -609,4 +610,61 @@ test('llm_client fetchScholarLocalMedia calls /api/media/local with auth headers
   assert.equal(parsed.pathname, '/api/media/local');
   assert.equal(parsed.searchParams.get('file_uri'), fileUri);
   assert.equal(parsed.searchParams.get('mode'), 'json');
+});
+
+test('sendScholarTabMessageStream aborts mid-SSE via AbortSignal and cancelScholarTabGeneration returns structured result', async () => {
+  const settings = {
+    backend: 'scholar_navis',
+    scholarBaseUrl: 'http://127.0.0.1:48600',
+    scholarApiKey: 'stop-key',
+  };
+
+  // 1. Mid-stream AbortController abort cancels reader immediately and rejects with AbortError
+  const ac = new AbortController();
+  let readerCancelled = false;
+  const stallingStream = new ReadableStream({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode('data: {"event":"status","phase":"thinking"}\n\n'));
+    },
+    cancel() {
+      readerCancelled = true;
+    },
+  });
+  const mockStreamFetch = async () => ({
+    ok: true,
+    status: 200,
+    headers: new Headers({ 'content-type': 'text/event-stream' }),
+    body: stallingStream,
+  });
+
+  const streamPromise = sendScholarTabMessageStream(
+    settings,
+    'tab-abort',
+    { prompt: 'long run' },
+    () => {
+      ac.abort();
+    },
+    mockStreamFetch,
+    ac.signal
+  );
+
+  await assert.rejects(streamPromise, (err) => err?.name === 'AbortError');
+  assert.equal(readerCancelled, true);
+
+  // 2. Backend 'cancelled' SSE event also resolves as AbortError
+  const cancelledFetch = async () =>
+    makeSseResponse(['data: {"event":"cancelled","cancelled":true}\n\n']);
+  await assert.rejects(
+    () => sendScholarTabMessageStream(settings, 'tab-abort', { prompt: 'x' }, () => {}, cancelledFetch),
+    (err) => err?.name === 'AbortError'
+  );
+
+  // 3. cancelScholarTabGeneration returns structured object
+  const mockCancelFetch = async () => ({
+    ok: true,
+    status: 200,
+    json: async () => ({ ok: true, cancelled: true }),
+  });
+  const cancelRes = await cancelScholarTabGeneration(settings, 'tab-abort', mockCancelFetch);
+  assert.deepEqual(cancelRes, { ok: true, cancelled: true, status: 200 });
 });

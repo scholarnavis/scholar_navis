@@ -533,10 +533,38 @@ class ChatResponseFlowMixin:
             self._ext_read_active_data = None
         return self._ext_read_queue
 
+    def _should_skip_external_read_popup(self, conversation_id: str, data: dict) -> bool:
+        """若该授权请求已结算，或目标路径已被目录/文件级授权覆盖，自动放行并跳过弹窗。"""
+        from src.core import external_read_bridge
+
+        cid = str(conversation_id or "").strip()
+        req_id = str((data or {}).get("request_id") or "").strip() or None
+        if not cid:
+            return True
+        if req_id and not external_read_bridge.pending(cid, req_id):
+            return True
+        target_path = str((data or {}).get("resolved_path") or (data or {}).get("path") or "").strip()
+        if target_path:
+            existing = external_read_bridge.is_authorized(cid, target_path)
+            if existing is not None:
+                if req_id:
+                    external_read_bridge.signal(
+                        cid,
+                        True,
+                        scope=str(existing.get("scope") or external_read_bridge.SCOPE_SESSION_DIR),
+                        message=f"auto-approved by existing grant ({existing.get('decided_by') or 'session'})",
+                        request_id=req_id,
+                        decided_by=str(existing.get("decided_by") or "desktop"),
+                    )
+                return True
+        return False
+
     def _open_external_read_dialog(self, data: dict):
         conversation_id = str(self._tab_id() or "")
         if not conversation_id:
             logger.warning("external_read_request carries no conversation id; dialog skipped.")
+            return
+        if self._should_skip_external_read_popup(conversation_id, data):
             return
         queue = self._ensure_external_read_queue_state()
         req_id = str(data.get("request_id") or "").strip()
@@ -618,8 +646,11 @@ class ChatResponseFlowMixin:
 
         queue = self._ensure_external_read_queue_state()
         self._ext_read_queue_done = int(getattr(self, "_ext_read_queue_done", 0) or 0) + 1
-        if queue:
+        while queue:
             next_data = queue.popleft()
+            if self._should_skip_external_read_popup(cid, next_data):
+                self._ext_read_queue_done += 1
+                continue
             self._show_external_read_dialog(next_data, cid)
             return
 
@@ -671,6 +702,15 @@ class ChatResponseFlowMixin:
             self._throttled_render()
 
         if not self.current_ai_bubble:
+            if is_cancelled:
+                self._silent_cancel = False
+                self._awaiting_user_input = False
+                self.input_container.btn_stop.setText(tr("Stop"))
+                self.input_container.btn_stop.setEnabled(True)
+                self.input_container.btn_stop.setVisible(False)
+                self.input_container.btn_send.setVisible(True)
+                self.input_container.set_send_locked(False)
+                self._notify_bridge_turn_finished(status="interrupted")
             return
 
         self.input_container.btn_stop.setText(tr("Stop"))

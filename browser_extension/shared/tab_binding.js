@@ -451,3 +451,56 @@ export function hydrateBindingFromWebContext(
 
   return { binding: local, changed: false, needsUrlLookup: false };
 }
+
+/**
+ * Decide how to open an HTTP(S) URL clicked inside the extension side panel:
+ * - Pinned mode: open directly inside the designated/bound tab (or current active tab if unlocked),
+ *   falling back to creating a new tab only if no live bound tab exists.
+ * - Follow mode: always open in a new tab inside the current browser window.
+ */
+export function resolveHttpOpenStrategy(
+  binding,
+  { windowId = null, activeTabId = null } = {}
+) {
+  const cur = normalizeBinding(binding, DEFAULT_TAB_MODE, windowId);
+  const winId =
+    windowId != null && Number.isInteger(Number(windowId))
+      ? Number(windowId)
+      : cur.windowId != null && Number.isInteger(Number(cur.windowId))
+        ? Number(cur.windowId)
+        : null;
+
+  if (cur.mode === TAB_MODE_FOLLOW) {
+    return {
+      mode: TAB_MODE_FOLLOW,
+      action: 'create_tab',
+      tabId: null,
+      windowId: winId,
+    };
+  }
+
+  if (cur.boundTabId != null && !cur.boundTabClosed) {
+    return {
+      mode: TAB_MODE_PINNED,
+      action: 'update_tab',
+      tabId: Number(cur.boundTabId),
+      windowId: winId,
+    };
+  }
+
+  if (!cur.locked && activeTabId != null && Number.isInteger(Number(activeTabId))) {
+    return {
+      mode: TAB_MODE_PINNED,
+      action: 'update_tab',
+      tabId: Number(activeTabId),
+      windowId: winId,
+    };
+  }
+
+  return {
+    mode: TAB_MODE_PINNED,
+    action: 'create_tab',
+    tabId: null,
+    windowId: winId,
+  };
+}

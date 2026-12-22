@@ -536,8 +536,6 @@ class ConfigManager:
                                 "MiniMax-M2.5-lightning", "MiniMax-M2.7"]},
             {"id": "gemini", "name": "Google Gemini",
              "base_url": "https://generativelanguage.googleapis.com/v1beta/openai/", "model_name": "", "api_key": ""},
-            {"id": "anthropic", "name": "Anthropic", "base_url": "https://api.anthropic.com/v1", "model_name": "",
-             "api_key": ""},
             {"id": "nvidia", "name": "Nvidia Build", "base_url": "https://integrate.api.nvidia.com/v1",
              "model_name": "", "api_key": ""},
             {"id": "qwen", "name": "Alibaba Qwen", "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
@@ -576,10 +574,34 @@ class ConfigManager:
             self.logger.warning("llm_config.json format unexpected, resetting to empty list.")
             loaded_configs = []
 
-        # 处理旧版本配置兼容性迁移
+        # 处理旧版本配置兼容性迁移 & 强制清除被 NO CLAUDE 策略禁止的 Anthropic/Claude 配置
+        from src.core.claude_guard import (
+            filter_claude_models,
+            is_claude_model,
+            is_claude_provider,
+        )
+        needs_resave = False
         try:
+            cleaned_configs = []
             for cfg in loaded_configs:
+                if not isinstance(cfg, dict):
+                    continue
+                if is_claude_provider(
+                    provider_id=cfg.get("id", ""),
+                    provider_name=cfg.get("name", ""),
+                    base_url=cfg.get("base_url", ""),
+                ):
+                    needs_resave = True
+                    continue
                 cfg.pop("thinking_model_name", None)
+                if is_claude_model(cfg.get("model_name", "")):
+                    cfg["model_name"] = ""
+                    needs_resave = True
+                if isinstance(cfg.get("fetched_models"), list):
+                    filtered_models = filter_claude_models(cfg["fetched_models"])
+                    if len(filtered_models) != len(cfg["fetched_models"]):
+                        cfg["fetched_models"] = filtered_models
+                        needs_resave = True
                 if "model_params_mode" in cfg and "models_config" not in cfg:
                     m_name = cfg.get("model_name", "default")
                     cfg["models_config"] = {
@@ -588,12 +610,13 @@ class ConfigManager:
                             "params": cfg.get("model_params", [])
                         }
                     }
+                cleaned_configs.append(cfg)
+            loaded_configs = cleaned_configs
         except Exception as e:
             self.logger.error(f"Error migrating LLM configurations: {e}")
 
         # 检查并补全缺失的默认配置
         existing_ids = {c.get("id") for c in loaded_configs}
-        needs_resave = False
         missing_ids = []
 
         for i, dc in enumerate(default_config):

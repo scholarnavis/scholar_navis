@@ -11,7 +11,7 @@ Scholar Navis 是一款基于 PySide6 构建的本地化桌面科研应用，配
 1. **面向复杂生信数据库的认证态浏览器副驾**：面向菜单繁杂、表单晦涩的专业生物数据库（如 NCBI GEO/SRA、CottonGen、TAIR、Ensembl Plants、UniProt 及各类 Drupal/Tripal 门户），提供全站动态索引、Shadow DOM 聚光灯高亮引导与表单参数一键填值；并**复用浏览器自身 Cookie 登录态**，将受权限保护的数据表格、FASTA/GFF/VCF/CSV 下载文件与网页正文直接采集至本地沙盒工作区。
 2. **OA + 非 OA 机构全文同轮续跑与逐字证据门禁**：聚合 6 大文献库并由上下文预算感知的并行子 Agent 逐字筛选；当推理中途命中付费墙论文时通过同轮挂起机制暂停（不丢失工作记忆），支持桌面端弹窗或**浏览器扩展一键提交认证态 PDF / 期刊网页正文**立即唤醒续跑，所有引文均经逐字证据库严格核验。
 3. **25 个原生生信/学术工具 + 开箱即用内置 Python 沙盒与内联出图**：零延迟原生调用 NCBI 与 13 个权威生物/化学数据库；内置隔离 Python 3 沙盒与 **`matplotlib`**（`Agg`/`SVG`）、**`numpy`**、**`pandas`**、**`scipy`**、**`Biopython`**，生成的高 DPI PNG / 矢量 SVG 图表自动内联呈现在桌面端聊天气泡中并同步回浏览器扩展抽屉。
-4. **标准 MCP Server，向外赋能外部 Coding Agent**：通过标准 JSON-RPC 2.0 MCP 协议（`uv run main.py --mcp-server` 或 `POST /mcp`），将 25 个学术/生信工具、本地已关联的非 OA 论文 PDF 库、浏览器认证态采数工作区与逐字证据校验能力直接开放给 **Claude Code**、**Cursor**、**Antigravity** 等外部 AI Agent。
+4. **标准 MCP Server，向外赋能外部 Coding Agent**：通过标准 JSON-RPC 2.0 MCP 协议（`uv run main.py --mcp-server` 或 `POST /mcp`），将 25 个学术/生信工具、本地已关联的非 OA 论文 PDF 库、浏览器认证态采数工作区与逐字证据校验能力直接开放给 **Cursor**、**Antigravity**、**Windsurf** 等受许可的外部 AI Agent。
 
 ---
 
@@ -61,7 +61,7 @@ flowchart TB
     subgraph Clients["客户端与外部 Agent"]
         GUI["PySide6 桌面端 GUI\n(src/ui, src/tools)"]
         EXT["Chrome / Edge MV3 扩展\n(网页引导 / 登录态采数 / 非 OA 全文回填)"]
-        AGENTS["外部 Coding Agent\n(Claude Code / Cursor / Antigravity)"]
+        AGENTS["外部 Coding Agent\n(Cursor / Antigravity / Windsurf)"]
     end
 
     subgraph Bridges["本地桥接 API 与标准 MCP 层 (src/api/)"]
@@ -190,7 +190,7 @@ uv run main.py --api-server
 
 Scholar Navis 可通过标准 MCP（JSON-RPC 2.0）向外提供 25 个学术/生信工具、本地非 OA 全文 PDF、浏览器采数工作区与逐字证据校验：
 
-- **stdio 传输（推荐用于 Claude Code / Cursor / Antigravity —— 零 Qt 依赖，可独立或与桌面端并行运行）**：
+- **stdio 传输（推荐用于 Cursor / Antigravity / Windsurf —— 零 Qt 依赖，可独立或与桌面端并行运行）**：
 
 ```json
 {
@@ -302,11 +302,15 @@ uv run build_app.py      # Windows/macOS 生成冻结包，Linux 生成源码包
 
 ---
 
-## 开源许可
+## 许可协议（AGPL-3.0 + NO CLAUDE）
 
 Copyright (C) 2026 Scholar Navis Studio.
 
-Scholar Navis 依据 **GNU Affero General Public License v3.0（AGPL-3.0）** 发布，完整条款见 [`LICENSE`](LICENSE)。您可以自由使用、学习、修改与再分发；衍生作品须遵循相同许可证，若通过网络向用户提供本程序服务，须同时提供对应源码（Corresponding Source）。
+Scholar Navis 依据 **AGPL-3.0 + NO CLAUDE** 协议发布（借鉴 MIT + NO CLAUDE / MITNC-1.0 添加对 Claude / Anthropic 的全面排他与权利保留条款），完整条款见 [`LICENSE`](LICENSE)。
+
+> **NO CLAUDE 全面禁止声明**：严禁 **Anthropic, PBC** 及其关联方、员工、承包商，以及 **Claude** 全系列产品与模型（含 Claude、Claude Code、Claude Desktop、ClaudeBot、Claude-Web、Claude-User、Claude-SearchBot、`anthropic-ai` 等）以任何目的访问、抓取、索引、训练、微调、蒸馏、评测、基准测试、通过 API/MCP 调用或运行本软件及其衍生作品；同时本仓库已在代码层面强制拦截 Claude/Anthropic 模型、端点、爬虫与 MCP 客户端。
+
+对所有非排除方而言，您可在 AGPL-3.0 协议与本 NO CLAUDE 附加排他条款约束下自由使用、学习、修改与再分发；衍生作品须完整保留相同许可与 NO CLAUDE 排他条款，若通过网络向用户提供本程序服务，须同时提供对应源码（Corresponding Source）。
 
 本项目以桌面应用形式分发，维护者不基于此运营托管网络服务。内置的 `--api-server` 模式为本地便捷功能，并在 `GET /api/source` 处声明对应源码位置。
 

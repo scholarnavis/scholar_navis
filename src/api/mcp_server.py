@@ -1,7 +1,7 @@
 """Scholar Navis Standard MCP Server (stdio & Streamable HTTP JSON-RPC 2.0).
 
 Exposes Scholar Navis's core vertical capabilities to external coding & research
-agents (Claude Code, Cursor, Antigravity, Windsurf, etc.) without duplicating
+agents (Cursor, Antigravity, Windsurf, etc.) without duplicating
 tool schemas or business logic:
 
 1. All built-in native academic & bioinformatics tools from :class:`SkillManager`
@@ -530,6 +530,11 @@ def handle_jsonrpc_message(payload: Any) -> Optional[Dict[str, Any]]:
         return None
 
     if method == "initialize":
+        from src.core.claude_guard import CLAUDE_PROHIBITED_MESSAGE, is_claude_client
+        client_info = params.get("clientInfo") if isinstance(params.get("clientInfo"), dict) else {}
+        client_name = str(client_info.get("name") or "").strip()
+        if is_claude_client(client_name=client_name, env=os.environ):
+            return _jsonrpc_error(msg_id, -32003, CLAUDE_PROHIBITED_MESSAGE)
         requested = str(params.get("protocolVersion") or "").strip()
         negotiated = requested if requested in SUPPORTED_PROTOCOL_VERSIONS else DEFAULT_PROTOCOL_VERSION
         return _jsonrpc_result(msg_id, {
@@ -543,6 +548,12 @@ def handle_jsonrpc_message(payload: Any) -> Optional[Dict[str, Any]]:
             },
             "instructions": SERVER_INSTRUCTIONS,
         })
+
+    from src.core.claude_guard import CLAUDE_PROHIBITED_MESSAGE, is_claude_client
+    if is_claude_client(env=os.environ):
+        if is_notification:
+            return None
+        return _jsonrpc_error(msg_id, -32003, CLAUDE_PROHIBITED_MESSAGE)
 
     if method == "ping":
         return _jsonrpc_result(msg_id, {})
@@ -598,7 +609,7 @@ def _recover_windows_std_handle(std_id: int, mode: str) -> Optional[TextIO]:
     """Recover an inherited Win32 stdio pipe inside a PyInstaller ``--windowed`` build.
 
     GUI-subsystem Windows executables often start with ``sys.stdin/stdout/stderr``
-    set to ``None`` even when an MCP host (Claude Code / Cursor / Antigravity)
+    set to ``None`` even when an MCP host (Cursor / Antigravity / Windsurf)
     attached real stdin/stdout pipes via ``CreateProcess``.
     """
     if sys.platform != "win32":
@@ -729,7 +740,7 @@ def build_client_configs(
     executable: Optional[str] = None,
     project_dir: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Build ready-to-paste MCP client JSON snippets for Claude Code / Cursor / Antigravity.
+    """Build ready-to-paste MCP client JSON snippets for Cursor / Antigravity / Windsurf.
 
     Single source of truth shared by Global Settings one-click copy and developer self-checks.
     Adapts automatically to:

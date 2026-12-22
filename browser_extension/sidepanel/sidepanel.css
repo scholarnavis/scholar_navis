@@ -1450,6 +1450,38 @@ body {
   text-decoration: underline;
 }
 
+.msg-markdown a.navis-http-link {
+  color: var(--primary);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+  word-break: break-word;
+}
+
+.msg-markdown a.navis-http-link:hover {
+  color: var(--primary-hover);
+}
+
+.msg-markdown a.md-code-link {
+  text-decoration: none;
+}
+
+.msg-markdown a.md-code-link:hover code {
+  text-decoration: underline;
+  border-color: var(--primary);
+}
+
+a.cited-chip.navis-http-link {
+  text-decoration: none;
+  cursor: pointer;
+}
+
+a.cited-chip.navis-http-link:hover {
+  border-color: var(--primary);
+  color: var(--primary);
+  text-decoration: underline;
+}
+
 .msg-markdown .md-table {
   width: 100%;
   border-collapse: collapse;

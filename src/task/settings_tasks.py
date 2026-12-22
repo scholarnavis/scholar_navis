@@ -12,6 +12,22 @@ class FetchModelsTask(BackgroundTask):
         api_key = self.kwargs.get("api_key", "")
         provider_id = self.kwargs.get("provider_id", "")
 
+        from src.core.claude_guard import (
+            ClaudeProhibitedError,
+            assert_not_claude_llm,
+            filter_claude_models,
+        )
+        try:
+            assert_not_claude_llm(base_url=base_url, provider_id=provider_id)
+        except ClaudeProhibitedError as exc:
+            self.send_log("ERROR", str(exc))
+            return {
+                "success": False,
+                "models": [],
+                "msg": str(exc),
+                "failure": {"kind": "forbidden", "status": 403, "detail": str(exc)},
+            }
+
         self.update_progress(20, "Connecting to API endpoint...")
 
         from src.core.gemini_impl import (
@@ -69,7 +85,7 @@ class FetchModelsTask(BackgroundTask):
                 res.raise_for_status()
                 data = res.json()
 
-            models = sorted([m['id'] for m in data.get('data', [])])
+            models = filter_claude_models(sorted([m['id'] for m in data.get('data', [])]))
             if not models:
                 raise ValueError("API returned an empty model list.")
 
@@ -96,6 +112,21 @@ class TestApiTask(BackgroundTask):
         custom_params = self.kwargs.get("custom_params", {})
         provider_id = self.kwargs.get("provider_id", "")
         generation_params = self.kwargs.get("generation_params")
+
+        from src.core.claude_guard import ClaudeProhibitedError, assert_not_claude_llm
+        try:
+            assert_not_claude_llm(
+                model_name=model_name,
+                base_url=base_url,
+                provider_id=provider_id,
+            )
+        except ClaudeProhibitedError as exc:
+            self.send_log("ERROR", str(exc))
+            return {
+                "success": False,
+                "msg": str(exc),
+                "failure": {"kind": "forbidden", "status": 403, "detail": str(exc)},
+            }
 
         self.send_log("INFO", f"Testing connectivity for model: {model_name}")
         self.update_progress(30, f"Sending test prompt to {model_name}...")

@@ -193,7 +193,7 @@ def _evidence_round_notice(paragraphs: List[str],
     )
 # 单条工具结果字符上限与工具 token 预算不再写死：按主模型上下文窗口
 # 动态推导（见 AgentRuntime.__init__ 与 token_estimator.derive_context_budgets），
-# 使 GPT/Claude/Gemini/DeepSeek/Qwen/本地小模型等各按自身容量治理。
+# 使 GPT/Gemini/DeepSeek/Qwen/本地小模型等各按自身容量治理。
 _MAX_REASONING_CHARS = 4000
 #: 思考链展示截断标记：真流式路径与非流式回退路径共用同一文案，保证两条路径
 #: 的 Reasoning 面板观感一致。
@@ -935,7 +935,7 @@ class AgentRuntime:
         self._tool_cache_lock = threading.Lock()
         # 按主模型上下文窗口动态推导治理预算：litellm 自带的模型元数据
         # （model_cost，含 max_input_tokens）优先，内置家族表兜底，使
-        # DeepSeek(1M) / GPT / Claude / Gemini / Qwen / 本地小模型各按
+        # DeepSeek(1M) / GPT / Gemini / Qwen / 本地小模型各按
         # 自身容量执行截断与淘汰，而非套用固定阈值。
         # 窗口来源：用户声明（provider 配置 context_window）→ 运行时实测（能力表）
         # → 静态推断（litellm/家族表）→ 保守默认；合成点见 src.core.model_capabilities。

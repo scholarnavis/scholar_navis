@@ -677,9 +677,10 @@ class ChatGenerationTask(BackgroundTask):
 
         if all_external_files:
             self.send_log("INFO", f"Loading {len(all_external_files)} attached file(s) into memory context...")
-            self._emit_token(
-                f"<div class='status-msg' style='color:#05B8CC; margin-bottom:4px;'>📄 Loading {len(all_external_files)} attached file(s) into memory...</div>\n\n")
-            time.sleep(0.05)
+            if current_external_files:
+                self._emit_token(
+                    f"<div class='status-msg' style='color:#05B8CC; margin-bottom:4px;'>📄 Loading {len(current_external_files)} attached file(s) into memory...</div>\n\n")
+                time.sleep(0.05)
 
             for info in all_external_files:
                 if self.is_cancelled(): break
@@ -1594,6 +1595,14 @@ class ChatGenerationTask(BackgroundTask):
         from src.core import external_read_bridge
 
         req_data = dict(request or {})
+        resolved_path = str(req_data.get("resolved_path") or req_data.get("path") or "").strip()
+        existing = external_read_bridge.is_authorized(self.conversation_id, resolved_path) if resolved_path else None
+        if existing is not None:
+            return (
+                True,
+                str(existing.get("scope") or external_read_bridge.SCOPE_SESSION_DIR),
+                f"reused existing grant ({existing.get('decided_by') or 'session'})",
+            )
         request_id = str(req_data.get("request_id") or "").strip() or f"er_{uuid.uuid4().hex[:12]}"
         req_data["request_id"] = request_id
         handle = external_read_bridge.begin(

@@ -16,7 +16,7 @@ if len(sys.argv) >= 3 and sys.argv[1] == "--run-python-sandbox":
     runpy.run_path(_script_path, run_name="__main__")
     sys.exit(0)
 
-# Headless standard MCP Server (stdio JSON-RPC 2.0 for Claude Code / Cursor / Antigravity).
+# Headless standard MCP Server (stdio JSON-RPC 2.0 for Cursor / Antigravity / Windsurf).
 # Runs without loading Qt or acquiring the GUI single-instance lock.
 # Supports both source runs (python main.py --mcp-server) and PyInstaller frozen bundles
 # (ScholarNavis.exe --mcp-server / Scholar Navis --mcp-server).

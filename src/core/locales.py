@@ -501,7 +501,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         " GitHub": " GitHub",
         " Licenses": " 许可证",
         " Data Providers": " 数据提供方",
-        "Licensed under AGPL-3.0 | © {year} {company}": "基于 AGPL-3.0 授权 | © {year} {company}",
+        "Licensed under AGPL-3.0 + NO CLAUDE | © {year} {company}":
+            "基于 AGPL-3.0 + NO CLAUDE 授权 | © {year} {company}",
         "Third-party components are listed under Licenses, including the optional R runtime and its plotting packages.":
             "第三方组件列于“许可证”中，包括可选的 R 运行时及其绘图包。",
         "Click {n} more time(s) to open developer mode": "再点击 {n} 次可打开开发者模式",
@@ -852,10 +853,20 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "New Tab": "新建标签页",
         "Close Tab": "关闭标签页",
         "Rename Tab": "重命名标签页",
+        "Lock Tab": "锁定标签页",
+        "Unlock Tab": "解锁标签页",
+        "Locked": "已锁定",
+        "Tab locked. Unlock it before deleting.": "标签页已锁定，删除前请先解锁。",
+        "Tab unlocked.": "标签页已解锁。",
+        "This tab is locked. Unlock it first before closing.": "该标签页已锁定，请先解锁后再关闭。",
+        "All tabs are locked. Unlock a tab before deleting.": "所有标签页均已锁定，请先解锁后再删除。",
         "Delete All Tabs": "删除所有标签页",
         "Delete all {n} chat tab(s) and clear their conversation history? A fresh empty tab will be created. This action cannot be undone.":
             "确定要删除全部 {n} 个对话标签页并清空其聊天记录吗？删除后将重置为一个全新的空白标签页，此操作无法撤销。",
+        "Delete {n} unlocked chat tab(s) and keep {m} locked tab(s)? This action cannot be undone.":
+            "确定要删除 {n} 个未锁定的对话标签页并保留 {m} 个已锁定标签页吗？此操作无法撤销。",
         "Deleted all {n} tab(s).": "已删除全部 {n} 个标签页。",
+        "Deleted {n} unlocked tab(s); kept {m} locked tab(s).": "已删除 {n} 个未锁定标签页，保留了 {m} 个已锁定标签页。",
         "Found {tabs} conversation(s) with {n} message(s).\n{note}\n\nThey will be opened as new conversations. Continue?":
             "找到 {tabs} 个对话、共 {n} 条消息。\n{note}\n\n将把它们作为新的对话打开。是否继续？",
         "Opening {tabs} conversation(s)...": "正在打开 {tabs} 个对话…",
@@ -1279,8 +1290,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
             "Rscript 路径，例如 C:\\\\Program Files\\\\R\\\\R-4.3.1\\\\bin\\\\Rscript.exe",
         # ================= 开发者：LiteLLM 模型表视图 =================
         "LiteLLM Model Configuration": "LiteLLM 模型配置",
-        "Search models, e.g. gpt-4o / claude / deepseek":
-            "搜索模型，例如 gpt-4o / claude / deepseek",
+        "Search models, e.g. gpt-4o / gemini / deepseek":
+            "搜索模型，例如 gpt-4o / gemini / deepseek",
         "Search a model above to inspect its metadata.":
             "在上方搜索模型以查看它的元数据。",
         "No metadata for '{name}' in the current table.":
@@ -1427,14 +1438,17 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "requests (it may be a specialized, preview, or single-turn-only model).\n\n"
         "How to fix:\n"
         "1. Open Global Settings > LLM and switch to a standard chat model "
-        "(e.g., Gemini Pro/Flash, GPT, Claude, DeepSeek);\n"
+        "(e.g., Gemini Pro/Flash, GPT, DeepSeek, Qwen);\n"
         "2. Start a new conversation and resend your question.\n\n"
         "{provider_block}":
             "当前所选模型不支持多轮对话或系统提示词对话模式（它可能是专用模型、内部预览模型或仅支持单轮补全的模型）。\n\n"
             "解决方法：\n"
-            "1. 打开「全局设置 > LLM」，切换为标准对话模型（如 Gemini Pro/Flash、GPT、Claude、DeepSeek 等）；\n"
+            "1. 打开「全局设置 > LLM」，切换为标准对话模型（如 Gemini Pro/Flash、GPT、DeepSeek、Qwen 等）；\n"
             "2. 新建对话后重新发送问题。\n\n"
             "{provider_block}",
+        "Claude / Anthropic Prohibited": "已禁止使用 Claude / Anthropic",
+        "Claude and Anthropic models, endpoints, and clients are strictly prohibited by the Scholar Navis NO CLAUDE license and policy.":
+            "根据 Scholar Navis 的 NO CLAUDE 许可协议与代码级限制策略，严禁使用任何 Claude / Anthropic 模型、接口端点或客户端。",
         "The selected model or endpoint rejected the tool/function-calling parameters "
         "sent by the agent.\n\n"
         "How to fix:\n"
@@ -1806,8 +1820,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "Guide complex bio-database forms, capture cookie-protected tables/datasets into your workspace, and query NCBI + 13 life-science databases natively.":
             "高亮引导复杂生信数据库表单、复用浏览器登录态采数进工作区，并零延迟原生调用 NCBI 与 13 个生物/化学数据库。",
         "Built-In Python Sandbox & Standard MCP Server:": "内置 Python 沙盒出图与标准 MCP 服务：",
-        "Analyze data and render inline matplotlib PNG/SVG figures out of the box, or expose your tools and local PDF library to Claude Code / Cursor / Antigravity via MCP.":
-            "开箱内置 matplotlib 沙盒分析并在聊天气泡内联展示 PNG/SVG 图表；同时通过标准 MCP 协议赋能 Claude Code / Cursor / Antigravity。",
+        "Analyze data and render inline matplotlib PNG/SVG figures out of the box, or expose your tools and local PDF library to Cursor / Antigravity / Windsurf via MCP.":
+            "开箱内置 matplotlib 沙盒分析并在聊天气泡内联展示 PNG/SVG 图表；同时通过标准 MCP 协议赋能 Cursor / Antigravity / Windsurf。",
         "Important AI Usage Disclaimer": "重要 AI 使用免责声明",
         "Accuracy & Hallucinations:": "准确性与幻觉风险：",
         "AI-generated content may contain inaccuracies or hallucinations, even with authoritative database tools and verbatim evidence verification.":
@@ -1836,8 +1850,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "MCP Server:": "MCP 服务配置：",
         "Copy Stdio Config": "复制 Stdio 配置",
         "Copy HTTP Config": "复制 HTTP 配置",
-        "Copy zero-Qt stdio MCP JSON config for Claude Code / Cursor / Antigravity":
-            "复制适用于 Claude Code / Cursor / Antigravity 的零 Qt stdio MCP 配置 JSON",
+        "Copy zero-Qt stdio MCP JSON config for Cursor / Antigravity / Windsurf":
+            "复制适用于 Cursor / Antigravity / Windsurf 的零 Qt stdio MCP 配置 JSON",
         "Copy Streamable HTTP (/mcp) JSON config using the host, port, and key above":
             "使用上方主机、端口与访问密钥复制 Streamable HTTP (/mcp) 配置 JSON",
         "Expose 25+ bio/literature tools, linked non-OA PDFs, browser workspace & verbatim evidence gate to external AI agents via MCP.":

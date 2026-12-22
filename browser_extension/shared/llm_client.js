@@ -1,5 +1,7 @@
 // Unified LLM & Scholar Navis Tab Sync Client (Streaming + Non-Streaming)
 
+import { assertNotClaudeConfig, filterClaudeModels } from './claude_guard.js';
+
 export const DEFAULT_LLM_SETTINGS = {
   backend: 'scholar_navis', // 'scholar_navis' | 'openai' | 'gemini'
   tabMode: 'pinned', // 'pinned' (default) | 'follow'
@@ -126,10 +128,21 @@ export class ThinkTagStreamSplitter {
   }
 }
 
-async function consumeSseStream(res, onPayload) {
+function makeAbortError() {
+  const err = new Error('Generation aborted by user');
+  err.name = 'AbortError';
+  return err;
+}
+
+async function consumeSseStream(res, onPayload, signal = undefined) {
+  if (signal?.aborted) {
+    throw makeAbortError();
+  }
   if (!res.body || typeof res.body.getReader !== 'function') {
     const raw = await res.text();
+    if (signal?.aborted) throw makeAbortError();
     for (const line of raw.split(/\r?\n/)) {
+      if (signal?.aborted) throw makeAbortError();
       const trimmed = line.trim();
       if (!trimmed.startsWith('data:')) continue;
       const dataStr = trimmed.slice(5).trim();
@@ -146,35 +159,60 @@ async function consumeSseStream(res, onPayload) {
   const reader = res.body.getReader();
   const decoder = new TextDecoder('utf-8');
   let buffer = '';
-
-  while (true) {
-    const { value, done } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-    let nlIdx;
-    while ((nlIdx = buffer.indexOf('\n')) !== -1) {
-      const line = buffer.slice(0, nlIdx).trim();
-      buffer = buffer.slice(nlIdx + 1);
-      if (!line.startsWith('data:')) continue;
-      const dataStr = line.slice(5).trim();
-      if (!dataStr || dataStr === '[DONE]') continue;
-      try {
-        await onPayload(JSON.parse(dataStr));
-      } catch {
-        // ignore keepalive or malformed JSON line
-      }
+  const onAbort = () => {
+    reader.cancel().catch(() => {});
+  };
+  if (signal) {
+    if (signal.aborted) {
+      onAbort();
+      throw makeAbortError();
     }
+    signal.addEventListener('abort', onAbort, { once: true });
   }
 
-  const tail = (buffer + decoder.decode()).trim();
-  if (tail.startsWith('data:')) {
-    const dataStr = tail.slice(5).trim();
-    if (dataStr && dataStr !== '[DONE]') {
-      try {
-        await onPayload(JSON.parse(dataStr));
-      } catch {
-        // ignore
+  try {
+    while (true) {
+      if (signal?.aborted) throw makeAbortError();
+      const { value, done } = await reader.read();
+      if (signal?.aborted) throw makeAbortError();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let nlIdx;
+      while ((nlIdx = buffer.indexOf('\n')) !== -1) {
+        if (signal?.aborted) throw makeAbortError();
+        const line = buffer.slice(0, nlIdx).trim();
+        buffer = buffer.slice(nlIdx + 1);
+        if (!line.startsWith('data:')) continue;
+        const dataStr = line.slice(5).trim();
+        if (!dataStr || dataStr === '[DONE]') continue;
+        try {
+          await onPayload(JSON.parse(dataStr));
+        } catch {
+          // ignore keepalive or malformed JSON line
+        }
       }
+    }
+
+    if (signal?.aborted) throw makeAbortError();
+    const tail = (buffer + decoder.decode()).trim();
+    if (tail.startsWith('data:')) {
+      const dataStr = tail.slice(5).trim();
+      if (dataStr && dataStr !== '[DONE]') {
+        try {
+          await onPayload(JSON.parse(dataStr));
+        } catch {
+          // ignore
+        }
+      }
+    }
+  } finally {
+    if (signal) {
+      signal.removeEventListener('abort', onAbort);
+    }
+    try {
+      reader.releaseLock();
+    } catch {
+      // ignore
     }
   }
 }
@@ -190,6 +228,7 @@ function isEventStreamResponse(res) {
 
 export async function testBackendConnection(settings, fetchImpl = fetch) {
   const cfg = { ...DEFAULT_LLM_SETTINGS, ...settings };
+  assertNotClaudeConfig(cfg);
 
   if (cfg.backend === 'scholar_navis') {
     const base = trimSlash(cfg.scholarBaseUrl);
@@ -230,7 +269,9 @@ export async function testBackendConnection(settings, fetchImpl = fetch) {
       throw new Error(`OpenAI 端点连接失败 (${res.status}): ${await readErrorBody(res)}`);
     }
     const data = await res.json().catch(() => ({}));
-    const models = Array.isArray(data?.data) ? data.data.map((m) => m.id).filter(Boolean) : [];
+    const models = filterClaudeModels(
+      Array.isArray(data?.data) ? data.data.map((m) => m.id).filter(Boolean) : []
+    );
     return {
       ok: true,
       backend: 'openai',
@@ -541,11 +582,30 @@ export async function sendScholarTabMessage(
 export async function cancelScholarTabGeneration(settings, tabId, fetchImpl = fetch) {
   const cfg = { ...DEFAULT_LLM_SETTINGS, ...settings };
   const base = trimSlash(cfg.scholarBaseUrl);
-  const res = await fetchImpl(`${base}/api/chat/tabs/${encodeURIComponent(tabId)}/cancel`, {
-    method: 'POST',
-    headers: buildScholarHeaders(cfg, true),
-  });
-  return res.ok;
+  const controller = typeof AbortController === 'function' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), 5000) : null;
+  try {
+    const res = await fetchImpl(`${base}/api/chat/tabs/${encodeURIComponent(tabId)}/cancel`, {
+      method: 'POST',
+      headers: buildScholarHeaders(cfg, true),
+      signal: controller?.signal,
+    });
+    let data = null;
+    try {
+      data = await res.json();
+    } catch {
+      data = null;
+    }
+    return {
+      ok: Boolean(res.ok),
+      cancelled: Boolean(data?.cancelled ?? res.ok),
+      status: res.status || 0,
+    };
+  } catch (err) {
+    return { ok: false, cancelled: false, error: err?.message || String(err) };
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 export async function sendScholarTabMessageStream(
@@ -586,24 +646,35 @@ export async function sendScholarTabMessageStream(
 
   let finalResult = null;
   let streamError = null;
-  await consumeSseStream(res, (ev) => {
-    if (!ev || typeof ev !== 'object') return;
-    if (ev.event === 'status') {
-      onChunk({ type: 'status', phase: ev.phase || 'thinking', detail: ev.detail || '' });
-    } else if (ev.event === 'clear_status') {
-      onChunk({ type: 'clear_status' });
-    } else if (ev.event === 'delta') {
-      onChunk({
-        type: 'delta',
-        reasoning: ev.reasoning || '',
-        content: ev.content || '',
-      });
-    } else if (ev.event === 'done') {
-      finalResult = ev.result || null;
-    } else if (ev.event === 'error') {
-      streamError = ev.error || 'Scholar Navis 生成失败';
-    }
-  });
+  let streamCancelled = false;
+  await consumeSseStream(
+    res,
+    (ev) => {
+      if (!ev || typeof ev !== 'object') return;
+      if (ev.event === 'status') {
+        onChunk({ type: 'status', phase: ev.phase || 'thinking', detail: ev.detail || '' });
+      } else if (ev.event === 'clear_status') {
+        onChunk({ type: 'clear_status' });
+      } else if (ev.event === 'delta') {
+        onChunk({
+          type: 'delta',
+          reasoning: ev.reasoning || '',
+          content: ev.content || '',
+        });
+      } else if (ev.event === 'done') {
+        finalResult = ev.result || null;
+      } else if (ev.event === 'cancelled') {
+        streamCancelled = true;
+      } else if (ev.event === 'error') {
+        streamError = ev.error || 'Scholar Navis 生成失败';
+      }
+    },
+    signal
+  );
+
+  if (streamCancelled || signal?.aborted) {
+    throw makeAbortError();
+  }
 
   if (streamError) {
     throw new Error(streamError);
@@ -668,6 +739,7 @@ export async function requestChatCompletionStream(
   fetchImpl = fetch
 ) {
   const cfg = { ...DEFAULT_LLM_SETTINGS, ...settings };
+  assertNotClaudeConfig(cfg);
   const temperature = options.temperature ?? cfg.temperature ?? 0.2;
   const splitter = new ThinkTagStreamSplitter();
 
@@ -713,17 +785,21 @@ export async function requestChatCompletionStream(
     }
 
     let fullContent = '';
-    await consumeSseStream(res, (ev) => {
-      const delta = ev?.choices?.[0]?.delta || {};
-      const r = delta.reasoning_content || delta.reasoning || '';
-      const c = delta.content || '';
-      if (!r && !c) return;
-      const out = splitter.feedChunk(r, c);
-      if (out.content) fullContent += out.content;
-      if (out.reasoning || out.content) {
-        onChunk({ type: 'delta', reasoning: out.reasoning, content: out.content });
-      }
-    });
+    await consumeSseStream(
+      res,
+      (ev) => {
+        const delta = ev?.choices?.[0]?.delta || {};
+        const r = delta.reasoning_content || delta.reasoning || '';
+        const c = delta.content || '';
+        if (!r && !c) return;
+        const out = splitter.feedChunk(r, c);
+        if (out.content) fullContent += out.content;
+        if (out.reasoning || out.content) {
+          onChunk({ type: 'delta', reasoning: out.reasoning, content: out.content });
+        }
+      },
+      options.signal
+    );
     const tail = splitter.flush();
     if (tail.content) fullContent += tail.content;
     if (tail.reasoning || tail.content) {
@@ -771,17 +847,21 @@ export async function requestChatCompletionStream(
     }
 
     let fullContent = '';
-    await consumeSseStream(res, (ev) => {
-      const delta = ev?.choices?.[0]?.delta || {};
-      const r = delta.reasoning_content || delta.reasoning || '';
-      const c = delta.content || '';
-      if (!r && !c) return;
-      const out = splitter.feedChunk(r, c);
-      if (out.content) fullContent += out.content;
-      if (out.reasoning || out.content) {
-        onChunk({ type: 'delta', reasoning: out.reasoning, content: out.content });
-      }
-    });
+    await consumeSseStream(
+      res,
+      (ev) => {
+        const delta = ev?.choices?.[0]?.delta || {};
+        const r = delta.reasoning_content || delta.reasoning || '';
+        const c = delta.content || '';
+        if (!r && !c) return;
+        const out = splitter.feedChunk(r, c);
+        if (out.content) fullContent += out.content;
+        if (out.reasoning || out.content) {
+          onChunk({ type: 'delta', reasoning: out.reasoning, content: out.content });
+        }
+      },
+      options.signal
+    );
     const tail = splitter.flush();
     if (tail.content) fullContent += tail.content;
     if (tail.reasoning || tail.content) {
@@ -833,20 +913,24 @@ export async function requestChatCompletionStream(
     }
 
     let fullText = '';
-    await consumeSseStream(res, (ev) => {
-      const parts = ev?.candidates?.[0]?.content?.parts || [];
-      let r = '';
-      let c = '';
-      for (const p of parts) {
-        if (typeof p?.text !== 'string' || !p.text) continue;
-        if (p.thought) r += p.text;
-        else c += p.text;
-      }
-      if (c) fullText += c;
-      if (r || c) {
-        onChunk({ type: 'delta', reasoning: r, content: c });
-      }
-    });
+    await consumeSseStream(
+      res,
+      (ev) => {
+        const parts = ev?.candidates?.[0]?.content?.parts || [];
+        let r = '';
+        let c = '';
+        for (const p of parts) {
+          if (typeof p?.text !== 'string' || !p.text) continue;
+          if (p.thought) r += p.text;
+          else c += p.text;
+        }
+        if (c) fullText += c;
+        if (r || c) {
+          onChunk({ type: 'delta', reasoning: r, content: c });
+        }
+      },
+      options.signal
+    );
     if (!fullText.trim()) throw new Error('Gemini API 返回为空');
     return fullText;
   }
@@ -856,6 +940,7 @@ export async function requestChatCompletionStream(
 
 export async function requestChatCompletion(settings, messages, options = {}, fetchImpl = fetch) {
   const cfg = { ...DEFAULT_LLM_SETTINGS, ...settings };
+  assertNotClaudeConfig(cfg);
   const temperature = options.temperature ?? cfg.temperature ?? 0.2;
 
   if (cfg.backend === 'scholar_navis') {

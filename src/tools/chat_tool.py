@@ -97,6 +97,7 @@ class ChatTool(BaseTool):
         self._tab_bar.sig_close_requested.connect(self.close_tab)
         self._tab_bar.sig_close_all_requested.connect(self._on_close_all_tabs_requested)
         self._tab_bar.sig_renamed.connect(self.rename_tab)
+        self._tab_bar.sig_toggle_lock_requested.connect(self.toggle_tab_locked)
         layout.addWidget(self._tab_bar, 0)
 
         self._stack = QStackedWidget(self.widget)
@@ -168,9 +169,10 @@ class ChatTool(BaseTool):
         for entry in entries:
             # 唯一化也要覆盖"恢复"：老版本或手工改过的清单里可能已经存在重名
             name = self._unique_tab_name(entry["name"])
-            self._tabs.append({"id": entry["id"], "name": name,
+            locked = bool(entry.get("locked"))
+            self._tabs.append({"id": entry["id"], "name": name, "locked": locked,
                                "conv": None, "messages": None})
-            self._tab_bar.add_tab_item(entry["id"], name)
+            self._tab_bar.add_tab_item(entry["id"], name, locked=locked)
 
         if not self._tabs:
             # 全新用户：至少有一个标签页，界面永远不处于"没有标签页"的状态
@@ -204,11 +206,42 @@ class ChatTool(BaseTool):
         tab = self._find(str(tab_id or ""))
         return tab["name"] if tab else None
 
+    def is_tab_locked(self, tab_id: str) -> bool:
+        """返回指定标签页是否处于锁定状态。"""
+        tab = self._find(str(tab_id or ""))
+        return bool(tab.get("locked")) if tab else False
+
+    def set_tab_locked(self, tab_id: str, locked: bool, *, silent: bool = False) -> bool:
+        """设置标签页锁定状态并持久化；返回设置后的锁定状态。"""
+        tab = self._find(str(tab_id or ""))
+        if tab is None:
+            return False
+        new_state = bool(locked)
+        if bool(tab.get("locked")) == new_state:
+            if self._tab_bar is not None:
+                self._tab_bar.set_locked(tab["id"], new_state)
+            return new_state
+        tab["locked"] = new_state
+        if self._tab_bar is not None:
+            self._tab_bar.set_locked(tab["id"], new_state)
+        self._save_manifest()
+        logger.info("Set chat tab %s locked=%s.", tab["id"], new_state)
+        if not silent:
+            ToastManager().show(
+                tr("Tab locked. Unlock it before deleting.") if new_state else tr("Tab unlocked."),
+                "info",
+            )
+        return new_state
+
+    def toggle_tab_locked(self, tab_id: str) -> bool:
+        """切换标签页锁定状态。"""
+        return self.set_tab_locked(tab_id, not self.is_tab_locked(tab_id))
+
     # ------------------------------------------------------------------ #
     #  标签页操作
     # ------------------------------------------------------------------ #
     def add_tab(self, name=None, messages=None, activate: bool = True,
-                tab_id: Optional[str] = None, tags=None) -> str:
+                tab_id: Optional[str] = None, tags=None, locked: bool = False) -> str:
         """新建标签页并（默认）激活；返回标签页 id。
 
         :param messages: 非空时表示该标签页自带历史（导入 / 恢复场景），
@@ -217,12 +250,15 @@ class ChatTool(BaseTool):
             （见 :meth:`_unique_tab_name`），因此新建 / 导入都拿不到重名标签。
         :param tags: 对话标签（导入的归档可能自带）。一个标签下可以放多个对话，
             一段对话也可以挂多个标签；存储由 :mod:`src.core.chat_session` 负责。
+        :param locked: 是否为锁定状态（锁定后禁止关闭/删除，直至手动解锁）。
         """
         tab_id = tab_id or chat_session.new_tab_id()
         display = self._unique_tab_name(name)
+        is_locked = bool(locked)
         tab = {
             "id": tab_id,
             "name": display,
+            "locked": is_locked,
             "conv": None,
             # 注意：空列表与"无自带历史"语义不同（前者是导入的空对话），统一收敛为 None
             "messages": list(messages) if messages else None,
@@ -230,7 +266,7 @@ class ChatTool(BaseTool):
         }
         self._tabs.append(tab)
         if self._tab_bar is not None:
-            self._tab_bar.add_tab_item(tab_id, display)
+            self._tab_bar.add_tab_item(tab_id, display, locked=is_locked)
         if tab["messages"]:
             # 自带历史的标签页（导入）立刻落盘：用户完全可能不激活它就直接退出，
             # 只留在内存里等于白丢一份刚导入的对话。
@@ -256,20 +292,25 @@ class ChatTool(BaseTool):
             self._tab_bar.set_active(tab_id)
         self._save_manifest()
 
-    def close_tab(self, tab_id: str):
+    def close_tab(self, tab_id: str) -> bool:
         """关闭标签页：终止其生成、释放控件、**丢弃**其磁盘快照。
 
-        最后一个标签页不真正移除 —— "一个标签页都没有"的界面没有任何可用操作
-        （没有输入框、没有加号的落点语义），用户此刻要的其实是"清空这一页"，
-        因此退化为 :meth:`_reset_last_tab`：聊天记录、对话标签与自定义名称一并
-        回到初始状态，标签页 id 保持不变。
+        已锁定的标签页不允许关闭或清空（包括仅剩最后一个标签页的情况），必须先解锁。
+        最后一个未锁定标签页不真正移除 —— 退化为 :meth:`_reset_last_tab`。
         """
         tab = self._find(tab_id)
         if tab is None:
-            return
+            return False
+        if tab.get("locked"):
+            ToastManager().show(
+                tr("This tab is locked. Unlock it first before closing."),
+                "warning",
+            )
+            logger.info("Blocked closing locked chat tab %s.", tab_id)
+            return False
         if len(self._tabs) <= 1:
             self._reset_last_tab(tab)
-            return
+            return True
 
         index = self._tabs.index(tab)
         self._tabs.remove(tab)
@@ -296,60 +337,104 @@ class ChatTool(BaseTool):
             self.activate_tab(nxt["id"])
         self._save_manifest()
         logger.info("Closed chat tab %s (%d tab(s) remaining).", tab_id, len(self._tabs))
+        return True
 
     def _on_close_all_tabs_requested(self):
-        """右键菜单「删除所有标签页」入口：二次确认后批量清空全部标签页。"""
+        """右键菜单「删除所有标签页」入口：二次确认后批量清空全部未锁定标签页。"""
         self.close_all_tabs(confirm=True)
 
-    def close_all_tabs(self, *, confirm: bool = False) -> int:
-        """一键删除所有标签页并重置为一个全新空白默认标签页；返回清理的标签页数。
+    def _dispose_tab_widget(self, tab: Dict[str, Any]) -> None:
+        tid = tab["id"]
+        if tab in self._tabs:
+            self._tabs.remove(tab)
+        conv = tab.get("conv")
+        if conv is not None:
+            try:
+                conv.shutdown()
+            except Exception as e:
+                logger.error("Failed to shut down chat tab %s during close-all: %s", tid, e)
+            widget = conv.get_ui_widget()
+            if widget is not None and self._stack is not None:
+                self._stack.removeWidget(widget)
+                widget.setParent(None)
+                widget.deleteLater()
+        chat_session.clear_tab(tid)
+        if self._tab_bar is not None:
+            self._tab_bar.remove_tab_item(tid)
 
-        与关闭最后一个标签页保持同一不变量：界面永远保留 1 个干净的默认标签页，
-        其余标签页的后台生成会被终止、控件释放、磁盘快照与标签关系一并清除。
+    def close_all_tabs(self, *, confirm: bool = False) -> int:
+        """一键删除所有未锁定标签页；返回清理的标签页数。
+
+        * 若全部标签页均已锁定：拒绝删除并提示；
+        * 若存在部分已锁定标签页：仅删除未锁定标签页，所有已锁定标签页保持原样；
+        * 若无已锁定标签页：与关闭最后一个标签页保持同一不变量，重置为 1 个全新空白默认标签页。
         """
         total = len(self._tabs)
         if total == 0:
+            return 0
+
+        locked_tabs = [t for t in self._tabs if t.get("locked")]
+        unlocked_tabs = [t for t in self._tabs if not t.get("locked")]
+
+        if not unlocked_tabs:
+            ToastManager().show(
+                tr("All tabs are locked. Unlock a tab before deleting."),
+                "warning",
+            )
+            logger.info("Blocked close-all: all %d chat tab(s) are locked.", total)
             return 0
 
         if confirm:
             from PySide6.QtWidgets import QDialog
             from src.ui.components.dialogs.common import StandardDialog
 
+            if locked_tabs:
+                msg = tr(
+                    "Delete {n} unlocked chat tab(s) and keep {m} locked tab(s)? "
+                    "This action cannot be undone."
+                ).format(n=len(unlocked_tabs), m=len(locked_tabs))
+            else:
+                msg = tr(
+                    "Delete all {n} chat tab(s) and clear their conversation history? "
+                    "A fresh empty tab will be created. This action cannot be undone."
+                ).format(n=total)
+
             dlg = StandardDialog(
                 parent=self.widget,
                 title=tr("Delete All Tabs"),
-                message=tr(
-                    "Delete all {n} chat tab(s) and clear their conversation history? "
-                    "A fresh empty tab will be created. This action cannot be undone."
-                ).format(n=total),
+                message=msg,
                 show_cancel=True,
                 width=440,
             )
             if dlg.exec() != QDialog.Accepted:
                 return 0
 
-        # 保留当前活动标签页（若无则取首个）作为最终复位槽，其余标签页彻底关闭并清理。
+        if locked_tabs:
+            deleted = len(unlocked_tabs)
+            active_removed = any(t["id"] == self._active_id for t in unlocked_tabs)
+            for tab in list(unlocked_tabs):
+                self._dispose_tab_widget(tab)
+            if active_removed or self._find(self._active_id) is None:
+                self._active_id = None
+                self.activate_tab(self._tabs[0]["id"])
+            else:
+                self._save_manifest()
+            ToastManager().show(
+                tr("Deleted {n} unlocked tab(s); kept {m} locked tab(s).").format(
+                    n=deleted, m=len(locked_tabs)
+                ),
+                "success",
+            )
+            logger.info("Deleted %d unlocked chat tab(s); kept %d locked tab(s).",
+                        deleted, len(locked_tabs))
+            return deleted
+
+        # 全部未锁定：保留当前活动标签页（若无则取首个）作为最终复位槽，其余标签页彻底关闭并清理。
         keeper = self._find(self._active_id) or self._tabs[0]
         to_remove = [t for t in list(self._tabs) if t is not keeper]
 
         for tab in to_remove:
-            tid = tab["id"]
-            if tab in self._tabs:
-                self._tabs.remove(tab)
-            conv = tab.get("conv")
-            if conv is not None:
-                try:
-                    conv.shutdown()
-                except Exception as e:
-                    logger.error("Failed to shut down chat tab %s during close-all: %s", tid, e)
-                widget = conv.get_ui_widget()
-                if widget is not None and self._stack is not None:
-                    self._stack.removeWidget(widget)
-                    widget.setParent(None)
-                    widget.deleteLater()
-            chat_session.clear_tab(tid)
-            if self._tab_bar is not None:
-                self._tab_bar.remove_tab_item(tid)
+            self._dispose_tab_widget(tab)
 
         # 复位最后一个保留标签页，保证历史、引用、书签、标签、名称全部回到全新初始态。
         self._reset_last_tab(keeper)
@@ -587,6 +672,7 @@ class ChatTool(BaseTool):
             item = {
                 "id": tab["id"],
                 "name": tab["name"],
+                "locked": bool(tab.get("locked")),
                 "tags": tab.get("tags") or chat_session.load_tab_tags(tab["id"]),
                 "messages": self._tab_messages(tab),
             }
@@ -619,7 +705,8 @@ class ChatTool(BaseTool):
             if not messages:
                 continue
             tab_id = self.add_tab(name=raw.get("name"), messages=messages,
-                                  activate=False, tags=raw.get("tags"))
+                                  activate=False, tags=raw.get("tags"),
+                                  locked=bool(raw.get("locked")))
             tab_entry = self._find(tab_id)
             effective_name = (tab_entry or {}).get("name") or raw.get("name") or ""
             if include_workspace_files and raw.get("workspace_files_entries"):

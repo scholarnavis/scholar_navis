@@ -176,6 +176,12 @@ class GuiChatBridge:
         if token == "[START_LLM_NETWORK]":
             stream_q.put({"event": "status", "phase": "connecting"})
             return
+        if "class='status-msg'" in stripped or 'class="status-msg"' in stripped:
+            import re as _re
+            clean_detail = _re.sub(r"<[^>]+>", "", stripped).strip()
+            if clean_detail:
+                stream_q.put({"event": "status", "phase": "loading", "detail": clean_detail})
+            return
 
         if splitter is not None:
             reasoning, content = splitter.feed(token)
@@ -513,8 +519,9 @@ class GuiChatBridge:
     def cancel_generation_in_gui_tab(self, tab_id: str) -> bool:
         """Request cancellation of an in-flight generation in a live GUI tab."""
         try:
-            from src.core import fulltext_bridge
+            from src.core import external_read_bridge, fulltext_bridge
             fulltext_bridge.cancel_conversation(tab_id, message="generation cancelled via API")
+            external_read_bridge.cancel_conversation(tab_id, message="generation cancelled via API")
         except Exception:
             pass
 
