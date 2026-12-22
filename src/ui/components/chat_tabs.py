@@ -258,11 +258,15 @@ class ChatTabItem(QWidget):
             self.sig_close_requested.emit(self.tab_id)
             event.accept()
             return
-        elif event.button() == Qt.RightButton:
-            self.sig_context_menu.emit(self.tab_id, self.mapToGlobal(event.position().toPoint()))
-            event.accept()
-            return
         super().mousePressEvent(event)
+
+    def contextMenuEvent(self, event):
+        # 必须在 contextMenuEvent 而非 mousePressEvent 中弹出右键菜单：
+        # 若在 mousePressEvent 中同步调用 menu.exec()，菜单关闭后未消费的
+        # QContextMenuEvent / 右键释放会落到当前光标下方的聊天气泡，导致
+        # 锁定/解锁等菜单项执行完毕后又弹出气泡右键菜单。
+        event.accept()
+        self.sig_context_menu.emit(self.tab_id, event.globalPos())
 
     def mouseDoubleClickEvent(self, event):
         if event.button() == Qt.LeftButton:

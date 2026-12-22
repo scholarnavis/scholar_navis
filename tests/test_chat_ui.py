@@ -396,6 +396,46 @@ class TestTabLockUIAndContainer(unittest.TestCase):
         self.assertFalse(item._btn_close.isHidden())
         bar.deleteLater()
 
+    def test_tab_context_menu_uses_context_menu_event_not_mouse_press(self):
+        from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
+        from PySide6.QtGui import QContextMenuEvent, QMouseEvent
+
+        bar = ChatTabBar()
+        bar.add_tab_item("t1", "Alpha", locked=False)
+        item = bar._items["t1"]
+        # Disconnect real modal QMenu so the test runs non-blocking
+        item.sig_context_menu.disconnect(bar._show_context_menu)
+
+        seen = []
+        item.sig_context_menu.connect(lambda tid, pos: seen.append((tid, pos)))
+
+        # Right-button press must NOT open the context menu synchronously
+        # (doing so leaks the pending QContextMenuEvent to the chat bubble below).
+        press = QMouseEvent(
+            QEvent.Type.MouseButtonPress,
+            QPointF(8, 8),
+            QPointF(108, 108),
+            Qt.RightButton,
+            Qt.RightButton,
+            Qt.NoModifier,
+        )
+        item.mousePressEvent(press)
+        self.assertEqual(seen, [])
+
+        # Standard contextMenuEvent must accept the event and emit sig_context_menu
+        ctx = QContextMenuEvent(
+            QContextMenuEvent.Reason.Mouse,
+            QPoint(8, 8),
+            QPoint(108, 108),
+        )
+        ctx.ignore()
+        item.contextMenuEvent(ctx)
+        self.assertTrue(ctx.isAccepted())
+        self.assertEqual(len(seen), 1)
+        self.assertEqual(seen[0][0], "t1")
+        self.assertEqual(seen[0][1], QPoint(108, 108))
+        bar.deleteLater()
+
     def test_chat_tool_lock_blocks_close_and_persists_across_restart_and_archive(self):
         from src.tools.chat_tool import ChatTool
 
