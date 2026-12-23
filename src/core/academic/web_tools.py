@@ -38,6 +38,34 @@ def fetch_webpage_content(url: str, timeout: int = 15,
                 {"status": "error", "message": "Security Error: Probing internal network IPs is forbidden."})
     except Exception:
         pass
+
+    # 若启用了 DeepSeek 原生网页搜索与抓取，优先调用 POST /v1/tools/fetch 获取干净 Markdown，
+    # 失败时无缝回退到本地 HTTP + BeautifulSoup 抓取。
+    try:
+        from src.core.deepseek_tools import deepseek_web_fetch, is_deepseek_web_search_enabled
+        if is_deepseek_web_search_enabled():
+            ds_fetched = deepseek_web_fetch(url, timeout=max(float(timeout), 20.0))
+            if ds_fetched and ds_fetched.get("content"):
+                text_content = ds_fetched["content"]
+                raw_chars = len(text_content)
+                truncated = raw_chars > max_chars
+                if truncated:
+                    text_content = text_content[:max_chars] + "\n...[Content truncated]"
+                return json.dumps(
+                    {
+                        "status": "success",
+                        "source": "deepseek_fetch",
+                        "url": url,
+                        "title": ds_fetched.get("title") or "",
+                        "content": text_content,
+                        "truncated": truncated,
+                        "chars": raw_chars,
+                    },
+                    ensure_ascii=False,
+                )
+    except Exception as ds_exc:
+        logger.debug("DeepSeek Fetch API fallback to direct HTTP for '%s': %s", url, ds_exc)
+
     try:
         res = mcp_request("GET", url, timeout=timeout)
         res.raise_for_status()
@@ -72,6 +100,20 @@ def search_web(query: str, engine: Literal["duckduckgo", "google", "bing", "baid
                max_results: int = 3) -> str:
     logger.info(f"Task: Web Search ({engine}) | Query: '{query}'")
     try:
+        # 若启用了 DeepSeek 原生网页搜索，优先调用 POST /v1/tools/search；
+        # 失败或返回空列表时回退到传统搜索引擎。
+        try:
+            from src.core.deepseek_tools import deepseek_web_search, is_deepseek_web_search_enabled
+            if is_deepseek_web_search_enabled():
+                ds_results = deepseek_web_search(query, count=max(1, min(int(max_results or 5), 50)))
+                if ds_results:
+                    return json.dumps(
+                        {"status": "success", "source": "deepseek_search", "results": ds_results[:max_results]},
+                        ensure_ascii=False,
+                    )
+        except Exception as ds_exc:
+            logger.debug("DeepSeek Search API fallback to '%s': %s", engine, ds_exc)
+
         headers = {
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
             "Accept-Language": "en-US,en;q=0.9,zh-CN;q=0.8,zh;q=0.7"

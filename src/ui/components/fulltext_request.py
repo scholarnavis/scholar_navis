@@ -59,7 +59,11 @@ def _has_text_layer(path: str) -> bool:
         from src.core.pdf_text import probe_pdf
 
         _doi, head = probe_pdf(path)
-        return bool(str(head or "").strip())
+        if str(head or "").strip():
+            return True
+        # 若本地无文本层但已启用 DeepSeek OCR，放行扫描版 PDF 交由云端 OCR 识别。
+        from src.core.deepseek_tools import get_deepseek_ocr_mode
+        return bool(get_deepseek_ocr_mode())
     except Exception as e:
         logger.debug("Text-layer probe unavailable for %s: %s", path, e)
         return True

@@ -14,6 +14,10 @@ from PySide6.QtWidgets import (QCheckBox, QFrame, QFormLayout, QGroupBox, QHBoxL
                                QLabel, QLineEdit, QPushButton, QVBoxLayout, QWidget)
 
 from src.core.gemini_impl import (
+    DEEPSEEK_OCR_MODE_OPTIONS,
+    DEEPSEEK_REASONING_EFFORT_OPTIONS,
+    DEEPSEEK_RESPONSE_FORMAT_OPTIONS,
+    DEEPSEEK_THINKING_OPTIONS,
     IMAGE_ASPECT_RATIO_OPTIONS,
     IMAGE_SIZE_OPTIONS,
     INCLUDE_THOUGHTS_OPTIONS,
@@ -22,6 +26,7 @@ from src.core.gemini_impl import (
     VIDEO_ASPECT_RATIO_OPTIONS,
     VIDEO_DURATION_OPTIONS,
     VIDEO_RESOLUTION_OPTIONS,
+    is_deepseek_endpoint,
     is_native_gemini_endpoint,
     sanitize_generation_params,
 )
@@ -101,10 +106,24 @@ class LlmSectionMixin:
             pid = self._get_active_llm_id() if hasattr(self, "combo_llm_preset") else ""
         return is_native_gemini_endpoint(base_url, pid)
 
+    def _is_current_llm_deepseek(self, conf=None) -> bool:
+        if isinstance(conf, dict):
+            base_url = str(conf.get("base_url") or "")
+            pid = str(conf.get("id") or "")
+        else:
+            base_url = self.input_llm_url.text().strip() if hasattr(self, "input_llm_url") else ""
+            pid = self._get_active_llm_id() if hasattr(self, "combo_llm_preset") else ""
+        if is_native_gemini_endpoint(base_url, pid):
+            return False
+        return is_deepseek_endpoint(base_url, pid)
+
     def _update_gemini_params_visibility(self, conf=None):
         panel = getattr(self, "gemini_params_widget", None)
         if panel is not None:
             panel.setVisible(self._is_current_llm_gemini(conf))
+        ds_panel = getattr(self, "deepseek_params_widget", None)
+        if ds_panel is not None:
+            ds_panel.setVisible(self._is_current_llm_deepseek(conf))
 
     @staticmethod
     def _populate_option_combo(combo: BaseComboBox, options) -> None:
@@ -403,6 +422,100 @@ class LlmSectionMixin:
         self.gemini_params_widget.setVisible(False)
         layout.addRow(self.gemini_params_widget)
 
+        # DeepSeek 原生专属参数面板：仅当选中 DeepSeek 官方端点时显示。
+        self.deepseek_params_widget = QWidget()
+        ds_outer = QVBoxLayout(self.deepseek_params_widget)
+        ds_outer.setContentsMargins(0, 6, 0, 0)
+        ds_outer.setSpacing(6)
+        ds_outer.addWidget(QFrame(frameShape=QFrame.HLine, frameShadow=QFrame.Sunken))
+
+        self.lbl_deepseek_params_title = QLabel(tr("DeepSeek Native Parameters"))
+        self.lbl_deepseek_params_title.setStyleSheet(
+            f"color: {ThemeManager().color('accent')}; font-weight: {strong_weight_css()};")
+        ds_outer.addWidget(self.lbl_deepseek_params_title)
+
+        ds_form = QFormLayout()
+        ds_form.setContentsMargins(0, 0, 0, 0)
+        ds_form.setLabelAlignment(Qt.AlignRight)
+
+        self.combo_deepseek_thinking = BaseComboBox()
+        self._populate_option_combo(self.combo_deepseek_thinking, DEEPSEEK_THINKING_OPTIONS)
+        self.combo_deepseek_thinking.setToolTip(tr(
+            "Toggle DeepSeek thinking mode (extra_body.thinking.type).\n"
+            "Auto leaves control to the selected model (e.g. deepseek-reasoner vs deepseek-chat)."))
+
+        self.combo_deepseek_reasoning_effort = BaseComboBox()
+        self._populate_option_combo(
+            self.combo_deepseek_reasoning_effort, DEEPSEEK_REASONING_EFFORT_OPTIONS
+        )
+        self.combo_deepseek_reasoning_effort.setToolTip(tr(
+            "Reasoning effort level for DeepSeek thinking models (none / low / high / max).\n"
+            "Use 'none' to disable thinking, 'high' for general research, 'max' for deepest reasoning."))
+
+        self.combo_deepseek_include_thoughts = BaseComboBox()
+        self._populate_option_combo(self.combo_deepseek_include_thoughts, INCLUDE_THOUGHTS_OPTIONS)
+        self.combo_deepseek_include_thoughts.setToolTip(tr(
+            "Whether to display DeepSeek reasoning_content in the thinking panel."))
+
+        ds_think_row = QHBoxLayout()
+        ds_think_row.setContentsMargins(0, 0, 0, 0)
+        ds_think_row.addWidget(QLabel(tr("Mode:")))
+        ds_think_row.addWidget(self.combo_deepseek_thinking, stretch=1)
+        ds_think_row.addWidget(QLabel(tr("Effort:")))
+        ds_think_row.addWidget(self.combo_deepseek_reasoning_effort, stretch=1)
+        ds_think_row.addWidget(QLabel(tr("Thoughts:")))
+        ds_think_row.addWidget(self.combo_deepseek_include_thoughts, stretch=1)
+        ds_form.addRow(tr("Thinking:"), ds_think_row)
+
+        self.input_deepseek_freq_penalty = QLineEdit()
+        self.input_deepseek_freq_penalty.setPlaceholderText(tr("Auto"))
+        self.input_deepseek_freq_penalty.setToolTip(tr(
+            "Frequency penalty (-2.0 to 2.0). Positive values reduce repetition.\n"
+            "Leave empty for the model default."))
+
+        self.input_deepseek_pres_penalty = QLineEdit()
+        self.input_deepseek_pres_penalty.setPlaceholderText(tr("Auto"))
+        self.input_deepseek_pres_penalty.setToolTip(tr(
+            "Presence penalty (-2.0 to 2.0). Positive values encourage introducing new topics.\n"
+            "Leave empty for the model default."))
+
+        self.combo_deepseek_response_format = BaseComboBox()
+        self._populate_option_combo(self.combo_deepseek_response_format, DEEPSEEK_RESPONSE_FORMAT_OPTIONS)
+        self.combo_deepseek_response_format.setToolTip(tr(
+            "Output format for non-tool DeepSeek completions (Text or JSON Object)."))
+
+        ds_pen_row = QHBoxLayout()
+        ds_pen_row.setContentsMargins(0, 0, 0, 0)
+        ds_pen_row.addWidget(QLabel(tr("Freq Penalty:")))
+        ds_pen_row.addWidget(self.input_deepseek_freq_penalty, stretch=1)
+        ds_pen_row.addWidget(QLabel(tr("Pres Penalty:")))
+        ds_pen_row.addWidget(self.input_deepseek_pres_penalty, stretch=1)
+        ds_pen_row.addWidget(QLabel(tr("Format:")))
+        ds_pen_row.addWidget(self.combo_deepseek_response_format, stretch=1)
+        ds_form.addRow(tr("Penalties & Output:"), ds_pen_row)
+
+        self.chk_deepseek_web_search = QCheckBox(tr("DeepSeek Web Search & Fetch"))
+        self.chk_deepseek_web_search.setToolTip(tr(
+            "Prefer DeepSeek official Search & Fetch APIs (/v1/tools/search & /v1/tools/fetch)\n"
+            "for web search and Markdown page fetching, with automatic local fallback."))
+
+        self.combo_deepseek_ocr_mode = BaseComboBox()
+        self._populate_option_combo(self.combo_deepseek_ocr_mode, DEEPSEEK_OCR_MODE_OPTIONS)
+        self.combo_deepseek_ocr_mode.setToolTip(tr(
+            "Use DeepSeek official OCR API (/v1/tools/ocr) for scanned PDFs or complex layouts.\n"
+            "Text Recognition activates on scanned PDFs; Rich Layout parses tables & formulas page-by-page."))
+
+        ds_tools_row = QHBoxLayout()
+        ds_tools_row.setContentsMargins(0, 0, 0, 0)
+        ds_tools_row.addWidget(self.chk_deepseek_web_search)
+        ds_tools_row.addWidget(QLabel(tr("OCR:")))
+        ds_tools_row.addWidget(self.combo_deepseek_ocr_mode, stretch=1)
+        ds_form.addRow(tr("DeepSeek Tools:"), ds_tools_row)
+
+        ds_outer.addLayout(ds_form)
+        self.deepseek_params_widget.setVisible(False)
+        layout.addRow(self.deepseek_params_widget)
+
         self.layout.addWidget(group)
 
         self.combo_llm_preset.currentIndexChanged.connect(self._on_llm_preset_changed)
@@ -437,6 +550,20 @@ class LlmSectionMixin:
         self.combo_gemini_video_res.currentIndexChanged.connect(
             lambda _idx: self._sync_llm_data_debounced())
         self.combo_gemini_video_dur.currentIndexChanged.connect(
+            lambda _idx: self._sync_llm_data_debounced())
+        self.combo_deepseek_thinking.currentIndexChanged.connect(
+            lambda _idx: self._sync_llm_data_debounced())
+        self.combo_deepseek_reasoning_effort.currentIndexChanged.connect(
+            lambda _idx: self._sync_llm_data_debounced())
+        self.combo_deepseek_include_thoughts.currentIndexChanged.connect(
+            lambda _idx: self._sync_llm_data_debounced())
+        self.input_deepseek_freq_penalty.textChanged.connect(self._sync_llm_data_debounced)
+        self.input_deepseek_pres_penalty.textChanged.connect(self._sync_llm_data_debounced)
+        self.combo_deepseek_response_format.currentIndexChanged.connect(
+            lambda _idx: self._sync_llm_data_debounced())
+        self.chk_deepseek_web_search.toggled.connect(
+            lambda _checked: self._sync_llm_data_debounced())
+        self.combo_deepseek_ocr_mode.currentIndexChanged.connect(
             lambda _idx: self._sync_llm_data_debounced())
 
         active_id = self.config.user_settings.get("active_llm_id", "openai")
@@ -500,7 +627,12 @@ class LlmSectionMixin:
         self.input_llm_max_output.setText(str(out_val) if out_val else "")
 
         is_gemini = self._is_current_llm_gemini(conf)
-        gen_params = sanitize_generation_params(conf.get("generation_params"), include_gemini=True)
+        is_deepseek = self._is_current_llm_deepseek(conf)
+        gen_params = sanitize_generation_params(
+            conf.get("generation_params"),
+            include_gemini=True,
+            include_deepseek=True,
+        )
         temp_val = gen_params.get("temperature")
         top_p_val = gen_params.get("top_p")
         self.input_llm_temperature.setText("" if temp_val is None else str(temp_val))
@@ -512,6 +644,15 @@ class LlmSectionMixin:
         self.input_gemini_top_k.setText("" if top_k_val is None else str(top_k_val))
         self.chk_gemini_google_search.setChecked(bool(gen_params.get("google_search_grounding", False)))
 
+        freq_val = gen_params.get("frequency_penalty")
+        pres_val = gen_params.get("presence_penalty")
+        self.input_deepseek_freq_penalty.blockSignals(True)
+        self.input_deepseek_pres_penalty.blockSignals(True)
+        self.chk_deepseek_web_search.blockSignals(True)
+        self.input_deepseek_freq_penalty.setText("" if freq_val is None else str(freq_val))
+        self.input_deepseek_pres_penalty.setText("" if pres_val is None else str(pres_val))
+        self.chk_deepseek_web_search.setChecked(bool(gen_params.get("deepseek_web_search", False)))
+
         self.input_llm_name.blockSignals(False)
         self.input_llm_url.blockSignals(False)
         self.input_llm_key.blockSignals(False)
@@ -522,6 +663,9 @@ class LlmSectionMixin:
         self.input_gemini_thinking_budget.blockSignals(False)
         self.input_gemini_top_k.blockSignals(False)
         self.chk_gemini_google_search.blockSignals(False)
+        self.input_deepseek_freq_penalty.blockSignals(False)
+        self.input_deepseek_pres_penalty.blockSignals(False)
+        self.chk_deepseek_web_search.blockSignals(False)
 
         self._set_combo_data(self.combo_gemini_thinking_level, gen_params.get("thinking_level") or "medium")
         self._set_combo_data(self.combo_gemini_include_thoughts, gen_params.get("include_thoughts"))
@@ -532,7 +676,16 @@ class LlmSectionMixin:
         self._set_combo_data(self.combo_gemini_video_res, gen_params.get("video_resolution"))
         self._set_combo_data(self.combo_gemini_video_dur, gen_params.get("video_duration"))
 
+        self._set_combo_data(self.combo_deepseek_thinking, gen_params.get("deepseek_thinking"))
+        self._set_combo_data(
+            self.combo_deepseek_reasoning_effort, gen_params.get("deepseek_reasoning_effort")
+        )
+        self._set_combo_data(self.combo_deepseek_include_thoughts, gen_params.get("deepseek_include_thoughts"))
+        self._set_combo_data(self.combo_deepseek_response_format, gen_params.get("deepseek_response_format"))
+        self._set_combo_data(self.combo_deepseek_ocr_mode, gen_params.get("deepseek_ocr_mode"))
+
         self.gemini_params_widget.setVisible(is_gemini)
+        self.deepseek_params_widget.setVisible(is_deepseek)
 
         self.combo_vision_mode.blockSignals(True)
         mode_idx = self.combo_vision_mode.findData(str(conf.get("vision_mode") or ""))
@@ -768,8 +921,9 @@ class LlmSectionMixin:
         else:
             conf.pop("vision_mode", None)
 
-        # 通用 + Gemini 原生生成参数：非空键保留，全空则删除 generation_params。
+        # 通用 + Gemini / DeepSeek 原生生成参数：非空键保留，全空则删除 generation_params。
         is_gemini = self._is_current_llm_gemini(conf)
+        is_deepseek = self._is_current_llm_deepseek(conf)
         raw_gen = {
             "temperature": self.input_llm_temperature.text(),
             "top_p": self.input_llm_top_p.text(),
@@ -784,8 +938,20 @@ class LlmSectionMixin:
             "video_aspect_ratio": self.combo_gemini_video_ratio.currentData(),
             "video_resolution": self.combo_gemini_video_res.currentData(),
             "video_duration": self.combo_gemini_video_dur.currentData(),
+            "deepseek_thinking": self.combo_deepseek_thinking.currentData(),
+            "deepseek_reasoning_effort": self.combo_deepseek_reasoning_effort.currentData(),
+            "deepseek_include_thoughts": self.combo_deepseek_include_thoughts.currentData(),
+            "frequency_penalty": self.input_deepseek_freq_penalty.text(),
+            "presence_penalty": self.input_deepseek_pres_penalty.text(),
+            "deepseek_response_format": self.combo_deepseek_response_format.currentData(),
+            "deepseek_web_search": self.chk_deepseek_web_search.isChecked(),
+            "deepseek_ocr_mode": self.combo_deepseek_ocr_mode.currentData(),
         }
-        sanitized_gen = sanitize_generation_params(raw_gen, include_gemini=is_gemini)
+        sanitized_gen = sanitize_generation_params(
+            raw_gen,
+            include_gemini=is_gemini,
+            include_deepseek=is_deepseek,
+        )
         if sanitized_gen:
             conf["generation_params"] = sanitized_gen
         else:

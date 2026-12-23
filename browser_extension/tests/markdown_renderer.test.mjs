@@ -22,6 +22,16 @@ function createMockDocument() {
     remove(...names) {
       for (const n of names) this.set.delete(n);
     }
+    toggle(name, force) {
+      if (force === undefined) {
+        if (this.set.has(name)) this.set.delete(name);
+        else this.set.add(name);
+      } else if (force) {
+        this.set.add(name);
+      } else {
+        this.set.delete(name);
+      }
+    }
     contains(n) {
       return this.set.has(n);
     }
@@ -86,6 +96,9 @@ function createMockDocument() {
     }
     addEventListener(type, fn) {
       (this.listeners[type] ||= []).push(fn);
+    }
+    dispatchEvent(evt) {
+      for (const fn of this.listeners[evt?.type] || []) fn(evt);
     }
     queryAll(pred) {
       const out = [];
@@ -513,4 +526,91 @@ test('renders HTTP links (HTML <a>, bare URLs, www, backtick URLs, Markdown) wit
     "<div class='status-msg' style='color:#05B8CC;'>📄 Loading 1 attached file(s) into memory...</div>\n\nActual reply."
   );
   assert.equal(cleaned, 'Actual reply.');
+});
+
+test('decodes <ask_user> and <deep_plan> base64 markers into interactive cards and hides incomplete streaming tags', () => {
+  const doc = createMockDocument();
+  const root = doc.createElement('div');
+  const askPayload = {
+    question: '你刚才把文件放到哪里了？',
+    context: '这决定下一步解析哪个数据源。',
+    options: ['已下载到本地电脑', '已上传到存储桶'],
+    allow_custom: true,
+  };
+  const askB64 = Buffer.from(JSON.stringify(askPayload), 'utf8').toString('base64');
+  const askMarker = `<ask_user data="${askB64}"></ask_user>`;
+
+  const planPayload = {
+    query: '分析拟南芥基因表型',
+    sub_tasks: [
+      { query: '子调查 1：花药表达模式', rationale: '定位组织特异性' },
+      { query: '子调查 2：敲除突变体表型', rationale: '确认雄性不育机制' },
+    ],
+  };
+  const planB64 = Buffer.from(JSON.stringify(planPayload), 'utf8').toString('base64');
+  const planMarker = `<deep_plan data="${planB64}"></deep_plan>`;
+
+  const submitted = [];
+  const planActions = [];
+  renderMarkdownSafe(
+    root,
+    `${askMarker}\n\n${planMarker}\n\n<ask_user data="eyJxdWVzdGlvbiI6`,
+    {
+      doc,
+      lang: 'zh',
+      onAskUserSubmit: (ans) => submitted.push(ans),
+      onDeepPlanAction: (act, pl) => planActions.push([act, pl.subTasks.length]),
+    }
+  );
+
+  // Never leaks raw base64
+  assert.ok(!root.textContent.includes('eyJxdWVzdGlvbiI6'));
+  assert.ok(!root.textContent.includes(askB64));
+  assert.ok(!root.textContent.includes(planB64));
+
+  const askCards = root.querySelectorAll('.md-ask-user-card');
+  assert.equal(askCards.length, 1);
+  assert.ok(askCards[0].querySelector('.md-ask-user-title')?.textContent.includes('你刚才把文件放到哪里了？'));
+  const optBtns = askCards[0].querySelectorAll('.md-ask-user-option');
+  assert.equal(optBtns.length, 2);
+  // Select option 1 & submit
+  optBtns[0].dispatchEvent({ type: 'click' });
+  askCards[0].querySelector('.md-ask-user-submit').dispatchEvent({ type: 'click' });
+  assert.deepEqual(submitted, ['已下载到本地电脑']);
+
+  const planCards = root.querySelectorAll('.md-deep-plan-card');
+  assert.equal(planCards.length, 1);
+  assert.equal(planCards[0].querySelectorAll('.md-deep-plan-subq').length, 2);
+  planCards[0].querySelector('.md-deep-plan-confirm').dispatchEvent({ type: 'click' });
+  assert.deepEqual(planActions, [['confirm', 2]]);
+
+  // cleanSyncedText also converts both markers into readable text without raw base64
+  const plain = cleanSyncedText(`${askMarker}\n${planMarker}`);
+  assert.ok(plain.includes('你刚才把文件放到哪里了？'));
+  assert.ok(plain.includes('子调查 1：花药表达模式'));
+  assert.ok(!plain.includes(askB64));
+  assert.ok(!plain.includes(planB64));
+});
+
+test('renders <think> blocks as collapsible scrollable panels while cleanSyncedText strips them for copy', () => {
+  const doc = createMockDocument();
+  const root = doc.createElement('div');
+  const raw = '<think>Step 1: check WRKY33.\nStep 2: verify DOI.</think>\n\nFinal answer text.';
+  renderMarkdownSafe(root, raw, { doc, lang: 'zh' });
+
+  const panels = root.querySelectorAll('.md-think-panel');
+  assert.equal(panels.length, 1);
+  assert.equal(panels[0].querySelector('.md-think-summary')?.textContent, '思考过程');
+  assert.ok(panels[0].querySelector('.md-think-body')?.textContent.includes('Step 1: check WRKY33.'));
+  assert.ok(root.textContent.includes('Final answer text.'));
+
+  // Streaming unclosed <think> renders expanded
+  const streamRoot = doc.createElement('div');
+  renderMarkdownSafe(streamRoot, '<think>Still reasoning...', { doc, lang: 'zh' });
+  const openPanel = streamRoot.querySelector('.md-think-panel');
+  assert.ok(openPanel);
+  assert.equal(openPanel.open, true);
+
+  // Plain-text cleaner still strips <think> blocks for clipboard copy
+  assert.equal(cleanSyncedText(raw), 'Final answer text.');
 });

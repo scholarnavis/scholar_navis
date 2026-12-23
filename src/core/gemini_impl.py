@@ -78,6 +78,20 @@ def is_native_gemini_endpoint(base_url: str = "", provider_id: str = "") -> bool
     return str(provider_id or "").strip().lower() == "gemini"
 
 
+def is_deepseek_endpoint(base_url: str = "", provider_id: str = "") -> bool:
+    """Return True when the provider targets DeepSeek's official API."""
+    raw = str(base_url or "").strip().lower()
+    if raw:
+        try:
+            host = (urlsplit(raw).hostname or "").lower()
+        except ValueError:
+            host = ""
+        if host == "api.deepseek.com" or host.endswith(".deepseek.com") or "api.deepseek.com" in raw:
+            return True
+        return False
+    return str(provider_id or "").strip().lower() == "deepseek"
+
+
 def normalize_gemini_base_url(base_url: str = "") -> str:
     """Strip ``/v1beta/openai/`` etc. to the clean API root."""
     url = str(base_url or "").strip().rstrip("/")
@@ -165,6 +179,31 @@ VIDEO_DURATION_OPTIONS: Tuple[Tuple[str, str], ...] = (
     ("8s", "8"),
 )
 
+DEEPSEEK_THINKING_OPTIONS: Tuple[Tuple[str, str], ...] = (
+    ("Auto (Model Default)", ""),
+    ("Enabled (Thinking)", "enabled"),
+    ("Disabled (Fast)", "disabled"),
+)
+
+DEEPSEEK_REASONING_EFFORT_OPTIONS: Tuple[Tuple[str, str], ...] = (
+    ("Auto (Model Default)", ""),
+    ("None (Off)", "none"),
+    ("Low", "low"),
+    ("High (Recommended)", "high"),
+    ("Max (Deepest)", "max"),
+)
+
+DEEPSEEK_RESPONSE_FORMAT_OPTIONS: Tuple[Tuple[str, str], ...] = (
+    ("Auto (Text)", ""),
+    ("JSON Object", "json_object"),
+)
+
+DEEPSEEK_OCR_MODE_OPTIONS: Tuple[Tuple[str, str], ...] = (
+    ("Disabled (Local Parser Only)", ""),
+    ("Text Recognition (Scanned PDF / Docs)", "text_recognition"),
+    ("Rich Layout (Tables & Formulas)", "rich_layout_recognition"),
+)
+
 GENERAL_PARAM_KEYS = ("temperature", "top_p")
 
 GEMINI_PARAM_KEYS = (
@@ -181,7 +220,18 @@ GEMINI_PARAM_KEYS = (
     "video_duration",
 )
 
-ALL_GENERATION_PARAM_KEYS = GENERAL_PARAM_KEYS + GEMINI_PARAM_KEYS
+DEEPSEEK_PARAM_KEYS = (
+    "deepseek_thinking",
+    "deepseek_reasoning_effort",
+    "deepseek_include_thoughts",
+    "frequency_penalty",
+    "presence_penalty",
+    "deepseek_response_format",
+    "deepseek_web_search",
+    "deepseek_ocr_mode",
+)
+
+ALL_GENERATION_PARAM_KEYS = GENERAL_PARAM_KEYS + GEMINI_PARAM_KEYS + DEEPSEEK_PARAM_KEYS
 
 
 def parse_optional_float(text: Any, *, min_val: float = 0.0, max_val: float = 2.0) -> Optional[float]:
@@ -224,7 +274,12 @@ def parse_optional_positive_int(text: Any) -> Optional[int]:
     return val if val > 0 else None
 
 
-def sanitize_generation_params(raw: Optional[Dict[str, Any]], *, include_gemini: bool = True) -> Dict[str, Any]:
+def sanitize_generation_params(
+    raw: Optional[Dict[str, Any]],
+    *,
+    include_gemini: bool = True,
+    include_deepseek: bool = True,
+) -> Dict[str, Any]:
     """Normalize a ``generation_params`` dict to JSON-safe, non-empty values."""
     if not isinstance(raw, dict):
         return {}
@@ -238,51 +293,81 @@ def sanitize_generation_params(raw: Optional[Dict[str, Any]], *, include_gemini:
     if top_p is not None and top_p > 0.0:
         out["top_p"] = top_p
 
-    if not include_gemini:
-        return out
+    if include_gemini:
+        t_level = str(raw.get("thinking_level") or "").strip().lower()
+        if t_level in {"auto", "minimal", "low", "medium", "high", "xhigh"}:
+            out["thinking_level"] = t_level
 
-    t_level = str(raw.get("thinking_level") or "").strip().lower()
-    if t_level in {"auto", "minimal", "low", "medium", "high", "xhigh"}:
-        out["thinking_level"] = t_level
+        t_budget = parse_optional_nonneg_int(raw.get("thinking_budget"))
+        if t_budget is not None:
+            out["thinking_budget"] = t_budget
 
-    t_budget = parse_optional_nonneg_int(raw.get("thinking_budget"))
-    if t_budget is not None:
-        out["thinking_budget"] = t_budget
+        inc_thoughts = str(raw.get("include_thoughts") or "").strip().lower()
+        if inc_thoughts in {"true", "false"}:
+            out["include_thoughts"] = inc_thoughts
 
-    inc_thoughts = str(raw.get("include_thoughts") or "").strip().lower()
-    if inc_thoughts in {"true", "false"}:
-        out["include_thoughts"] = inc_thoughts
+        top_k = parse_optional_positive_int(raw.get("top_k"))
+        if top_k is not None:
+            out["top_k"] = top_k
 
-    top_k = parse_optional_positive_int(raw.get("top_k"))
-    if top_k is not None:
-        out["top_k"] = top_k
+        m_res = str(raw.get("media_resolution") or "").strip().lower()
+        if m_res in {"low", "medium", "high"}:
+            out["media_resolution"] = m_res
 
-    m_res = str(raw.get("media_resolution") or "").strip().lower()
-    if m_res in {"low", "medium", "high"}:
-        out["media_resolution"] = m_res
+        if bool(raw.get("google_search_grounding", False)):
+            out["google_search_grounding"] = True
 
-    if bool(raw.get("google_search_grounding", False)):
-        out["google_search_grounding"] = True
+        img_ratio = str(raw.get("image_aspect_ratio") or "").strip()
+        if img_ratio in {"1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3", "21:9"}:
+            out["image_aspect_ratio"] = img_ratio
 
-    img_ratio = str(raw.get("image_aspect_ratio") or "").strip()
-    if img_ratio in {"1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3", "21:9"}:
-        out["image_aspect_ratio"] = img_ratio
+        img_size = str(raw.get("image_size") or "").strip().upper()
+        if img_size in {"1K", "2K", "4K"}:
+            out["image_size"] = img_size
 
-    img_size = str(raw.get("image_size") or "").strip().upper()
-    if img_size in {"1K", "2K", "4K"}:
-        out["image_size"] = img_size
+        vid_ratio = str(raw.get("video_aspect_ratio") or "").strip()
+        if vid_ratio in {"16:9", "9:16"}:
+            out["video_aspect_ratio"] = vid_ratio
 
-    vid_ratio = str(raw.get("video_aspect_ratio") or "").strip()
-    if vid_ratio in {"16:9", "9:16"}:
-        out["video_aspect_ratio"] = vid_ratio
+        vid_res = str(raw.get("video_resolution") or "").strip().lower()
+        if vid_res in {"360p", "720p", "1080p", "4k"}:
+            out["video_resolution"] = vid_res
 
-    vid_res = str(raw.get("video_resolution") or "").strip().lower()
-    if vid_res in {"360p", "720p", "1080p", "4k"}:
-        out["video_resolution"] = vid_res
+        vid_dur = parse_optional_positive_int(raw.get("video_duration"))
+        if vid_dur is not None:
+            out["video_duration"] = vid_dur
 
-    vid_dur = parse_optional_positive_int(raw.get("video_duration"))
-    if vid_dur is not None:
-        out["video_duration"] = vid_dur
+    if include_deepseek:
+        ds_think = str(raw.get("deepseek_thinking") or "").strip().lower()
+        if ds_think in {"enabled", "disabled"}:
+            out["deepseek_thinking"] = ds_think
+
+        ds_effort = str(raw.get("deepseek_reasoning_effort") or "").strip().lower()
+        if ds_effort in {"none", "low", "high", "max"}:
+            out["deepseek_reasoning_effort"] = ds_effort
+
+        ds_inc = str(raw.get("deepseek_include_thoughts") or "").strip().lower()
+        if ds_inc in {"true", "false"}:
+            out["deepseek_include_thoughts"] = ds_inc
+
+        freq_p = parse_optional_float(raw.get("frequency_penalty"), min_val=-2.0, max_val=2.0)
+        if freq_p is not None:
+            out["frequency_penalty"] = freq_p
+
+        pres_p = parse_optional_float(raw.get("presence_penalty"), min_val=-2.0, max_val=2.0)
+        if pres_p is not None:
+            out["presence_penalty"] = pres_p
+
+        ds_fmt = str(raw.get("deepseek_response_format") or "").strip().lower()
+        if ds_fmt in {"json_object"}:
+            out["deepseek_response_format"] = ds_fmt
+
+        if bool(raw.get("deepseek_web_search", False)):
+            out["deepseek_web_search"] = True
+
+        ds_ocr = str(raw.get("deepseek_ocr_mode") or "").strip().lower()
+        if ds_ocr in {"text_recognition", "rich_layout_recognition"}:
+            out["deepseek_ocr_mode"] = ds_ocr
 
     return out
 
@@ -291,6 +376,7 @@ def describe_generation_params_for_prompt(
     provider_config: Optional[Dict[str, Any]],
     *,
     is_gemini: Optional[bool] = None,
+    is_deepseek: Optional[bool] = None,
 ) -> str:
     """Build a concise reference block so the AI knows all configurable
     generation parameters, their current active values, valid ranges/options,
@@ -302,8 +388,16 @@ def describe_generation_params_for_prompt(
     model_name = str(cfg.get("model_name") or "")
     provider_name = str(cfg.get("name") or pid or "Active Provider")
     native_gemini = is_native_gemini_endpoint(base_url, pid) if is_gemini is None else bool(is_gemini)
+    native_deepseek = (
+        False if native_gemini
+        else (is_deepseek_endpoint(base_url, pid) if is_deepseek is None else bool(is_deepseek))
+    )
 
-    params = sanitize_generation_params(cfg.get("generation_params"), include_gemini=native_gemini)
+    params = sanitize_generation_params(
+        cfg.get("generation_params"),
+        include_gemini=native_gemini,
+        include_deepseek=native_deepseek,
+    )
 
     def _fmt(key: str, default_label: str = "Auto") -> str:
         val = params.get(key)
@@ -313,9 +407,16 @@ def describe_generation_params_for_prompt(
             return "Enabled" if val else "Disabled"
         return str(val)
 
+    if native_gemini:
+        engine_label = "Google Gemini Native SDK (google-genai)"
+    elif native_deepseek:
+        engine_label = "DeepSeek Official API (OpenAI-Compatible / LiteLLM)"
+    else:
+        engine_label = "OpenAI-Compatible / LiteLLM"
+
     lines = [
         "MODEL & GENERATION PARAMETERS REFERENCE (READ-ONLY KNOWLEDGE FOR USER ASSISTANCE)",
-        f"- Active Provider: {provider_name} | Model: {model_name or '(unset)'} | Engine: {'Google Gemini Native SDK (google-genai)' if native_gemini else 'OpenAI-Compatible / LiteLLM'}",
+        f"- Active Provider: {provider_name} | Model: {model_name or '(unset)'} | Engine: {engine_label}",
         "- How the user edits parameters in the app: Open 'Global Settings' (gear icon in sidebar) -> 'LLM Generation API' section -> edit fields below, then click 'Save Settings'.",
         "- General Parameters (available for all providers):",
         f"  * Temperature (0.0 - 2.0, empty=Auto): currently {_fmt('temperature', 'Auto (model default)' if native_gemini else 'Auto (0.01)')}",
@@ -344,9 +445,21 @@ def describe_generation_params_for_prompt(
                 )
         except Exception:
             pass
+    elif native_deepseek:
+        lines.extend([
+            "- DeepSeek Native Parameters (shown in Settings ONLY when DeepSeek is selected):",
+            f"  * Thinking Mode (Auto / Enabled / Disabled — toggles DeepSeek thinking mode via thinking.type): currently {_fmt('deepseek_thinking', 'Auto (Model Default)')}",
+            f"  * Reasoning Effort (Auto / none / low / high / max — controls DeepSeek thinking depth via reasoning_effort): currently {_fmt('deepseek_reasoning_effort', 'Auto (Model Default)')}",
+            f"  * Include Thoughts (Auto / Show thinking / Hide thinking — whether to render reasoning_content in the thinking panel): currently {_fmt('deepseek_include_thoughts', 'Auto (Show when supported)')}",
+            f"  * Frequency Penalty (-2.0 to 2.0, empty=Auto): currently {_fmt('frequency_penalty')}",
+            f"  * Presence Penalty (-2.0 to 2.0, empty=Auto): currently {_fmt('presence_penalty')}",
+            f"  * Response Format (Auto Text / JSON Object — bypassed when tool calls are active): currently {_fmt('deepseek_response_format', 'Auto (Text)')}",
+            f"  * DeepSeek Web Search & Fetch (POST /v1/tools/search & /v1/tools/fetch — accelerates web search and Markdown page fetching): currently {_fmt('deepseek_web_search', 'Disabled')}",
+            f"  * DeepSeek OCR (POST /v1/tools/ocr — Disabled / text_recognition / rich_layout_recognition for scanned PDFs & complex layouts): currently {_fmt('deepseek_ocr_mode', 'Disabled')}",
+        ])
     else:
         lines.append(
-            "- Gemini-specific controls (Thinking Level/Budget, Top K, Media Resolution, Google Search Grounding, Image/Video Ratio & Resolution) appear in 'Global Settings -> LLM Generation API' automatically when switching Service Provider to Google Gemini."
+            "- Provider-specific native controls appear in 'Global Settings -> LLM Generation API' automatically when switching Service Provider to Google Gemini or DeepSeek."
         )
     return "\n".join(lines)
 

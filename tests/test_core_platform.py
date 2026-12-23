@@ -945,6 +945,297 @@ class TestSettingsLlmMediaLayout(unittest.TestCase):
                 group.deleteLater()
                 h.widget.deleteLater()
 
+    def test_deepseek_native_generation_params_spec_payload_and_settings_ui(self):
+        from PySide6.QtWidgets import QVBoxLayout, QWidget
+        from src.core.gemini_impl import (
+            describe_generation_params_for_prompt,
+            is_deepseek_endpoint,
+            sanitize_generation_params,
+        )
+        from src.core.llm_impl import OpenAICompatibleLLM
+        from src.tools.settings_sections.llm_model_ops import LlmModelOpsMixin
+        from src.tools.settings_sections.llm_section import LlmSectionMixin
+
+        # 1. Endpoint detection & sanitizer boundaries
+        self.assertTrue(is_deepseek_endpoint("https://api.deepseek.com/v1", "custom"))
+        self.assertTrue(is_deepseek_endpoint("", "deepseek"))
+        self.assertFalse(is_deepseek_endpoint("https://api.openai.com/v1", "deepseek"))
+        self.assertFalse(is_deepseek_endpoint("https://generativelanguage.googleapis.com/v1beta/openai/", "gemini"))
+
+        cleaned = sanitize_generation_params(
+            {
+                "temperature": "0.6",
+                "deepseek_thinking": "ENABLED",
+                "deepseek_reasoning_effort": "MAX",
+                "deepseek_include_thoughts": "false",
+                "frequency_penalty": "3.5",   # clamped to 2.0
+                "presence_penalty": "-3.2",   # clamped to -2.0
+                "deepseek_response_format": "json_object",
+                "deepseek_web_search": True,
+                "deepseek_ocr_mode": "rich_layout_recognition",
+                "thinking_level": "high",     # Gemini-only, must be stripped when include_gemini=False
+            },
+            include_gemini=False,
+            include_deepseek=True,
+        )
+        self.assertEqual(cleaned["temperature"], 0.6)
+        self.assertEqual(cleaned["deepseek_thinking"], "enabled")
+        self.assertEqual(cleaned["deepseek_reasoning_effort"], "max")
+        self.assertEqual(cleaned["deepseek_include_thoughts"], "false")
+        self.assertEqual(cleaned["frequency_penalty"], 2.0)
+        self.assertEqual(cleaned["presence_penalty"], -2.0)
+        self.assertEqual(cleaned["deepseek_response_format"], "json_object")
+        self.assertTrue(cleaned["deepseek_web_search"])
+        self.assertEqual(cleaned["deepseek_ocr_mode"], "rich_layout_recognition")
+        self.assertNotIn("thinking_level", cleaned)
+
+        # 2. Prompt summary includes DeepSeek Native Parameters when DeepSeek is active
+        ds_cfg = {
+            "id": "deepseek",
+            "name": "DeepSeek",
+            "base_url": "https://api.deepseek.com/v1",
+            "model_name": "deepseek-chat",
+            "api_key": "sk-test",
+            "generation_params": cleaned,
+        }
+        guide = describe_generation_params_for_prompt(ds_cfg)
+        self.assertIn("DeepSeek Native Parameters", guide)
+        self.assertIn("Frequency Penalty", guide)
+        self.assertIn("json_object", guide)
+
+        # 3. OpenAICompatibleLLM._get_payload_kwargs maps DeepSeek params accurately
+        llm = OpenAICompatibleLLM(ds_cfg)
+        payload = llm._get_payload_kwargs()
+        self.assertEqual(payload.get("extra_body"), {"thinking": {"type": "enabled"}})
+        self.assertEqual(payload.get("reasoning_effort"), "max")
+        self.assertEqual(payload.get("frequency_penalty"), 2.0)
+        self.assertEqual(payload.get("presence_penalty"), -2.0)
+        self.assertEqual(payload.get("response_format"), {"type": "json_object"})
+
+        # 4. Settings UI panel toggles between Gemini and DeepSeek and round-trips values
+        configs = [
+            {
+                "id": "gemini",
+                "name": "Google Gemini",
+                "base_url": "https://generativelanguage.googleapis.com/v1beta/openai/",
+                "model_name": "models/gemini-2.5-pro",
+                "fetched_models": ["models/gemini-2.5-pro"],
+                "models_config": {},
+            },
+            {
+                "id": "deepseek",
+                "name": "DeepSeek",
+                "base_url": "https://api.deepseek.com/v1",
+                "model_name": "deepseek-chat",
+                "fetched_models": ["deepseek-chat", "deepseek-reasoner"],
+                "models_config": {},
+            },
+        ]
+        cm = _make_fake_config(configs, {"chat_llm_id": "deepseek"})
+
+        class _Harness(LlmSectionMixin, LlmModelOpsMixin):
+            def __init__(self):
+                self.config = cm
+                self.llm_configs = [dict(c) for c in configs]
+                self._editing_llm_idx = -1
+                self._is_updating_model_ui = False
+                self._is_updating_vision_ui = False
+                self.widget = QWidget()
+                self.layout = QVBoxLayout(self.widget)
+                self._fetch_llm_models = lambda: None
+                self._test_llm_api = lambda: None
+                self._sync_llm_data_debounced = lambda: None
+
+        with use_language("en"):
+            h = _Harness()
+            h.init_llm_section()
+            try:
+                # Select Gemini -> Gemini panel visible, DeepSeek panel hidden
+                h.combo_llm_preset.setCurrentIndex(0)
+                h._on_llm_preset_changed(0)
+                self.assertFalse(h.gemini_params_widget.isHidden())
+                self.assertTrue(h.deepseek_params_widget.isHidden())
+
+                # Select DeepSeek -> DeepSeek panel visible, Gemini panel hidden
+                h.combo_llm_preset.setCurrentIndex(1)
+                h._on_llm_preset_changed(1)
+                self.assertTrue(h.gemini_params_widget.isHidden())
+                self.assertFalse(h.deepseek_params_widget.isHidden())
+
+                # Edit DeepSeek controls & sync back to config
+                h._set_combo_data(h.combo_deepseek_thinking, "enabled")
+                h._set_combo_data(h.combo_deepseek_reasoning_effort, "high")
+                h._set_combo_data(h.combo_deepseek_include_thoughts, "false")
+                h.input_deepseek_freq_penalty.setText("0.5")
+                h.input_deepseek_pres_penalty.setText("-0.25")
+                h._set_combo_data(h.combo_deepseek_response_format, "json_object")
+                h.chk_deepseek_web_search.setChecked(True)
+                h._set_combo_data(h.combo_deepseek_ocr_mode, "text_recognition")
+                h._sync_llm_data_execute()
+
+                saved_gp = h.llm_configs[1].get("generation_params") or {}
+                self.assertEqual(saved_gp.get("deepseek_thinking"), "enabled")
+                self.assertEqual(saved_gp.get("deepseek_reasoning_effort"), "high")
+                self.assertEqual(saved_gp.get("deepseek_include_thoughts"), "false")
+                self.assertEqual(saved_gp.get("frequency_penalty"), 0.5)
+                self.assertEqual(saved_gp.get("presence_penalty"), -0.25)
+                self.assertEqual(saved_gp.get("deepseek_response_format"), "json_object")
+                self.assertTrue(saved_gp.get("deepseek_web_search"))
+                self.assertEqual(saved_gp.get("deepseek_ocr_mode"), "text_recognition")
+                self.assertNotIn("thinking_level", saved_gp)
+            finally:
+                h.widget.deleteLater()
+
+    def test_deepseek_search_fetch_and_ocr_tools_integration(self):
+        import json
+        from unittest.mock import patch
+        from src.core import deepseek_tools, pdf_text
+        from src.core.academic import web_tools
+
+        ds_cfg = {
+            "id": "deepseek",
+            "base_url": "https://api.deepseek.com",
+            "api_key": "sk-ds-test",
+            "generation_params": {
+                "deepseek_web_search": True,
+                "deepseek_ocr_mode": "text_recognition",
+            },
+        }
+        calls = []
+
+        class _FakeResp:
+            def __init__(self, data):
+                self._data = data
+
+            def raise_for_status(self):
+                return None
+
+            def json(self):
+                return self._data
+
+        class _FakeClient:
+            def __init__(self, **kwargs):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def post(self, url, headers=None, json=None, data=None, files=None):
+                calls.append((url, headers, json, data, bool(files)))
+                if url.endswith("/v1/tools/search"):
+                    return _FakeResp({
+                        "results": [
+                            {
+                                "title": "AtTMN1 Arabidopsis",
+                                "url": "https://example.org/paper",
+                                "snippet": "EMP12 Golgi localization",
+                                "rerank_score": 0.95,
+                            }
+                        ]
+                    })
+                if url.endswith("/v1/tools/fetch"):
+                    return _FakeResp({
+                        "title": "Plant Cell Article",
+                        "content": "# Plant Cell\nAtTMN1 regulates cell wall deposition.",
+                    })
+                if url.endswith("/v1/tools/ocr"):
+                    return _FakeResp({
+                        "purpose": "text_recognition",
+                        "page_count": 1,
+                        "pages": [{"index": 0, "text": "Scanned page DOI: 10.1105/tpc.2026.001"}],
+                    })
+                raise AssertionError(f"Unexpected URL: {url}")
+
+        with (
+            patch.object(deepseek_tools.httpx, "Client", _FakeClient),
+            patch.object(
+                deepseek_tools,
+                "resolve_deepseek_tool_config",
+                return_value=("https://api.deepseek.com/v1", "sk-ds-test", ds_cfg["generation_params"]),
+            ),
+        ):
+            # 1. search_web prefers DeepSeek /v1/tools/search
+            search_out = json.loads(web_tools.search_web("AtTMN1 Arabidopsis", max_results=3))
+            self.assertEqual(search_out["status"], "success")
+            self.assertEqual(search_out["source"], "deepseek_search")
+            self.assertEqual(search_out["results"][0]["title"], "AtTMN1 Arabidopsis")
+
+            # 2. fetch_webpage_content prefers DeepSeek /v1/tools/fetch
+            fetch_out = json.loads(web_tools.fetch_webpage_content("https://example.org/paper"))
+            self.assertEqual(fetch_out["status"], "success")
+            self.assertEqual(fetch_out["source"], "deepseek_fetch")
+            self.assertIn("AtTMN1 regulates cell wall deposition", fetch_out["content"])
+
+            # 3. extract_pdf falls back to DeepSeek /v1/tools/ocr on a scanned (blank-text) PDF
+            import fitz
+            with tempfile.TemporaryDirectory() as td:
+                blank_pdf = os.path.join(td, "scanned.pdf")
+                doc = fitz.open()
+                doc.new_page()  # No text layer
+                doc.save(blank_pdf)
+                doc.close()
+
+                pages, meta = pdf_text.extract_pdf(blank_pdf)
+                self.assertEqual(len(pages), 1)
+                self.assertIn("10.1105/tpc.2026.001", pages[0][1])
+                self.assertEqual(meta.get("ocr_provider"), "deepseek")
+                self.assertEqual(meta.get("doi"), "10.1105/tpc.2026.001")
+
+        called_urls = [c[0] for c in calls]
+        self.assertIn("https://api.deepseek.com/v1/tools/search", called_urls)
+        self.assertIn("https://api.deepseek.com/v1/tools/fetch", called_urls)
+        self.assertIn("https://api.deepseek.com/v1/tools/ocr", called_urls)
+
+    def test_base_combobox_disables_ime_and_deepseek_controls_mark_unsaved(self):
+        from PySide6.QtCore import Qt
+        from src.ui.components.combo import BaseComboBox
+
+        # 1. Non-editable BaseComboBox disables IME on combo, view, viewport, and popup container
+        combo = BaseComboBox()
+        combo.addItems(["Auto", "Low", "High"])
+        self.assertFalse(combo.testAttribute(Qt.WA_InputMethodEnabled))
+        self.assertFalse(combo.view().testAttribute(Qt.WA_InputMethodEnabled))
+        self.assertFalse(combo.view().viewport().testAttribute(Qt.WA_InputMethodEnabled))
+        combo.showPopup()
+        container = combo.view().parentWidget()
+        if container is not None:
+            self.assertFalse(container.testAttribute(Qt.WA_InputMethodEnabled))
+        combo.hidePopup()
+        combo.deleteLater()
+
+        # 1b. popup_search=True combo (model selectors) also keeps IME disabled on popup filter
+        combo_ps = BaseComboBox(popup_search=True)
+        combo_ps.addItems(["deepseek-chat", "gemini-2.5-pro"])
+        combo_ps.showPopup()
+        self.assertIsNotNone(combo_ps._popup_filter)
+        self.assertFalse(combo_ps._popup_filter.testAttribute(Qt.WA_InputMethodEnabled))
+        combo_ps.hidePopup()
+        combo_ps.deleteLater()
+
+        # 2. SettingsTool._setup_change_listeners wires all DeepSeek & institutional widgets to _mark_unsaved
+        import inspect
+        from src.tools.settings_tool import SettingsTool
+
+        src = inspect.getsource(SettingsTool._setup_change_listeners)
+        for attr in (
+            "combo_deepseek_thinking",
+            "combo_deepseek_reasoning_effort",
+            "combo_deepseek_include_thoughts",
+            "input_deepseek_freq_penalty",
+            "input_deepseek_pres_penalty",
+            "combo_deepseek_response_format",
+            "chk_deepseek_web_search",
+            "combo_deepseek_ocr_mode",
+            "input_llm_context_window",
+            "input_llm_max_output",
+            "chk_institutional_proxy",
+            "input_institutional_hosts",
+        ):
+            self.assertIn(f"self.{attr}.", src)
+
 
 class TestRuntimeAndVisionMediaRouting(unittest.TestCase):
     def test_runtime_fallback_media_llm_supports_follow_provider_with_explicit_model(self):

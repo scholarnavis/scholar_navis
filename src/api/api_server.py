@@ -375,6 +375,13 @@ class ExternalReadRevokeRequest(BaseModel):
     grant_id: Optional[str] = Field(None, description="Specific grant_id to revoke, or omit to revoke all active grants for this tab.")
 
 
+class ExternalWriteRespondRequest(BaseModel):
+    approved: bool = Field(..., description="True to approve this single write request, False to deny.")
+    request_id: Optional[str] = Field(None, description="Specific pending write request_id (defaults to FIFO head).")
+    deny_all: bool = Field(False, description="When True (and approved=False), deny all remaining queued write requests for this tab.")
+    note: Optional[str] = Field(None, description="Optional user note.")
+
+
 class TabMessageRequest(BaseModel):
     prompt: str = Field(..., min_length=1, description="User prompt text.")
     display_text: Optional[str] = Field(None, description="Optional clean display text for chat bubble.")
@@ -1180,9 +1187,10 @@ _headless_tab_workers: Dict[str, Any] = {}
 def _cancel_headless_tab_worker(tab_id: str) -> bool:
     """Cancel an in-flight headless tab generation worker, if any."""
     try:
-        from src.core import external_read_bridge, fulltext_bridge
+        from src.core import external_read_bridge, external_write_bridge, fulltext_bridge
         fulltext_bridge.cancel_conversation(tab_id, message="generation cancelled via API")
         external_read_bridge.cancel_conversation(tab_id, message="generation cancelled via API")
+        external_write_bridge.cancel_conversation(tab_id, message="generation cancelled via API")
     except Exception:
         pass
     with _headless_workers_lock:
@@ -1906,6 +1914,84 @@ def api_revoke_tab_external_read(
         "sync_version": ver,
         "grants": external_read_bridge.list_grants(tab_id),
         "grants_version": external_read_bridge.get_grants_version(),
+    }
+
+
+@app.get(
+    "/api/external-write/pending",
+    tags=["External Write Bridge"],
+    summary="List pending external file write approval requests (FIFO queue with program/path/content metadata)",
+)
+def api_list_pending_external_write(
+    tab_id: Optional[str] = None,
+    api_key: str = Depends(verify_api_key),
+):
+    from src.core import chat_session, external_write_bridge
+
+    clean_tid = str(tab_id or "").strip() or None
+    if clean_tid is not None and not chat_session.is_valid_tab_id(clean_tid):
+        raise OpenAIException("Invalid tab_id format.", status_code=400)
+    pending_items = external_write_bridge.list_pending(clean_tid)
+    return {
+        "ok": True,
+        "tab_id": clean_tid,
+        "pending": pending_items,
+        "total": len(pending_items),
+    }
+
+
+@app.post(
+    "/api/chat/tabs/{tab_id}/external-write/respond",
+    tags=["External Write Bridge"],
+    summary="Approve or deny a pending single external file write request (zero persistent caching)",
+)
+def api_respond_tab_external_write(
+    tab_id: str,
+    body: ExternalWriteRespondRequest,
+    api_key: str = Depends(verify_api_key),
+):
+    from src.api.gui_chat_bridge import GuiChatBridge
+    from src.core import chat_session, external_write_bridge
+
+    if not chat_session.is_valid_tab_id(tab_id):
+        raise OpenAIException("Invalid tab_id format.", status_code=400)
+
+    if not body.approved and body.deny_all:
+        denied_count = external_write_bridge.deny_all_pending(
+            tab_id,
+            note=str(body.note or "denied all remaining write requests from browser extension"),
+            decided_by="browser_extension",
+        )
+        ver = GuiChatBridge.instance().bump_tab_version(tab_id)
+        return {
+            "ok": True,
+            "tab_id": tab_id,
+            "approved": False,
+            "denied_count": denied_count,
+            "sync_version": ver,
+        }
+
+    req_id = str(body.request_id or "").strip() or None
+    woken = external_write_bridge.signal(
+        tab_id,
+        approved=bool(body.approved),
+        request_id=req_id,
+        note=str(body.note or ("approved from browser extension" if body.approved else "denied from browser extension")),
+        decided_by="browser_extension",
+    )
+    if not woken:
+        raise OpenAIException(
+            f"No pending external write request found for tab '{tab_id}'"
+            + (f" (request_id='{req_id}')" if req_id else "") + ".",
+            status_code=409,
+        )
+    ver = GuiChatBridge.instance().bump_tab_version(tab_id)
+    return {
+        "ok": True,
+        "tab_id": tab_id,
+        "request_id": req_id or "",
+        "approved": bool(body.approved),
+        "sync_version": ver,
     }
 
 

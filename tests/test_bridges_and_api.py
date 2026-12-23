@@ -1882,5 +1882,142 @@ class TestWebGuideSync(unittest.TestCase):
                 self.assertNotIn("1. LITERATURE RETRIEVAL (CRITICAL):", sys_prompt)
 
 
+class TestExternalWriteBridgeAndDialog(unittest.TestCase):
+    def test_security_guard_fifo_queue_no_caching_and_http_api(self):
+        import threading
+        import uuid
+        from src.core import BASE_DIR, external_write_bridge
+
+        # 1. Hard-block protected config/system/credential paths
+        secret_path = os.path.join(BASE_DIR, "config", "secrets.json")
+        with self.assertRaises(external_write_bridge.ExternalWriteError):
+            external_write_bridge.inspect_write_request(secret_path, "hacked", reason="test")
+        if os.name != "nt" and os.path.exists("/etc"):
+            with self.assertRaises(external_write_bridge.ExternalWriteError):
+                external_write_bridge.inspect_write_request("/etc/hosts", "hacked", reason="test")
+        ssh_path = os.path.join(os.path.expanduser("~"), ".ssh", "authorized_keys")
+        with self.assertRaises(external_write_bridge.ExternalWriteError):
+            external_write_bridge.inspect_write_request(ssh_path, "ssh-rsa ...", reason="test")
+
+        # 2. Three-element audit metadata (Who / Where / What) + Create -> Overwrite -> Append
+        with tempfile.TemporaryDirectory() as td:
+            target = os.path.join(td, "summary.tsv")
+            info_create = external_write_bridge.inspect_write_request(
+                target,
+                "gene\tlog2fc\nAT1G01010\t2.5\n",
+                mode="write",
+                reason="Export GWAS candidate table",
+                caller_program="Scholar Navis",
+                caller_component="AgentRuntime · write_external_file",
+                tab_name="GWAS",
+            )
+            self.assertEqual(info_create["caller_program"], "Scholar Navis")
+            self.assertEqual(info_create["caller_component"], "AgentRuntime · write_external_file")
+            self.assertEqual(info_create["action_type"], "create")
+            self.assertIn("AT1G01010", info_create["content_preview"])
+            self.assertEqual(len(info_create["content_sha256"]), 64)
+
+            written = external_write_bridge.execute_approved_write(
+                info_create["resolved_path"], "gene\tlog2fc\nAT1G01010\t2.5\n", mode="write"
+            )
+            self.assertEqual(written["status"], "success")
+            self.assertTrue(os.path.isfile(target))
+
+            # Second inspection on same path detects overwrite + existing_size_bytes
+            info_overwrite = external_write_bridge.inspect_write_request(
+                target, "new content", mode="write", reason="Update table"
+            )
+            self.assertEqual(info_overwrite["action_type"], "overwrite")
+            self.assertGreater(info_overwrite["existing_size_bytes"], 0)
+
+            # Append mode appends cleanly
+            info_append = external_write_bridge.inspect_write_request(
+                target, "AT2G02020\t1.8\n", mode="append", reason="Append row"
+            )
+            self.assertEqual(info_append["action_type"], "append")
+            external_write_bridge.execute_approved_write(
+                info_append["resolved_path"], "AT2G02020\t1.8\n", mode="append"
+            )
+            with open(target, "r", encoding="utf-8") as fh:
+                txt = fh.read()
+            self.assertIn("AT1G01010", txt)
+            self.assertIn("AT2G02020", txt)
+
+            # 3. FIFO queue + HTTP API pending/respond + deny_all
+            cid = uuid.uuid4().hex
+            h1 = external_write_bridge.begin(cid, metadata={**info_create, "request_id": "ew-1"})
+            h2 = external_write_bridge.begin(cid, metadata={**info_overwrite, "request_id": "ew-2"})
+            h3 = external_write_bridge.begin(cid, metadata={**info_append, "request_id": "ew-3"})
+
+            client = TestClient(api_server.app)
+            with mock.patch.dict(api_server.ConfigManager().user_settings, {"api_server_key": ""}):
+                r_list = client.get(f"/api/external-write/pending?tab_id={cid}")
+                self.assertEqual(r_list.status_code, 200)
+                items = r_list.json()["pending"]
+                self.assertEqual([it["request_id"] for it in items], ["ew-1", "ew-2", "ew-3"])
+                self.assertEqual(items[0]["queue_index"], 1)
+                self.assertEqual(items[0]["queue_total"], 3)
+
+                # Approve only ew-1 via HTTP API
+                r_ok = client.post(
+                    f"/api/chat/tabs/{cid}/external-write/respond",
+                    json={"approved": True, "request_id": "ew-1"},
+                )
+                self.assertEqual(r_ok.status_code, 200)
+                self.assertEqual(external_write_bridge.wait(h1, timeout=1.0)[0], True)
+
+                # Deny all remaining (ew-2 and ew-3)
+                r_deny_all = client.post(
+                    f"/api/chat/tabs/{cid}/external-write/respond",
+                    json={"approved": False, "deny_all": True},
+                )
+                self.assertEqual(r_deny_all.status_code, 200)
+                self.assertEqual(r_deny_all.json()["denied_count"], 2)
+                self.assertEqual(external_write_bridge.wait(h2, timeout=1.0)[0], False)
+                self.assertEqual(external_write_bridge.wait(h3, timeout=1.0)[0], False)
+
+            # 4. ExternalWriteRequestDialog displays Who / Where / What & queue status
+            from PySide6.QtWidgets import QApplication
+            from src.ui.components.external_write_dialog import ExternalWriteRequestDialog
+
+            _app = QApplication.instance() or QApplication([])
+            dlg = ExternalWriteRequestDialog(
+                data=info_overwrite,
+                conversation_id=cid,
+                queue_index=1,
+                queue_total=3,
+            )
+            self.assertIn("Scholar Navis", dlg.lbl_caller.text())
+            self.assertIn("summary.tsv", dlg.lbl_path.text())
+            self.assertEqual(dlg.preview_edit.toPlainText(), "new content")
+            self.assertFalse(dlg.lbl_queue.isHidden())
+            self.assertFalse(dlg.btn_deny_all.isHidden())
+            dlg.close()
+
+    def test_gui_chat_bridge_cancel_generation_finds_conv_via_chat_tool(self):
+        from src.api.gui_chat_bridge import GuiChatBridge
+
+        called = []
+
+        class _FakeConv:
+            def cancel_generation(self, *, force=False, silent=False):
+                called.append((force, silent))
+
+        class _FakeChatTool:
+            def __init__(self):
+                self._conv = _FakeConv()
+
+            def _find(self, tid):
+                return {"id": tid, "conv": self._conv} if tid == "tab-1" else None
+
+        bridge = GuiChatBridge()
+        bridge._chat_tool = _FakeChatTool()
+        bridge._dispatcher = type("_FakeDisp", (), {"call": lambda self, fn, timeout=15.0: fn()})()
+
+        self.assertTrue(bridge.cancel_generation_in_gui_tab("tab-1"))
+        self.assertEqual(called, [(True, True)])
+        self.assertFalse(bridge.cancel_generation_in_gui_tab("tab-missing"))
+
+
 if __name__ == "__main__":
     unittest.main()

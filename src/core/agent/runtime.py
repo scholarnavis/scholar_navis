@@ -817,6 +817,42 @@ _ALWAYS_TOOLS = {
             },
         },
     },
+    "write_external_file": {
+        "type": "function",
+        "function": {
+            "name": "write_external_file",
+            "description": (
+                "Write or append a UTF-8 text/data/code file to a local path OUTSIDE the conversation workspace. "
+                "SECURITY: EVERY SINGLE write call ALWAYS prompts the user for explicit approval (no session caching) "
+                "showing the caller program, exact target path (create vs overwrite vs append), and content preview/hash. "
+                "Multiple sequential/parallel write requests are queued FIFO for user review. "
+                "Always pass a clear `reason` explaining what is being written and why."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": "Absolute local file path (or '~/...' path) outside the workspace.",
+                    },
+                    "content": {
+                        "type": "string",
+                        "description": "Full UTF-8 text content to write or append.",
+                    },
+                    "mode": {
+                        "type": "string",
+                        "enum": ["write", "append"],
+                        "description": "Write mode: 'write' (create or overwrite, default) or 'append'.",
+                    },
+                    "reason": {
+                        "type": "string",
+                        "description": "Concise human-readable reason shown in the security approval dialog.",
+                    },
+                },
+                "required": ["path", "content", "reason"],
+            },
+        },
+    },
     "run_workspace_python": {
         "type": "function",
         "function": {
@@ -909,6 +945,7 @@ class AgentRuntime:
         self.fulltext_waiter = None
         #: 工作区外只读文件授权通道，由任务层注入：``waiter(payload) -> (approved, scope, note)``。
         self.external_read_waiter = None
+        self.external_write_waiter = None
         #: 开发者自检用：为真时取全文**不读也不写** DOI↔本地 PDF 关联。
         #:
         #: 自检要反复演练同一条链路，若把"这篇 = 这份文件"记进关联表，第二次点按钮
@@ -2265,6 +2302,8 @@ class AgentRuntime:
             return self._handle_read_external_file(args)
         if name == "list_external_directory":
             return self._handle_list_external_directory(args)
+        if name == "write_external_file":
+            return self._handle_write_external_file(args)
         if name == "run_workspace_python":
             return self._handle_run_workspace_python(args, emit_token=emit_token)
         if name == "check_installed_packages":
@@ -2849,6 +2888,77 @@ class AgentRuntime:
             return json.dumps(res, ensure_ascii=False)
         except (external_read_bridge.ExternalReadError, OSError, ValueError) as exc:
             self._record_provenance("list_external_directory", "external_fs", {"path": info["resolved_path"]}, "error", str(exc))
+            return json.dumps({"status": "error", "message": str(exc)}, ensure_ascii=False)
+
+    def _handle_write_external_file(self, args: Dict) -> str:
+        from src.core import external_write_bridge
+
+        args = args or {}
+        raw_path = args.get("path", "")
+        content = args.get("content", "")
+        mode = str(args.get("mode") or "write").strip().lower()
+        reason = str(args.get("reason") or "").strip()
+        if not reason:
+            reason = "Write requested output file outside the conversation workspace."
+
+        try:
+            info = external_write_bridge.inspect_write_request(
+                raw_path,
+                content,
+                mode=mode,
+                reason=reason,
+                caller_program="Scholar Navis",
+                caller_component="AgentRuntime · write_external_file",
+                tab_name=self.tab_name,
+            )
+        except (external_write_bridge.ExternalWriteError, OSError, ValueError) as exc:
+            self._record_provenance("write_external_file", "external_fs", {"path": str(raw_path)}, "error", str(exc))
+            return json.dumps({"status": "error", "message": str(exc)}, ensure_ascii=False)
+
+        waiter = getattr(self, "external_write_waiter", None)
+        if waiter is None:
+            return json.dumps({
+                "status": "denied",
+                "path": info["resolved_path"],
+                "message": "Interactive user write approval is unavailable in this execution context.",
+            }, ensure_ascii=False)
+
+        approved, note = waiter(info)
+        if not approved:
+            self._record_provenance(
+                "write_external_file", "external_fs",
+                {"path": info["resolved_path"], "action_type": info["action_type"], "bytes": info["content_bytes"]},
+                "denied", note or "User denied file write request.",
+            )
+            return json.dumps({
+                "status": "denied",
+                "path": info["resolved_path"],
+                "action_type": info["action_type"],
+                "message": f"User denied write access to '{info['resolved_path']}'. Do not retry writing without explicit user instruction.",
+                "note": note,
+            }, ensure_ascii=False)
+
+        try:
+            res = external_write_bridge.execute_approved_write(
+                info["resolved_path"],
+                str(content),
+                mode=mode,
+            )
+            res["action_type"] = info["action_type"]
+            res["authorization_note"] = note
+            self._record_provenance(
+                "write_external_file", "external_fs",
+                {
+                    "path": res["path"],
+                    "action_type": info["action_type"],
+                    "written_bytes": res["written_bytes"],
+                    "sha256": res["sha256"][:16],
+                },
+                "success", res["path"],
+            )
+            return json.dumps(res, ensure_ascii=False)
+        except (external_write_bridge.ExternalWriteError, OSError, ValueError) as exc:
+            self._record_provenance("write_external_file", "external_fs", {"path": info["resolved_path"]}, "error", str(exc))
             return json.dumps({"status": "error", "message": str(exc)}, ensure_ascii=False)
 
     def _handle_list_workspace_files(self, args: Dict) -> str:
@@ -4478,6 +4588,9 @@ class AgentRuntime:
         elif name == "list_external_directory":
             p = _short(args.get("path"), 80)
             step = f"Requesting read-only directory listing: {p}" if p else "Listing external directory"
+        elif name == "write_external_file":
+            p = _short(args.get("path"), 80)
+            step = f"Requesting write approval: {p}" if p else "Requesting external file write"
         else:
             step = f"Working on {name.replace('_', ' ')}"
 

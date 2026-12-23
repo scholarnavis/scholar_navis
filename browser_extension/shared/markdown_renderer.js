@@ -352,8 +352,14 @@ function normalizeHtmlOutsideCode(segment) {
   return out;
 }
 
+const THINK_BLOCK_RE = /<(?:think|thinking)>([\s\S]*?)<\/(?:think|thinking)>/gi;
+const THINK_OPEN_UNCLOSED_RE = /<(?:think|thinking)>([\s\S]*)$/i;
 const ERROR_PANEL_RE = /<error_panel\s+data=["']([^"']+)["']\s*>\s*<\/error_panel>/gi;
 const ERROR_PANEL_PARTIAL_RE = /<error_panel\b[^>]*$/gi;
+const ASK_USER_RE = /<ask_user\s+data=["']([^"']+)["']\s*>\s*<\/ask_user>/gi;
+const ASK_USER_PARTIAL_RE = /<ask_user\b[^>]*$/gi;
+const DEEP_PLAN_RE = /<deep_plan\s+data=["']([^"']+)["']\s*>\s*<\/deep_plan>/gi;
+const DEEP_PLAN_PARTIAL_RE = /<deep_plan\b[^>]*$/gi;
 const DESKTOP_CARD_CLEANUP_RE = /<(?:rplot_card|plot_plan)\s+data=["'][^"']*["']\s*>\s*<\/(?:rplot_card|plot_plan)>/gi;
 
 const ERROR_PANEL_ZH_MAP = {
@@ -526,24 +532,289 @@ function buildErrorPanelNode(payload, doc, options = {}) {
   return card;
 }
 
+function decodeAskUserPayload(b64) {
+  const jsonStr = decodeBase64Utf8(b64);
+  if (!jsonStr) return null;
+  let obj;
+  try {
+    obj = JSON.parse(jsonStr);
+  } catch {
+    return null;
+  }
+  if (!obj || typeof obj !== 'object') return null;
+  const question = String(obj.question || '').trim();
+  const context = String(obj.context || '').trim();
+  const rawOptions = Array.isArray(obj.options) ? obj.options : [];
+  const options = rawOptions.map((o) => String(o || '').trim()).filter(Boolean);
+  const allowCustom = obj.allow_custom !== false;
+  if (!question && options.length === 0) return null;
+  return { question, context, options, allowCustom };
+}
+
+function decodeDeepPlanPayload(b64) {
+  const jsonStr = decodeBase64Utf8(b64);
+  if (!jsonStr) return null;
+  let obj;
+  try {
+    obj = JSON.parse(jsonStr);
+  } catch {
+    return null;
+  }
+  if (!obj || typeof obj !== 'object') return null;
+  const query = String(obj.query || '').trim();
+  const rawSubs = Array.isArray(obj.sub_tasks) ? obj.sub_tasks : [];
+  const subTasks = rawSubs
+    .map((st) => ({
+      query: String(st?.query || '').trim(),
+      rationale: String(st?.rationale || '').trim(),
+    }))
+    .filter((st) => st.query);
+  if (!query && subTasks.length === 0) return null;
+  return { query, subTasks };
+}
+
+function buildAskUserCardNode(payload, doc, options = {}) {
+  const isZh = String(options.lang || 'zh').toLowerCase().startsWith('zh');
+  const card = doc.createElement('div');
+  card.className = 'md-ask-user-card';
+
+  const titleEl = doc.createElement('div');
+  titleEl.className = 'md-ask-user-title';
+  titleEl.textContent = `${isZh ? '问题：' : 'Question: '}${payload.question}`;
+  card.appendChild(titleEl);
+
+  if (payload.context) {
+    const ctxEl = doc.createElement('div');
+    ctxEl.className = 'md-ask-user-context';
+    ctxEl.textContent = payload.context;
+    card.appendChild(ctxEl);
+  }
+
+  let selectedOption = '';
+  const optionButtons = [];
+  if (payload.options.length > 0) {
+    const listEl = doc.createElement('div');
+    listEl.className = 'md-ask-user-options';
+    for (const optText of payload.options) {
+      const btn = doc.createElement('button');
+      btn.type = 'button';
+      btn.className = 'md-ask-user-option';
+      btn.textContent = optText;
+      btn.addEventListener('click', () => {
+        selectedOption = optText;
+        for (const b of optionButtons) {
+          b.classList.toggle('is-selected', b === btn);
+        }
+        if (customInput) customInput.value = '';
+      });
+      optionButtons.push(btn);
+      listEl.appendChild(btn);
+    }
+    card.appendChild(listEl);
+  }
+
+  let customInput = null;
+  if (payload.allowCustom) {
+    customInput = doc.createElement('input');
+    customInput.type = 'text';
+    customInput.className = 'md-ask-user-input';
+    customInput.placeholder = isZh ? '在此输入你自己的答案…' : 'Type your own answer…';
+    customInput.addEventListener('input', () => {
+      if (customInput.value.trim()) {
+        selectedOption = '';
+        for (const b of optionButtons) b.classList.remove('is-selected');
+      }
+    });
+    card.appendChild(customInput);
+  }
+
+  if (typeof options.onAskUserSubmit === 'function') {
+    const actions = doc.createElement('div');
+    actions.className = 'md-ask-user-actions';
+    const submitBtn = doc.createElement('button');
+    submitBtn.type = 'button';
+    submitBtn.className = 'md-ask-user-submit';
+    submitBtn.textContent = isZh ? '提交答案' : 'Submit Answer';
+    submitBtn.addEventListener('click', () => {
+      const customVal = customInput ? customInput.value.trim() : '';
+      const answer = customVal || selectedOption;
+      if (!answer) return;
+      submitBtn.disabled = true;
+      submitBtn.textContent = isZh ? '已提交' : 'Submitted';
+      for (const b of optionButtons) b.disabled = true;
+      if (customInput) customInput.disabled = true;
+      options.onAskUserSubmit(answer);
+    });
+    actions.appendChild(submitBtn);
+    card.appendChild(actions);
+  }
+
+  return card;
+}
+
+function buildDeepPlanCardNode(payload, doc, options = {}) {
+  const isZh = String(options.lang || 'zh').toLowerCase().startsWith('zh');
+  const card = doc.createElement('div');
+  card.className = 'md-deep-plan-card';
+
+  const header = doc.createElement('div');
+  header.className = 'md-deep-plan-header';
+  const badge = doc.createElement('span');
+  badge.className = 'md-deep-plan-badge';
+  badge.textContent = 'DEEP';
+  const title = doc.createElement('span');
+  title.className = 'md-deep-plan-title';
+  title.textContent = isZh ? '深度研究计划（待确认）' : 'Proposed Deep-Research Plan';
+  header.appendChild(badge);
+  header.appendChild(title);
+  card.appendChild(header);
+
+  if (payload.query) {
+    const qEl = doc.createElement('div');
+    qEl.className = 'md-deep-plan-query';
+    qEl.textContent = `${isZh ? '原始问题：' : 'Query: '}${payload.query}`;
+    card.appendChild(qEl);
+  }
+
+  if (payload.subTasks.length > 0) {
+    const list = doc.createElement('ol');
+    list.className = 'md-deep-plan-list';
+    for (const st of payload.subTasks) {
+      const li = doc.createElement('li');
+      const qSpan = doc.createElement('div');
+      qSpan.className = 'md-deep-plan-subq';
+      qSpan.textContent = st.query;
+      li.appendChild(qSpan);
+      if (st.rationale) {
+        const rSpan = doc.createElement('div');
+        rSpan.className = 'md-deep-plan-rationale';
+        rSpan.textContent = st.rationale;
+        li.appendChild(rSpan);
+      }
+      list.appendChild(li);
+    }
+    card.appendChild(list);
+  }
+
+  if (typeof options.onDeepPlanAction === 'function') {
+    const actions = doc.createElement('div');
+    actions.className = 'md-deep-plan-actions';
+
+    const skipBtn = doc.createElement('button');
+    skipBtn.type = 'button';
+    skipBtn.className = 'md-deep-plan-skip';
+    skipBtn.textContent = isZh ? '直接作答' : 'Answer Directly';
+
+    const confirmBtn = doc.createElement('button');
+    confirmBtn.type = 'button';
+    confirmBtn.className = 'md-deep-plan-confirm';
+    confirmBtn.textContent = isZh ? '确认并执行' : 'Confirm & Execute';
+
+    const lock = () => {
+      skipBtn.disabled = true;
+      confirmBtn.disabled = true;
+    };
+    skipBtn.addEventListener('click', () => {
+      lock();
+      options.onDeepPlanAction('skip', payload);
+    });
+    confirmBtn.addEventListener('click', () => {
+      lock();
+      options.onDeepPlanAction('confirm', payload);
+    });
+    actions.appendChild(skipBtn);
+    actions.appendChild(confirmBtn);
+    card.appendChild(actions);
+  }
+
+  return card;
+}
+
+function buildThinkBlockNode(payload, doc, options = {}) {
+  const isZh = String(options.lang || 'zh').toLowerCase().startsWith('zh');
+  const details = doc.createElement('details');
+  details.className = 'think-panel md-think-panel';
+  if (payload.unclosed) {
+    details.open = true;
+  }
+
+  const summary = doc.createElement('summary');
+  summary.className = 'md-think-summary';
+  const label = payload.unclosed
+    ? (isZh ? '思考过程（进行中…）' : 'Thinking…')
+    : (isZh ? '思考过程' : 'Thinking Process');
+  summary.textContent = label;
+  details.appendChild(summary);
+
+  const body = doc.createElement('div');
+  body.className = 'think-body md-think-body';
+  body.textContent = payload.text;
+  details.appendChild(body);
+  return details;
+}
+
 function extractErrorPanelsToSentinels(rawText, lang = 'zh') {
   const panels = [];
+  const askUserCards = [];
+  const deepPlanCards = [];
+  const thinkBlocks = [];
   const seenKeys = new Set();
   let txt = String(rawText || '');
   txt = txt.replace(DESKTOP_CARD_CLEANUP_RE, '');
+
+  // Preserve <think>...</think> and <thinking>...</thinking> blocks as collapsible,
+  // height-capped scrollable panels in rendered messages (while cleanSyncedText still
+  // strips them for plain-text copy).
+  txt = txt.replace(THINK_BLOCK_RE, (_, inner) => {
+    const clean = String(inner || '').trim();
+    if (!clean) return '';
+    const idx = thinkBlocks.length;
+    thinkBlocks.push({ text: clean, unclosed: false });
+    return `\n\n\u0000THINK_BLOCK_${idx}\u0000\n\n`;
+  });
+  txt = txt.replace(THINK_OPEN_UNCLOSED_RE, (_, inner) => {
+    const clean = String(inner || '').trim();
+    if (!clean) return '';
+    const idx = thinkBlocks.length;
+    thinkBlocks.push({ text: clean, unclosed: true });
+    return `\n\n\u0000THINK_BLOCK_${idx}\u0000\n\n`;
+  });
+
   txt = txt.replace(ERROR_PANEL_RE, (_, b64) => {
     const decoded = decodeErrorPanelPayload(b64, lang);
     if (!decoded) return '';
-    const dedupKey = `${decoded.title}|${decoded.details.slice(0, 128)}`;
+    const dedupKey = `err|${decoded.title}|${decoded.details.slice(0, 128)}`;
     if (seenKeys.has(dedupKey)) return '';
     seenKeys.add(dedupKey);
     const idx = panels.length;
     panels.push(decoded);
     return `\n\n\u0000ERROR_PANEL_${idx}\u0000\n\n`;
   });
-  // Hide incomplete streaming <error_panel data="... tag until it closes
+  txt = txt.replace(ASK_USER_RE, (_, b64) => {
+    const decoded = decodeAskUserPayload(b64);
+    if (!decoded) return '';
+    const dedupKey = `ask|${decoded.question}`;
+    if (seenKeys.has(dedupKey)) return '';
+    seenKeys.add(dedupKey);
+    const idx = askUserCards.length;
+    askUserCards.push(decoded);
+    return `\n\n\u0000ASK_USER_CARD_${idx}\u0000\n\n`;
+  });
+  txt = txt.replace(DEEP_PLAN_RE, (_, b64) => {
+    const decoded = decodeDeepPlanPayload(b64);
+    if (!decoded) return '';
+    const dedupKey = `plan|${decoded.query}`;
+    if (seenKeys.has(dedupKey)) return '';
+    seenKeys.add(dedupKey);
+    const idx = deepPlanCards.length;
+    deepPlanCards.push(decoded);
+    return `\n\n\u0000DEEP_PLAN_CARD_${idx}\u0000\n\n`;
+  });
+  // Hide incomplete streaming card tags until they close
   txt = txt.replace(ERROR_PANEL_PARTIAL_RE, '');
-  return { text: txt, panels };
+  txt = txt.replace(ASK_USER_PARTIAL_RE, '');
+  txt = txt.replace(DEEP_PLAN_PARTIAL_RE, '');
+  return { text: txt, panels, askUserCards, deepPlanCards, thinkBlocks };
 }
 
 export function cleanSyncedText(rawText) {
@@ -562,7 +833,21 @@ export function cleanSyncedText(rawText) {
     if (!decoded) return '';
     return `\n\n⚠ ${decoded.title}${decoded.body ? `\n${decoded.body}` : ''}\n\n`;
   });
+  txt = txt.replace(ASK_USER_RE, (_, b64) => {
+    const decoded = decodeAskUserPayload(b64);
+    if (!decoded) return '';
+    const opts = decoded.options.map((o) => `- ${o}`).join('\n');
+    return `\n\n问题：${decoded.question}${decoded.context ? `\n${decoded.context}` : ''}${opts ? `\n${opts}` : ''}\n\n`;
+  });
+  txt = txt.replace(DEEP_PLAN_RE, (_, b64) => {
+    const decoded = decodeDeepPlanPayload(b64);
+    if (!decoded) return '';
+    const lines = decoded.subTasks.map((st, idx) => `${idx + 1}. ${st.query}`).join('\n');
+    return `\n\n深度研究计划：${decoded.query}${lines ? `\n${lines}` : ''}\n\n`;
+  });
   txt = txt.replace(ERROR_PANEL_PARTIAL_RE, '');
+  txt = txt.replace(ASK_USER_PARTIAL_RE, '');
+  txt = txt.replace(DEEP_PLAN_PARTIAL_RE, '');
   txt = txt.replace(/<br\s*\/?>\s*<hr\b[\s\S]*$/i, '');
 
   // Protect fenced code blocks & inline code spans before stripping/converting synced HTML tags
@@ -1933,7 +2218,7 @@ function renderBlocks(container, lines, doc, options) {
       continue;
     }
 
-    // 0. Embedded desktop <error_panel> sentinel line
+    // 0. Embedded desktop card sentinel lines (<error_panel>, <ask_user>, <deep_plan>)
     const errSentinel = /^\u0000ERROR_PANEL_(\d+)\u0000$/.exec(trimmed);
     if (errSentinel && Array.isArray(options._errorPanels)) {
       flushPara();
@@ -1941,6 +2226,39 @@ function renderBlocks(container, lines, doc, options) {
       const payload = options._errorPanels[Number(errSentinel[1])];
       if (payload) {
         container.appendChild(buildErrorPanelNode(payload, doc, options));
+      }
+      continue;
+    }
+
+    const askSentinel = /^\u0000ASK_USER_CARD_(\d+)\u0000$/.exec(trimmed);
+    if (askSentinel && Array.isArray(options._askUserCards)) {
+      flushPara();
+      flushLists();
+      const payload = options._askUserCards[Number(askSentinel[1])];
+      if (payload) {
+        container.appendChild(buildAskUserCardNode(payload, doc, options));
+      }
+      continue;
+    }
+
+    const planSentinel = /^\u0000DEEP_PLAN_CARD_(\d+)\u0000$/.exec(trimmed);
+    if (planSentinel && Array.isArray(options._deepPlanCards)) {
+      flushPara();
+      flushLists();
+      const payload = options._deepPlanCards[Number(planSentinel[1])];
+      if (payload) {
+        container.appendChild(buildDeepPlanCardNode(payload, doc, options));
+      }
+      continue;
+    }
+
+    const thinkSentinel = /^\u0000THINK_BLOCK_(\d+)\u0000$/.exec(trimmed);
+    if (thinkSentinel && Array.isArray(options._thinkBlocks)) {
+      flushPara();
+      flushLists();
+      const payload = options._thinkBlocks[Number(thinkSentinel[1])];
+      if (payload) {
+        container.appendChild(buildThinkBlockNode(payload, doc, options));
       }
       continue;
     }
@@ -2014,9 +2332,16 @@ function renderBlocks(container, lines, doc, options) {
 export function renderMarkdownSafe(container, rawText, options = {}) {
   const doc = options.doc || container?.ownerDocument || globalThis.document;
   container.replaceChildren();
-  const { text: withSentinels, panels } = extractErrorPanelsToSentinels(rawText, options.lang || 'zh');
+  const { text: withSentinels, panels, askUserCards, deepPlanCards, thinkBlocks } =
+    extractErrorPanelsToSentinels(rawText, options.lang || 'zh');
   const text = cleanSyncedText(withSentinels);
   if (!text) return;
   const lines = text.split(/\r?\n/);
-  renderBlocks(container, lines, doc, { ...options, _errorPanels: panels });
+  renderBlocks(container, lines, doc, {
+    ...options,
+    _errorPanels: panels,
+    _askUserCards: askUserCards,
+    _deepPlanCards: deepPlanCards,
+    _thinkBlocks: thinkBlocks,
+  });
 }

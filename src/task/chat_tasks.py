@@ -378,10 +378,11 @@ class ChatGenerationTask(BackgroundTask):
         if hasattr(self, 'main_llm') and self.main_llm: self.main_llm.cancel()
         if hasattr(self, 'trans_llm') and self.trans_llm: self.trans_llm.cancel()
         try:
-            from src.core import external_read_bridge, fulltext_bridge
+            from src.core import external_read_bridge, external_write_bridge, fulltext_bridge
             if getattr(self, "conversation_id", ""):
                 fulltext_bridge.cancel_conversation(self.conversation_id)
                 external_read_bridge.cancel_conversation(self.conversation_id)
+                external_write_bridge.cancel_conversation(self.conversation_id)
         except Exception:
             pass
 
@@ -1293,9 +1294,10 @@ class ChatGenerationTask(BackgroundTask):
                 conversation_id=self.conversation_id,
                 tab_name=self.tab_name,
             )
-            # 付费墙全文与工作区外只读授权的同轮会合通道。
+            # 付费墙全文与工作区外读写授权的同轮会合通道。
             agent.fulltext_waiter = self._wait_for_fulltext
             agent.external_read_waiter = self._wait_for_external_read
+            agent.external_write_waiter = self._wait_for_external_write
             if self.deep_mode or deep_plan_confirmed is not None:
                 # 深度研究：分解为并行子任务 -> 用户确认计划 -> 独立 Agent 执行
                 # -> 分节汇总。确认轮（哨兵）直接跳过分解、执行已确认的计划。
@@ -1630,6 +1632,33 @@ class ChatGenerationTask(BackgroundTask):
             cancel_check=self.is_cancelled,
         )
 
+    def _wait_for_external_write(self, request: dict):
+        """将工作区外文件写入审批请求加入 FIFO 队列并挂起本线程（每次均须用户确认）。"""
+        from src.core import external_write_bridge
+
+        req_data = dict(request or {})
+        request_id = str(req_data.get("request_id") or "").strip() or f"ew_{uuid.uuid4().hex[:12]}"
+        req_data["request_id"] = request_id
+        handle = external_write_bridge.begin(self.conversation_id, metadata=req_data)
+        self._emit_state(TaskState.PROCESSING, -1, "", payload={
+            "event": "external_write_request",
+            "mode": "wait",
+            "data": req_data,
+        })
+        self.send_log(
+            "INFO",
+            f"Waiting for user write approval ({request_id}): "
+            f"{req_data.get('action_type', 'write')} -> {req_data.get('resolved_path') or req_data.get('raw_path')}",
+        )
+        try:
+            return external_write_bridge.wait(
+                handle,
+                timeout=external_write_bridge.DEFAULT_TIMEOUT,
+                is_cancelled=self.is_cancelled,
+            )
+        finally:
+            external_write_bridge.release(self.conversation_id, handle)
+
     def _run_deep_agent(self, agent, search_query, rag_messages, system_prompt,
                         candidate_tools, llm_content, skill_mgr, mcp_mgr,
                         planner, sources_map, evidence_store=None,
@@ -1788,6 +1817,7 @@ class ChatGenerationTask(BackgroundTask):
             # 明明就在。请求在 runtime 侧串行化，不会同时冒出两个。
             sub_agent.fulltext_waiter = self._wait_for_fulltext
             sub_agent.external_read_waiter = self._wait_for_external_read
+            sub_agent.external_write_waiter = self._wait_for_external_write
             buffer = []
             try:
                 text = sub_agent.run(

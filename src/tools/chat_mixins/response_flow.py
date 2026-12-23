@@ -305,6 +305,9 @@ class ChatResponseFlowMixin:
         elif isinstance(payload, dict) and payload.get("event") == "external_read_request":
             # 工作区外只读文件/目录访问授权：桌面端与浏览器扩展同步弹窗。
             self._open_external_read_dialog(dict(payload.get("data") or {}))
+        elif isinstance(payload, dict) and payload.get("event") == "external_write_request":
+            # 工作区外安全写入逐次审批：FIFO 排队弹窗（是什么程序 / 要在哪里 / 写什么）。
+            self._open_external_write_dialog(dict(payload.get("data") or {}))
 
     # ------------------------------------------------------------------ 取全文（FIFO 队列）
 
@@ -680,8 +683,150 @@ class ChatResponseFlowMixin:
             except Exception:
                 pass
 
+    # ------------------------------------------------------------------ 工作区外写入逐次审批（FIFO 队列）
+
+    def _ensure_external_write_queue_state(self):
+        if not hasattr(self, "_ext_write_queue") or self._ext_write_queue is None:
+            self._ext_write_queue = deque()
+        if not hasattr(self, "_ext_write_queue_total"):
+            self._ext_write_queue_total = 0
+        if not hasattr(self, "_ext_write_queue_done"):
+            self._ext_write_queue_done = 0
+        if not hasattr(self, "_ext_write_active_data"):
+            self._ext_write_active_data = None
+        return self._ext_write_queue
+
+    def _open_external_write_dialog(self, data: dict):
+        conversation_id = str(self._tab_id() or "")
+        if not conversation_id:
+            logger.warning("external_write_request carries no conversation id; dialog skipped.")
+            return
+        queue = self._ensure_external_write_queue_state()
+        req_id = str(data.get("request_id") or "").strip()
+
+        active_data = getattr(self, "_ext_write_active_data", None) or {}
+        if req_id and (
+            str(active_data.get("request_id") or "").strip() == req_id
+            or any(str(q.get("request_id") or "").strip() == req_id for q in queue)
+        ):
+            return
+
+        active_dialog = getattr(self, "_ext_write_dialog", None)
+        if active_dialog is not None:
+            queue.append(dict(data))
+            self._ext_write_queue_total = max(
+                int(getattr(self, "_ext_write_queue_total", 1) or 1) + 1,
+                int(getattr(self, "_ext_write_queue_done", 0) or 0) + 1 + len(queue),
+            )
+            if hasattr(active_dialog, "set_queue_status"):
+                active_dialog.set_queue_status(
+                    self._ext_write_queue_done + 1,
+                    self._ext_write_queue_total,
+                )
+            return
+
+        self._ext_write_queue_done = 0
+        self._ext_write_queue_total = 1 + len(queue)
+        self._show_external_write_dialog(data, conversation_id)
+
+    def _show_external_write_dialog(self, data: dict, conversation_id: str):
+        from PySide6.QtCore import Qt
+
+        from src.ui.components.external_write_dialog import ExternalWriteRequestDialog
+
+        queue = self._ensure_external_write_queue_state()
+        current_idx = int(getattr(self, "_ext_write_queue_done", 0) or 0) + 1
+        total_count = max(current_idx + len(queue), int(getattr(self, "_ext_write_queue_total", 1) or 1))
+        self._ext_write_queue_total = total_count
+
+        dialog = ExternalWriteRequestDialog(
+            getattr(self, "widget", None),
+            data=data,
+            conversation_id=conversation_id,
+            queue_index=current_idx,
+            queue_total=total_count,
+        )
+        dialog.setAttribute(Qt.WA_ShowWithoutActivating, True)
+        dialog.finished.connect(lambda *_, d=dialog: self._on_external_write_dialog_finished(d))
+        self._ext_write_dialog = dialog
+        self._ext_write_active_data = dict(data)
+        self._ext_write_conversation_id = conversation_id
+        dialog.show()
+
+    def _drain_external_write_queue(self, conversation_id: str, reason: str):
+        queue = self._ensure_external_write_queue_state()
+        if not queue:
+            return
+        from src.core import external_write_bridge
+
+        cid = str(conversation_id or (self._tab_id() if hasattr(self, "_tab_id") else "") or "")
+        while queue:
+            item = queue.popleft()
+            req_id = str(item.get("request_id") or "").strip() or None
+            if cid:
+                external_write_bridge.signal(
+                    cid, approved=False, request_id=req_id, note=reason, decided_by="desktop"
+                )
+
+    def _on_external_write_dialog_finished(self, dialog):
+        if getattr(self, "_ext_write_dialog", None) is not dialog:
+            return
+        cid = str(getattr(self, "_ext_write_conversation_id", "") or self._tab_id() or "")
+        deny_all = bool(getattr(dialog, "deny_all", False))
+        self._ext_write_dialog = None
+        self._ext_write_active_data = None
+        try:
+            dialog.deleteLater()
+        except Exception:
+            pass
+
+        if deny_all:
+            self._drain_external_write_queue(cid, "denied all remaining write requests")
+            self._ext_write_queue_done = 0
+            self._ext_write_queue_total = 0
+            self._ext_write_conversation_id = ""
+            return
+
+        queue = self._ensure_external_write_queue_state()
+        self._ext_write_queue_done = int(getattr(self, "_ext_write_queue_done", 0) or 0) + 1
+        while queue:
+            next_data = queue.popleft()
+            from src.core import external_write_bridge
+            req_id = str(next_data.get("request_id") or "").strip() or None
+            if req_id and not external_write_bridge.pending(cid, req_id):
+                self._ext_write_queue_done += 1
+                continue
+            self._show_external_write_dialog(next_data, cid)
+            return
+
+        self._ext_write_queue_done = 0
+        self._ext_write_queue_total = 0
+        self._ext_write_conversation_id = ""
+
+    def _close_external_write_dialog(self, drain_queue: bool = False, reason: str = "chat finished"):
+        cid = str(getattr(self, "_ext_write_conversation_id", "")
+                  or (self._tab_id() if hasattr(self, "_tab_id") else "") or "")
+        if drain_queue:
+            self._drain_external_write_queue(cid, reason)
+            self._ext_write_queue_done = 0
+            self._ext_write_queue_total = 0
+
+        dialog = getattr(self, "_ext_write_dialog", None)
+        self._ext_write_dialog = None
+        self._ext_write_active_data = None
+        self._ext_write_conversation_id = ""
+        if dialog is not None:
+            try:
+                dialog.close()
+            except Exception:
+                pass
+            try:
+                dialog.deleteLater()
+            except Exception:
+                pass
+
     def on_chat_finished(self, is_cancelled=False):
-        # 本轮已结束：排干剩余队列并关闭取全文与外部只读授权窗口，避免遗留悬空等待。
+        # 本轮已结束：排干剩余队列并关闭取全文与外部读写授权窗口，避免遗留悬空等待。
         if (getattr(self, "_fulltext_dialog", None) is not None
                 or getattr(self, "_fulltext_queue", None)):
             self._close_fulltext_dialog(
@@ -691,6 +836,12 @@ class ChatResponseFlowMixin:
         if (getattr(self, "_ext_read_dialog", None) is not None
                 or getattr(self, "_ext_read_queue", None)):
             self._close_external_read_dialog(
+                drain_queue=True,
+                reason="cancelled by the user" if is_cancelled else "chat finished",
+            )
+        if (getattr(self, "_ext_write_dialog", None) is not None
+                or getattr(self, "_ext_write_queue", None)):
+            self._close_external_write_dialog(
                 drain_queue=True,
                 reason="cancelled by the user" if is_cancelled else "chat finished",
             )

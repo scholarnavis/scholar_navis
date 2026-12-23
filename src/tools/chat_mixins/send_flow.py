@@ -633,13 +633,16 @@ class ChatSendFlowMixin:
             return
         self._silent_cancel = bool(silent)
 
-        # 若当前轮次正挂起等待非 OA 全文补全或工作区外只读授权，取消时必须同步唤醒并解除阻塞。
+        # 若当前轮次正挂起等待非 OA 全文补全或工作区外读写授权，取消时必须同步唤醒并解除阻塞。
         try:
-            from src.core import external_read_bridge, fulltext_bridge
+            from src.core import external_read_bridge, external_write_bridge, fulltext_bridge
             fulltext_bridge.cancel_conversation(
                 self._tab_id(), message="generation cancelled by user"
             )
             external_read_bridge.cancel_conversation(
+                self._tab_id(), message="generation cancelled by user"
+            )
+            external_write_bridge.cancel_conversation(
                 self._tab_id(), message="generation cancelled by user"
             )
         except Exception:

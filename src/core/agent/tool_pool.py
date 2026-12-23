@@ -30,6 +30,7 @@ ALWAYS_TOOL_KEYS = (
     "list_workspace_files",
     "read_external_file",
     "list_external_directory",
+    "write_external_file",
     "run_workspace_python",
     "check_installed_packages",
 )

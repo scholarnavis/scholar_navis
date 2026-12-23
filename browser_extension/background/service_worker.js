@@ -1379,29 +1379,52 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
             ? Number(msg.targetTabId)
             : null;
         const openMode = String(msg.openMode || '').toLowerCase();
+        const boundTabUrl = String(msg.boundTabUrl || '').trim();
 
-        if (openMode === 'pinned' && targetTabId != null) {
-          try {
-            const updated = await chrome.tabs.update(targetTabId, {
-              url: msg.url,
-              active: true,
-            });
-            if (updated?.windowId != null) {
-              await chrome.windows.update(updated.windowId, { focused: true }).catch(() => {});
+        const updateAndRespond = async (tid) => {
+          const updated = await chrome.tabs.update(tid, {
+            url: msg.url,
+            active: true,
+          });
+          if (updated?.windowId != null) {
+            await chrome.windows.update(updated.windowId, { focused: true }).catch(() => {});
+          }
+          sendResponse({
+            ok: true,
+            action: 'updated',
+            tab: {
+              id: updated?.id ?? tid,
+              url: updated?.url || updated?.pendingUrl || msg.url,
+              title: updated?.title || '',
+              windowId: updated?.windowId ?? winId,
+            },
+          });
+        };
+
+        if (openMode === 'pinned') {
+          if (targetTabId != null) {
+            try {
+              await updateAndRespond(targetTabId);
+              return;
+            } catch {
+              // Stale boundTabId (e.g. after restart or tab reopen); try matching by boundTabUrl next.
             }
-            sendResponse({
-              ok: true,
-              action: 'updated',
-              tab: {
-                id: updated?.id ?? targetTabId,
-                url: updated?.url || updated?.pendingUrl || msg.url,
-                title: updated?.title || '',
-                windowId: updated?.windowId ?? winId,
-              },
-            });
-            return;
-          } catch {
-            // Bound tab no longer exists; fall through to creating a new tab.
+          }
+          if (boundTabUrl) {
+            try {
+              const allTabs = await chrome.tabs.query({});
+              const matches = (allTabs || []).filter((t) => urlsMatchForRebind(t.url, boundTabUrl));
+              const picked =
+                (winId != null ? matches.find((t) => t.windowId === winId) : null) ||
+                matches[0] ||
+                null;
+              if (picked?.id != null) {
+                await updateAndRespond(picked.id);
+                return;
+              }
+            } catch {
+              // Fall through to creating a new tab.
+            }
           }
         }
 

@@ -1157,6 +1157,22 @@ function renderFormattedMarkdown(container, rawText) {
     errorDetailsLabel: msg('error_panel_details'),
     imageLoadingLabel: msg('md_image_loading'),
     resolveLocalImageSrc: getCachedLocalImageSrc,
+    onAskUserSubmit: (answer) => {
+      if (!answer || state.remoteGenerating || els.btnSend.disabled) return;
+      els.userInput.value = answer;
+      handleSendQuery();
+    },
+    onDeepPlanAction: (action, payload) => {
+      if (state.remoteGenerating || els.btnSend.disabled) return;
+      if (action === 'skip' && payload?.query) {
+        els.userInput.value = `[DEEP_PLAN_SKIPPED] ${payload.query}`;
+        handleSendQuery();
+      } else if (action === 'confirm' && Array.isArray(payload?.subTasks) && payload.subTasks.length > 0) {
+        const lines = payload.subTasks.map((st, idx) => `${idx + 1}. ${st.query}`).join('\n');
+        els.userInput.value = `[DEEP_PLAN_CONFIRMED]\n${lines}`;
+        handleSendQuery();
+      }
+    },
   });
   hydrateLocalImages(container);
 }
@@ -1604,7 +1620,11 @@ async function openLocalWorkspaceTarget({
     reveal,
   });
   if (!res?.ok) {
-    showBannerNotice(msg('err_open_local_failed', { err: res?.error || 'Unknown error' }), 4500);
+    const rawErr = String(res?.error || 'Unknown error');
+    const errMsg = /Unknown message type/i.test(rawErr)
+      ? `${rawErr}（扩展后台需重载：请在浏览器扩展管理页点击刷新 Scholar Navis 后重试）`
+      : rawErr;
+    showBannerNotice(msg('err_open_local_failed', { err: errMsg }), 5500);
     return;
   }
   const label = displayName || relativePath || (scope === 'scratch' ? 'scratch/' : 'outputs/');
@@ -3144,6 +3164,7 @@ async function openHttpUrlByTabMode(url) {
     url: cleanUrl,
     openMode: strategy.mode,
     targetTabId: strategy.tabId,
+    boundTabUrl: binding?.boundTabUrl || '',
     windowId: strategy.windowId,
   });
   if (res?.ok && strategy.mode === TAB_MODE_PINNED && res.tab?.id != null) {
@@ -4193,7 +4214,14 @@ els.chatContainer?.addEventListener('click', (e) => {
       return;
     }
   }
-  const httpLink = e.target?.closest?.('a.navis-http-link');
+  const httpLink =
+    e.target?.closest?.('a.navis-http-link') ||
+    (() => {
+      const anyAnchor = e.target?.closest?.('a[href]');
+      if (!anyAnchor || anyAnchor.classList.contains('navis-local-file-link')) return null;
+      const hrefVal = anyAnchor.getAttribute('href') || '';
+      return /^https?:\/\//i.test(hrefVal) ? anyAnchor : null;
+    })();
   if (httpLink) {
     // Allow Ctrl/Cmd/Shift-click or non-primary button to fall back to native browser behavior
     if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;

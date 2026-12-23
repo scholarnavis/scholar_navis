@@ -181,7 +181,9 @@ class TestApiTask(BackgroundTask):
             if k not in ["model", "messages", "stream"]:
                 payload[k] = v
 
-        gen_params = sanitize_generation_params(generation_params, include_gemini=False)
+        gen_params = sanitize_generation_params(
+            generation_params, include_gemini=False, include_deepseek=False
+        )
         for k in ("temperature", "top_p"):
             if k in gen_params:
                 payload[k] = gen_params[k]

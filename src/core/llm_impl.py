@@ -14,7 +14,8 @@ from litellm.exceptions import APIError, APIConnectionError, ContextWindowExceed
     AuthenticationError, ServiceUnavailableError, BadRequestError, NotFoundError
 
 from src.core.config_manager import ConfigManager
-from src.core.gemini_impl import (GeminiNativeAdapter, is_native_gemini_endpoint,
+from src.core.gemini_impl import (GeminiNativeAdapter, is_deepseek_endpoint,
+                                  is_native_gemini_endpoint,
                                   sanitize_generation_params)
 from src.core.model_capabilities import (KNOWN_REQUEST_PARAMS, cached_max_output_tokens,
                                          record_context_window, record_max_output_tokens,
@@ -517,14 +518,34 @@ class OpenAICompatibleLLM:
         elif param_mode == "custom":
             custom_params = self._parse_custom_params(model_params)
 
-        # 新版通用参数表（来自设置页 Generation Parameters）：优先覆盖旧默认值。
+        # 新版通用 + DeepSeek 原生参数表（来自设置页 Generation Parameters）：优先覆盖旧默认值。
+        is_deepseek = (
+            self._gemini_adapter is None
+            and is_deepseek_endpoint(self.base_url, self.provider_id)
+        )
         gen_params = sanitize_generation_params(
             self.config_data.get("generation_params"),
             include_gemini=(self._gemini_adapter is not None),
+            include_deepseek=is_deepseek,
         )
         for key in ("temperature", "top_p"):
             if key in gen_params:
                 custom_params[key] = gen_params[key]
+
+        if is_deepseek:
+            ds_thinking = gen_params.get("deepseek_thinking")
+            if ds_thinking in ("enabled", "disabled"):
+                eb = dict(custom_params.get("extra_body") or {}) if isinstance(custom_params.get("extra_body"), dict) else {}
+                eb["thinking"] = {"type": ds_thinking}
+                custom_params["extra_body"] = eb
+            ds_effort = gen_params.get("deepseek_reasoning_effort")
+            if ds_effort in ("none", "low", "high", "max"):
+                custom_params["reasoning_effort"] = ds_effort
+            for pen_key in ("frequency_penalty", "presence_penalty"):
+                if pen_key in gen_params:
+                    custom_params[pen_key] = gen_params[pen_key]
+            if gen_params.get("deepseek_response_format") == "json_object" and "response_format" not in custom_params:
+                custom_params["response_format"] = {"type": "json_object"}
 
         # 非 Gemini 维持历史保底默认值（避免静默改变既有 OpenAI/DeepSeek 行为）；
         # 原生 Gemini 在未指定时留给模型默认（Google 推荐 Gemini 2.5/3 保持默认温度）。
@@ -849,6 +870,9 @@ class OpenAICompatibleLLM:
         payload = self._get_payload_kwargs()
         payload.update(kwargs)
 
+        if payload.get("tools") and isinstance(payload.get("response_format"), dict) and payload["response_format"].get("type") == "json_object":
+            payload.pop("response_format", None)
+
         if is_translation:
             for k in ['tools', 'tool_choice', 'response_format', 'image_generation']:
                 payload.pop(k, None)
@@ -901,9 +925,21 @@ class OpenAICompatibleLLM:
         payload = self._get_payload_kwargs()
         payload.update(kwargs)
 
+        if payload.get("tools") and isinstance(payload.get("response_format"), dict) and payload["response_format"].get("type") == "json_object":
+            payload.pop("response_format", None)
+
         if is_translation:
             for k in ['tools', 'tool_choice', 'response_format', 'image_generation']:
                 payload.pop(k, None)
+
+        hide_deepseek_thoughts = False
+        if self._gemini_adapter is None and is_deepseek_endpoint(self.base_url, self.provider_id):
+            ds_params = sanitize_generation_params(
+                self.config_data.get("generation_params"),
+                include_gemini=False,
+                include_deepseek=True,
+            )
+            hide_deepseek_thoughts = ds_params.get("deepseek_include_thoughts") == "false"
 
         processed_messages = self._process_messages(messages)
         stream = payload.pop("stream", True)
@@ -959,8 +995,8 @@ class OpenAICompatibleLLM:
                 delta = chunk.choices[0].delta
 
                 # 提取思考内容（跨 provider 字段名兼容，务必先于 content 判定，
-                # 避免思考链被当成正文输出）
-                reasoning = _extract_reasoning(delta)
+                # 避免思考链被当成正文输出）；若 DeepSeek 配置了隐藏思考过程则过滤。
+                reasoning = "" if hide_deepseek_thoughts else _extract_reasoning(delta)
                 # 提取正文内容
                 content = getattr(delta, 'content', None)
 

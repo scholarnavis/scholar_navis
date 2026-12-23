@@ -57,6 +57,13 @@ def extract_pdf(path: str) -> Tuple[List[Tuple[int, str]], Dict[str, Any]]:
     meta: Dict[str, Any] = {}
     first_text = ""
     page_data: List[Dict[str, Any]] = []
+    ocr_mode = ""
+    try:
+        from src.core.deepseek_tools import get_deepseek_ocr_mode
+        ocr_mode = get_deepseek_ocr_mode()
+    except Exception:
+        ocr_mode = ""
+
     doc = None
     try:
         doc = fitz.open(path)
@@ -70,35 +77,67 @@ def extract_pdf(path: str) -> Tuple[List[Tuple[int, str]], Dict[str, Any]]:
         first_text = " ".join(
             doc[i].get_text() for i in range(min(3, doc.page_count)))
 
-        try:
-            import pymupdf4llm
+        # 若用户显式启用 DeepSeek Rich Layout OCR（复杂表格/公式优先），优先调用云端 OCR；
+        # 失败时无缝降级本地 PyMuPDF。
+        if ocr_mode == "rich_layout_recognition":
             try:
-                page_data = pymupdf4llm.to_markdown(doc, page_chunks=True) or []
-            except TypeError:           # 旧版只接受路径
-                page_data = pymupdf4llm.to_markdown(path, page_chunks=True) or []
-        except Exception as e:
-            logger.debug("Markdown extraction unavailable (%s); falling back to text.", e)
-            page_data = []
-
-        for chunk in page_data:
-            text = str(chunk.get("text") or "").strip()
-            if not text:
-                continue
-            page = int((chunk.get("metadata") or {}).get("page", 0)) + 1
-            pages.append((page, text))
+                from src.core.deepseek_tools import deepseek_ocr_file
+                ocr_res = deepseek_ocr_file(path, purpose="rich_layout_recognition")
+                if ocr_res and ocr_res[0]:
+                    pages, ocr_meta = ocr_res
+                    meta["ocr_provider"] = ocr_meta.get("ocr_provider", "deepseek")
+                    meta["ocr_purpose"] = ocr_meta.get("purpose", "rich_layout_recognition")
+                    if not first_text.strip():
+                        first_text = " ".join(t for _p, t in pages[:3])
+            except Exception as e:
+                logger.warning("DeepSeek Rich Layout OCR failed for %s (%s); falling back to local parser.", path, e)
 
         if not pages:
-            # 降级：按页纯文本，一次遍历即可（C 层取词，比 markdown 快一个量级）
-            for index in range(doc.page_count):
-                text = (doc[index].get_text("text") or "").strip()
-                if text:
-                    pages.append((index + 1, text))
+            try:
+                import pymupdf4llm
+                try:
+                    page_data = pymupdf4llm.to_markdown(doc, page_chunks=True) or []
+                except TypeError:           # 旧版只接受路径
+                    page_data = pymupdf4llm.to_markdown(path, page_chunks=True) or []
+            except Exception as e:
+                logger.debug("Markdown extraction unavailable (%s); falling back to text.", e)
+                page_data = []
+
+            for chunk in page_data:
+                text = str(chunk.get("text") or "").strip()
+                if not text:
+                    continue
+                page = int((chunk.get("metadata") or {}).get("page", 0)) + 1
+                pages.append((page, text))
+
+            if not pages:
+                # 降级：按页纯文本，一次遍历即可（C 层取词，比 markdown 快一个量级）
+                for index in range(doc.page_count):
+                    text = (doc[index].get_text("text") or "").strip()
+                    if text:
+                        pages.append((index + 1, text))
     finally:
         if doc is not None:
             try:
                 doc.close()
             except Exception:
                 pass
+
+    # 扫描版 PDF 兜底：本地抽取为空或极短（< 80 字符）且启用了 DeepSeek OCR 时自动补识。
+    total_chars = sum(len(t) for _p, t in pages)
+    if total_chars < 80 and ocr_mode in {"text_recognition", "rich_layout_recognition"}:
+        try:
+            from src.core.deepseek_tools import deepseek_ocr_file
+            ocr_res = deepseek_ocr_file(path, purpose=ocr_mode)
+            if ocr_res and ocr_res[0]:
+                pages, ocr_meta = ocr_res
+                meta["ocr_provider"] = ocr_meta.get("ocr_provider", "deepseek")
+                meta["ocr_purpose"] = ocr_meta.get("purpose", ocr_mode)
+                if not first_text.strip():
+                    first_text = " ".join(t for _p, t in pages[:3])
+                logger.info("DeepSeek OCR recovered %d page(s) for scanned PDF: %s", len(pages), path)
+        except Exception as e:
+            logger.warning("DeepSeek OCR fallback failed for %s: %s", path, e)
 
     # DOI 通常出现在首页/页眉；用正则兜底，避免依赖 PDF 的 XMP 元数据。
     global _DOI_RE

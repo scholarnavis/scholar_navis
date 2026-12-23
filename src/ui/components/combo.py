@@ -2,12 +2,35 @@ import logging
 
 from PySide6.QtCore import QEvent, QPoint, QTimer, Qt
 from PySide6.QtGui import QGuiApplication
-from PySide6.QtWidgets import QComboBox, QLineEdit, QListView, QWidget
+from PySide6.QtWidgets import QAbstractItemView, QComboBox, QLineEdit, QListView, QWidget
 
 from src.core.i18n import tr
 from src.core.theme_manager import ThemeManager
 
 logger = logging.getLogger(__name__)
+
+
+class _NoImeListView(QListView):
+    """下拉弹层列表视图：永久关闭内联编辑与输入法（IME），防止展开下拉框时唤起输入法指示器。"""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.setAttribute(Qt.WA_InputMethodEnabled, False)
+        self.viewport().setAttribute(Qt.WA_InputMethodEnabled, False)
+
+    def currentChanged(self, current, previous):
+        super().currentChanged(current, previous)
+        self.setAttribute(Qt.WA_InputMethodEnabled, False)
+
+    def focusInEvent(self, event):
+        self.setAttribute(Qt.WA_InputMethodEnabled, False)
+        super().focusInEvent(event)
+
+    def inputMethodQuery(self, query):
+        if query == Qt.ImEnabled:
+            return False
+        return None
 
 
 class BaseComboBox(QComboBox):
@@ -42,7 +65,7 @@ class BaseComboBox(QComboBox):
         self._max_popup_height = int(max_popup_height or 0)
         self._popup_search = bool(popup_search) and not searchable
         self._popup_filter = None
-        self.setView(QListView(self))
+        self.setView(_NoImeListView(self))
         if searchable:
             from PySide6.QtWidgets import QCompleter
             self.setEditable(True)
@@ -69,6 +92,15 @@ class BaseComboBox(QComboBox):
         view = self.view()
         view.installEventFilter(self)
         view.viewport().installEventFilter(self)
+
+        # 非可编辑下拉框禁用输入法（IME），避免在 Linux(Fcitx5/IBus)/Windows/macOS
+        # 点击展开弹层获取焦点时误唤起输入法切换指示器。
+        # 注意：setInputMethodHints 会隐式重开 WA_InputMethodEnabled，因此仅设
+        # WA_InputMethodEnabled=False（不可再追加 setInputMethodHints）。
+        if not searchable:
+            self.setAttribute(Qt.WA_InputMethodEnabled, False)
+        view.setAttribute(Qt.WA_InputMethodEnabled, False)
+        view.viewport().setAttribute(Qt.WA_InputMethodEnabled, False)
 
         self.setFocusPolicy(Qt.StrongFocus)
         self.currentTextChanged.connect(self._update_tooltip)
@@ -147,6 +179,13 @@ class BaseComboBox(QComboBox):
         向下、滚回顶部，调用方不必再处理任何定位。
         """
         self.setMaxVisibleItems(self._popup_rows())
+        # 在 super().showPopup() 弹出并获取焦点之前先关闭 IME，避免 Fcitx5/IBus 收到 focus_in
+        view = self.view()
+        if view is not None:
+            view.setAttribute(Qt.WA_InputMethodEnabled, False)
+            pre_container = view.parentWidget()
+            if pre_container is not None and not self.isEditable():
+                pre_container.setAttribute(Qt.WA_InputMethodEnabled, False)
         super().showPopup()
         if self._popup_search:
             self._mount_popup_filter()
@@ -160,6 +199,9 @@ class BaseComboBox(QComboBox):
         if not container.property("navisWheelGuard"):
             container.installEventFilter(self)
             container.setProperty("navisWheelGuard", True)
+        if not self.isEditable():
+            container.setAttribute(Qt.WA_InputMethodEnabled, False)
+        view.setAttribute(Qt.WA_InputMethodEnabled, False)
 
         combo_pos = self.mapToGlobal(QPoint(0, 0))
         widened = container.width() < self.width()
@@ -305,6 +347,9 @@ class BaseComboBox(QComboBox):
             return
         if self._popup_filter is None:
             edit = QLineEdit(container)
+            # 弹层过滤框主要用于过滤英文模型 ID：禁用 IME，避免展开模型下拉框时
+            # 自动聚焦立刻唤起 Fcitx5/IBus 输入法指示器（直接敲字母数字过滤不受影响）。
+            edit.setAttribute(Qt.WA_InputMethodEnabled, False)
             edit.setPlaceholderText(tr("Type to filter…"))
             edit.setClearButtonEnabled(True)
             edit.textChanged.connect(self._filter_popup_rows)
