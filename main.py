@@ -210,39 +210,6 @@ class StartupWorker(QThread):
             time.sleep(0.1)
             from src.ui.main_window import MainWindow
             from src.core.mcp_manager import MCPManager
-            phase_done("model metadata")
-
-            # LiteLLM 官方模型表可能更新（GPT-6/新 DeepSeek 等）。缓存 7 天有效；
-            # 启动页明确显示正在更新，最多等 2 秒，慢的话转后台继续，不卡启动。
-            self.sig_progress.emit(86, tr("Updating LiteLLM model metadata..."))
-            import threading
-            from src.core.token_estimator import ensure_litellm_model_map_fresh
-
-            refresh_result = {}
-
-            def _refresh_model_metadata():
-                try:
-                    refresh_result["count"] = ensure_litellm_model_map_fresh()
-                    if refresh_result.get("count"):
-                        from src.core.signals import GlobalSignals
-                        GlobalSignals().model_metadata_changed.emit()
-                except Exception as e:
-                    self.logger.debug("LiteLLM model metadata refresh skipped: %s", e)
-
-            refresh_thread = threading.Thread(
-                target=_refresh_model_metadata, daemon=True,
-                name="litellm-model-map")
-            refresh_thread.start()
-            wait_deadline = time.time() + 2.0
-            while refresh_thread.is_alive() and time.time() < wait_deadline:
-                time.sleep(0.05)
-            if refresh_thread.is_alive():
-                self.sig_progress.emit(
-                    92, tr("Model metadata is still updating in the background..."))
-            elif refresh_result.get("count"):
-                self.sig_progress.emit(92, tr("Model metadata updated."))
-            else:
-                self.sig_progress.emit(92, tr("Model metadata is up to date."))
             phase_done("ready")
 
             self.sig_progress.emit(100, tr("Ready. Building workspace..."))
@@ -402,6 +369,26 @@ class AppController(QObject):
         # 单一入口触发（内含 _welcome_checked 防重入），此处不再重复调度。
         QTimer.singleShot(450, self._start_embedded_api_server)
         QTimer.singleShot(1500, lambda: MCPManager.get_instance().bootstrap_servers())
+        # 启动阶段不再阻塞检查/更新 LiteLLM 元数据：主窗口就绪稳定后延迟静默执行，
+        # 减少启动耗时与刚进界面时的 GIL 抢占卡顿。
+        QTimer.singleShot(8000, self._refresh_model_metadata_silently)
+
+    def _refresh_model_metadata_silently(self):
+        import threading
+
+        def _worker():
+            try:
+                from src.core.token_estimator import ensure_litellm_model_map_fresh
+                count = ensure_litellm_model_map_fresh()
+                if count:
+                    from src.core.signals import GlobalSignals
+                    GlobalSignals().model_metadata_changed.emit()
+            except Exception as e:
+                self.logger.debug("Background LiteLLM model metadata refresh skipped: %s", e)
+
+        threading.Thread(
+            target=_worker, daemon=True, name="litellm-model-map"
+        ).start()
 
     def _start_embedded_api_server(self):
         from src.core.config_manager import ConfigManager

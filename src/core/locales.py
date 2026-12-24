@@ -1965,6 +1965,9 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "Found {tabs} conversation(s) with {n} message(s).\nThey will be opened as new conversations. Continue?":
             "检测到 {tabs} 个对话（共 {n} 条消息）。\n将以新对话标签页打开，是否继续？",
         "Include workspace files (outputs & scratch)": "同时导出工作区内的文件（outputs 与 scratch）",
+        "Disable size limits (pack all large files)": "关闭体积上限限制（完整打包所有大文件）",
+        "Default limits: 8 MB per non-image attachment (256 MB total) and 512 MB total for workspace files. Enable to export without size limits.":
+            "默认上限：单个非图片附件 8 MB（总计 256 MB）、工作区文件总计 512 MB；勾选后将不受体积限制完整导出。",
         "Import workspace files (outputs & scratch)": "同时导入工作区内的文件（outputs 与 scratch）",
         "Workspace files: {count} file(s), total {size}": "工作区文件：共 {count} 个，总计 {size}",
         "Current conversation workspace has no files.": "当前工作区暂无文件。",
@@ -2005,6 +2008,21 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "Save Settings": "保存设置",
         "Changes reverted to the last saved state.": "已撤销更改并恢复为上次保存的状态。",
         "Export Security": "导出加密保护",
+        "Set a password to encrypt the exported configuration archive (.scfg) with AES-256-GCM.\nLeave completely blank for an unencrypted compressed archive.":
+            "设置口令以使用 AES-256-GCM 加密导出的压缩配置归档（.scfg）。\n留空则导出未加密的压缩归档。",
+        "Scholar Navis Config (*.scfg)": "Scholar Navis 配置归档 (*.scfg)",
+        "Scholar Navis Config (*.scfg *.json)": "Scholar Navis 配置归档 (*.scfg *.json)",
+        "Invalid configuration file: {err}": "无效的配置文件：{err}",
+        "Archive size: {size}": "归档体积：{size}",
+        "Included {n} linked full-text paper(s).": "已包含 {n} 篇已关联论文全文。",
+        "Export linked full-text papers ({n})": "导出已关联的论文全文（{n} 篇）",
+        "Export linked full-text papers (none)": "导出已关联的论文全文（暂无）",
+        "Estimated bundle increase: ~{est} (original {raw}). Uncheck to export settings only.":
+            "预计配置包增加约 {est}（原文件共 {raw}），取消勾选则仅导出配置。",
+        "No linked PDF or full-text files are currently stored.":
+            "当前没有已关联的本地 PDF 或全文文件。",
+        "\n\nLinked full-text papers: {restored} restored, {skipped} kept existing, {failed} failed.":
+            "\n\n已关联论文全文：已恢复 {restored} 篇，保留本机已有 {skipped} 篇，失败 {failed} 篇。",
         "Set a password to encrypt the exported configuration.\nLeave completely blank for an unencrypted JSON export.":
             "设置密码以加密导出的配置文件。\n若留空，则导出为未加密的 JSON 文件。",
         "Min 6 chars (a-zA-Z0-9@_-+=!#$&^*)": "至少 6 位字符（支持字母、数字及 @_-+=!#$&^*）",

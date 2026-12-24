@@ -390,6 +390,8 @@ def inspect_archive(path: str) -> Dict[str, Any]:
 def _write_workspace_blobs(
     conn,
     ws_entries: List[Dict[str, Any]],
+    *,
+    ignore_size_limits: bool = False,
 ) -> Tuple[Dict[int, List[Dict[str, Any]]], Dict[str, Any]]:
     """把各标签页工作区文件写入归档的 ``WORKSPACE_ASSET_SCOPE``，返回每页清单与实际写入统计。"""
     manifests_by_tab: Dict[int, List[Dict[str, Any]]] = {}
@@ -401,16 +403,20 @@ def _write_workspace_blobs(
     for entry in ws_entries:
         local_path = entry["local_path"]
         size_bytes = int(entry.get("size_bytes") or 0)
-        if size_bytes <= 0 or size_bytes > workspace_files.MAX_FILE_BYTES:
+        if size_bytes <= 0 or (not ignore_size_limits and size_bytes > workspace_files.MAX_FILE_BYTES):
             continue
         real_key = os.path.realpath(local_path)
-        if real_key not in seen_real_summary and total_embedded_bytes + size_bytes > WORKSPACE_ARCHIVE_TOTAL_MAX_BYTES:
+        if (
+            not ignore_size_limits
+            and real_key not in seen_real_summary
+            and total_embedded_bytes + size_bytes > WORKSPACE_ARCHIVE_TOTAL_MAX_BYTES
+        ):
             logger.warning("Workspace archive total limit reached; skipping %s", local_path)
             continue
         try:
             with open(local_path, "rb") as f:
-                data = f.read(workspace_files.MAX_FILE_BYTES + 1)
-            if not data or len(data) > workspace_files.MAX_FILE_BYTES:
+                data = f.read() if ignore_size_limits else f.read(workspace_files.MAX_FILE_BYTES + 1)
+            if not data or (not ignore_size_limits and len(data) > workspace_files.MAX_FILE_BYTES):
                 continue
         except OSError as e:
             logger.warning("Read workspace file failed during archive export: %s (%s)", local_path, e)
@@ -461,6 +467,7 @@ def write_archive(
     tabs: Iterable[Dict],
     *,
     include_workspace_files: bool = True,
+    ignore_size_limits: bool = False,
 ) -> Dict[str, Any]:
     """把若干对话写入归档（SQLite 容器），返回统计信息（供日志与结果提示）。
 
@@ -495,7 +502,10 @@ def write_archive(
         paths = filtered_paths
 
     embedded, placeholders = chat_assets.plan_assets(
-        paths, chat_assets.collect_name_hints(all_msgs))
+        paths,
+        chat_assets.collect_name_hints(all_msgs),
+        ignore_limits=ignore_size_limits,
+    )
     placeholders.update(excluded_ws_placeholders)
 
     target_dir = os.path.dirname(os.path.abspath(path)) or "."
@@ -517,7 +527,9 @@ def write_archive(
         written_entries = _write_asset_blobs(conn, embedded, placeholders)
         manifests_by_tab: Dict[int, List[Dict[str, Any]]] = {}
         if include_workspace_files and ws_entries:
-            manifests_by_tab, ws_summary = _write_workspace_blobs(conn, ws_entries)
+            manifests_by_tab, ws_summary = _write_workspace_blobs(
+                conn, ws_entries, ignore_size_limits=ignore_size_limits
+            )
         # 占位信息必须在写消息**之前**定稿：写文件阶段失败的文件也要带上
         chat_assets.annotate_messages(all_msgs, placeholders, detect_missing=False)
 
@@ -536,6 +548,7 @@ def write_archive(
         chat_store.set_meta(conn, "archive_version", ARCHIVE_VERSION)
         chat_store.set_meta(conn, "generated", _now_iso())
         chat_store.set_meta(conn, "include_workspace_files", "1" if include_workspace_files else "0")
+        chat_store.set_meta(conn, "ignore_size_limits", "1" if ignore_size_limits else "0")
         chat_store.set_meta(conn, "workspace_summary", json.dumps(ws_summary, ensure_ascii=False))
     except Exception:
         if conn is not None:
@@ -676,9 +689,13 @@ def _read_sqlite(
                                   or ARCHIVE_VERSION)
         except ValueError:
             archive_version = ARCHIVE_VERSION
+        ignore_size_limits = chat_store.get_meta(conn, "ignore_size_limits", "0") == "1"
         placeholders = chat_store.read_placeholders(conn, chat_store.ARCHIVE_SCOPE)
         attachment_map, assets_payload = _extract_sqlite_assets(
-            conn, placeholders, include_workspace_files=include_workspace_files
+            conn,
+            placeholders,
+            include_workspace_files=include_workspace_files,
+            ignore_size_limits=ignore_size_limits,
         )
 
         # 读取工作区 BLOB（仅在用户选择导入工作区文件时）
@@ -690,7 +707,7 @@ def _read_sqlite(
                 if not digest or blob is None:
                     continue
                 raw_bytes = bytes(blob)
-                if len(raw_bytes) > workspace_files.MAX_FILE_BYTES:
+                if not ignore_size_limits and len(raw_bytes) > workspace_files.MAX_FILE_BYTES:
                     continue
                 if hashlib.sha256(raw_bytes).hexdigest() != digest:
                     logger.warning("Workspace blob sha256 mismatch; skipping %s", digest)
@@ -733,6 +750,7 @@ def _read_sqlite(
                             "original_path": str(item.get("original_path") or ""),
                             "size_bytes": len(blob_bytes),
                             "blob": blob_bytes,
+                            "ignore_size_limit": ignore_size_limits,
                         })
                     if entries_with_data:
                         tab_obj["workspace_files_entries"] = entries_with_data
@@ -803,6 +821,7 @@ def restore_tab_workspace_files(
                 mode="overwrite",
                 tab_name=tab_name,
                 conversation_id=conversation_id,
+                ignore_size_limit=bool(item.get("ignore_size_limit")),
             )
             restored += 1
             if orig and saved.get("local_path"):
@@ -817,6 +836,7 @@ def _extract_sqlite_assets(
     placeholders: Dict[str, Dict[str, Any]],
     *,
     include_workspace_files: bool = True,
+    ignore_size_limits: bool = False,
 ) -> Tuple[Dict[str, str], Dict[str, Dict[str, Any]]]:
     """把归档内的资产 BLOB 解到内容寻址仓库，返回 ``(原路径->本机路径, 资产描述)``。"""
     mapping: Dict[str, str] = {}
@@ -839,8 +859,13 @@ def _extract_sqlite_assets(
         blob = row.get("blob")
         dest = None
         if blob is not None:
-            dest = chat_assets.store_blob(digest, os.path.splitext(entry)[1],
-                                          bytes(blob), int(row.get("size") or 0))
+            dest = chat_assets.store_blob(
+                digest,
+                os.path.splitext(entry)[1],
+                bytes(blob),
+                int(row.get("size") or 0),
+                ignore_size_limit=ignore_size_limits,
+            )
         if not dest:
             placeholders[original] = {
                 "status": chat_assets.STATUS_MISSING,

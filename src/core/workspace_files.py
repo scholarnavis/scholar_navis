@@ -640,6 +640,7 @@ def import_file(
     content_type: str = "",
     tab_name: Any = "",
     conversation_id: str = "",
+    ignore_size_limit: bool = False,
 ) -> Dict[str, Any]:
     """将浏览器抓取/下载的原始数据原子写入对话沙盒（默认 ``scratch/<tab>/inputs/``）。
 
@@ -656,7 +657,7 @@ def import_file(
     data = bytes(content)
     if len(data) == 0:
         raise SandboxViolationError("Imported content must not be empty.")
-    if len(data) > MAX_FILE_BYTES:
+    if not ignore_size_limit and len(data) > MAX_FILE_BYTES:
         raise SandboxViolationError(
             f"Imported file size ({len(data)} bytes) exceeds limit ({MAX_FILE_BYTES} bytes)."
         )

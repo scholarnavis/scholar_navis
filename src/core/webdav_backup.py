@@ -31,11 +31,17 @@ logger = logging.getLogger("Core.WebDAV")
 #: 远端备份文件名前缀。列表只认这个前缀，避免把目录里其它文件当成备份。
 BACKUP_PREFIX = "scholar_navis_backup_"
 
-#: 备份文件扩展名
-BACKUP_SUFFIX = ".json"
+#: 新版备份文件扩展名（压缩配置容器 .scfg）
+BACKUP_SUFFIX = ".scfg"
+#: 远端清单识别的全部合法扩展名（兼容历史 .json 备份，确保旧备份仍可恢复）
+SUPPORTED_BACKUP_SUFFIXES = (".scfg", ".json")
 
-#: (连接, 读取) 超时。备份文件只有几百 KB，读超时给足弱网余量。
-_TIMEOUT = (10.0, 120.0)
+#: (连接, 读取) 超时。普通 PROPFIND / MKCOL 等元数据请求用这个值。
+_TIMEOUT = (15.0, 120.0)
+#: 大文件上传/下载超时：urllib3 在写请求体阶段沿用第一个超时值，
+#: 配合 256 KB 分块流式上传避免单次 socket write 撞 10s 超时。
+_TRANSFER_TIMEOUT = (60.0, 600.0)
+_UPLOAD_CHUNK_BYTES = 256 * 1024
 
 _DAV_NS = "{DAV:}"
 
@@ -86,9 +92,11 @@ def backup_file_name(now: Optional[float] = None) -> str:
 
 
 def is_backup_name(name: str) -> bool:
-    """是否为本程序产生的备份文件名（下载前的第一道校验）。"""
+    """是否为本程序产生的备份文件名（下载前的第一道校验，兼容 .scfg 与历史 .json）。"""
     text = str(name or "")
-    return (text.startswith(BACKUP_PREFIX) and text.lower().endswith(BACKUP_SUFFIX)
+    low = text.lower()
+    return (text.startswith(BACKUP_PREFIX)
+            and any(low.endswith(suf) for suf in SUPPORTED_BACKUP_SUFFIXES)
             and "/" not in text and "\\" not in text)
 
 
@@ -107,6 +115,36 @@ def restore_staging_path() -> str:
     from src.core.attachment_parser import cache_root
 
     return os.path.join(cache_root(), "backup_restore", f"restore_last{BACKUP_SUFFIX}")
+
+
+class _ProgressFileWrapper:
+    """带长度声明与进度/取消钩子的只读文件包装器。
+
+    提供 ``read()`` 与 ``__len__()`` 让 ``requests`` / ``urllib3`` 以标准定长
+    ``Content-Length`` 流式分块发送（避免生成器触发 ``Transfer-Encoding: chunked``
+    导致部分 WebDAV 服务端拒收，同时避免整块 ``sendall`` 撞单次写超时）。
+    """
+
+    def __init__(self, fh, total: int, progress_cb=None, is_cancelled=None):
+        self._fh = fh
+        self._total = int(total)
+        self._sent = 0
+        self._progress_cb = progress_cb
+        self._is_cancelled = is_cancelled
+
+    def __len__(self) -> int:
+        return self._total
+
+    def read(self, size: int = -1) -> bytes:
+        if callable(self._is_cancelled) and self._is_cancelled():
+            raise InterruptedError("Backup upload cancelled by user.")
+        read_size = _UPLOAD_CHUNK_BYTES if (size is None or size < 0) else min(size, _UPLOAD_CHUNK_BYTES)
+        chunk = self._fh.read(read_size)
+        if chunk:
+            self._sent += len(chunk)
+            if callable(self._progress_cb):
+                self._progress_cb(self._sent, self._total)
+        return chunk
 
 
 class WebDAVClient:
@@ -150,12 +188,13 @@ class WebDAVClient:
         self._session = session
         return session
 
-    def _request(self, method: str, url: str, **kwargs):
+    def _request(self, method: str, url: str, timeout=None, **kwargs):
         session = self._open_session()
         auth = (self._username, self._password) if self._username else None
         try:
             return session.request(method, url, auth=auth, verify=self._verify,
-                                   timeout=_TIMEOUT, **kwargs)
+                                   timeout=timeout if timeout is not None else _TIMEOUT,
+                                   **kwargs)
         except requests.RequestException as e:
             raise WebDAVError(f"Network error while {method} {url}: {e}") from e
 
@@ -225,15 +264,59 @@ class WebDAVClient:
     def upload_bytes(self, name: str, data: bytes) -> None:
         if not is_backup_name(name):
             raise WebDAVError(f"Refusing to upload a file outside the backup name pattern: {name}")
+        import io
+
+        content_type = (
+            "application/json; charset=utf-8"
+            if str(name).lower().endswith(".json")
+            else "application/octet-stream"
+        )
+        wrapper = _ProgressFileWrapper(io.BytesIO(data), len(data))
         response = self._request(
-            "PUT", _file_url(self.profile, name), data=data,
-            headers={"Content-Type": "application/json; charset=utf-8"})
+            "PUT",
+            _file_url(self.profile, name),
+            timeout=_TRANSFER_TIMEOUT,
+            data=wrapper,
+            headers={"Content-Type": content_type},
+        )
+        self._check(response, f"Uploading '{name}'")
+
+    def upload_file(
+        self,
+        name: str,
+        file_path: str,
+        *,
+        progress_cb=None,
+        is_cancelled=None,
+    ) -> None:
+        """以定长 Content-Length 流式分块上传本地备份文件，避免大文件写超时与内存峰值。"""
+        if not is_backup_name(name):
+            raise WebDAVError(f"Refusing to upload a file outside the backup name pattern: {name}")
+        total = os.path.getsize(file_path)
+        if total <= 0:
+            raise WebDAVError("Generated configuration archive is empty (0 bytes).")
+        content_type = (
+            "application/json; charset=utf-8"
+            if str(name).lower().endswith(".json")
+            else "application/octet-stream"
+        )
+        with open(file_path, "rb") as fh:
+            wrapper = _ProgressFileWrapper(
+                fh, total, progress_cb=progress_cb, is_cancelled=is_cancelled
+            )
+            response = self._request(
+                "PUT",
+                _file_url(self.profile, name),
+                timeout=_TRANSFER_TIMEOUT,
+                data=wrapper,
+                headers={"Content-Type": content_type},
+            )
         self._check(response, f"Uploading '{name}'")
 
     def download_bytes(self, name: str) -> bytes:
         if not is_backup_name(name):
             raise WebDAVError(f"Refusing to download a file outside the backup name pattern: {name}")
-        response = self._request("GET", _file_url(self.profile, name))
+        response = self._request("GET", _file_url(self.profile, name), timeout=_TRANSFER_TIMEOUT)
         self._check(response, f"Downloading '{name}'")
         return response.content
 

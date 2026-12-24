@@ -34,6 +34,7 @@ __all__ = [
     "links_path",
     "resolve",
     "link",
+    "register_imported_link",
     "unlink",
     "all_links",
     "clear",
@@ -239,6 +240,52 @@ def link(doi: str, path: str, title: str = "") -> bool:
         }
         _write_index(index)
     logger.info("Full text linked: %s -> %s", key, path)
+    return True
+
+
+def register_imported_link(
+    doi: str,
+    path: str,
+    *,
+    title: str = "",
+    sha256: str = "",
+    linked_at: str = "",
+    overwrite_existing: bool = False,
+) -> bool:
+    """登记从配置束导入并已落盘的全文关联。
+
+    导入侧已在落盘时校验过文件完整性，这里不再逐篇重新解析 PDF 首页。
+    若本机该 DOI 已有指向现存文件的关联且 ``overwrite_existing=False``，
+    保留本机原路径并返回 ``False``。
+    """
+    key = normalize_doi(doi)
+    abs_path = os.path.abspath(str(path or ""))
+    if not key or not os.path.isfile(abs_path):
+        return False
+    if not abs_path.lower().endswith(SUPPORTED_FULLTEXT_EXTS):
+        return False
+    size, mtime = _stat(abs_path)
+    if size < 0:
+        return False
+    digest = str(sha256 or "").strip().lower() or _sha256(abs_path)
+    with _lock:
+        index = _read_index()
+        existing = index.get(key)
+        if existing and not overwrite_existing:
+            existing_path = str(existing.get("path") or "")
+            if existing_path and os.path.isfile(existing_path):
+                return False
+        index[key] = {
+            "path": abs_path,
+            "doi": key,
+            "title": str(title or ""),
+            "size": size,
+            "mtime": mtime,
+            "sha256": digest,
+            "linked_at": str(linked_at or "") or time.strftime("%Y-%m-%d %H:%M:%S"),
+        }
+        _write_index(index)
+    logger.info("Imported full-text link registered: %s -> %s", key, abs_path)
     return True
 
 

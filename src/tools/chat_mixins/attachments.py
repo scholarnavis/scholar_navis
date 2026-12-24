@@ -440,9 +440,13 @@ class ChatAttachmentsMixin:
         from src.core.chat_archive import collect_tabs_workspace_files
         from src.ui.components.archive_options_dialog import ArchiveWorkspaceOptionsDialog
 
+        container = getattr(self, "tabs_container", None)
+        is_locked_fn = getattr(container, "is_tab_locked", None)
         single_tab = {
             "id": self._tab_id(),
             "name": self._current_conversation_name(),
+            "locked": bool(is_locked_fn(self._tab_id())) if callable(is_locked_fn) else False,
+            "tags": chat_session.load_tab_tags(self._tab_id()),
             "messages": self.history,
         }
         web_ctx = chat_session.load_tab_payload(self._tab_id(), "web_guide_context")
@@ -463,6 +467,7 @@ class ChatAttachmentsMixin:
         if not opt_dlg.exec():
             return
         include_ws = opt_dlg.include_workspace_files
+        ignore_limits = opt_dlg.ignore_size_limits
 
         path, _ = save_file_name(
             self.widget, tr("Export Current Conversation"),
@@ -474,7 +479,12 @@ class ChatAttachmentsMixin:
         if not path.lower().endswith(".schat"):
             path = os.path.splitext(path)[0] + ".schat"
 
-        self._start_export(path, tabs=export_tabs, include_workspace_files=include_ws)
+        self._start_export(
+            path,
+            tabs=export_tabs,
+            include_workspace_files=include_ws,
+            ignore_size_limits=ignore_limits,
+        )
 
     def export_all_conversations(self):
         """导出全部对话到一个归档文件（内容与"逐个导出"等价、可再导入）。
@@ -509,6 +519,7 @@ class ChatAttachmentsMixin:
         if not opt_dlg.exec():
             return
         include_ws = opt_dlg.include_workspace_files
+        ignore_limits = opt_dlg.ignore_size_limits
 
         path, _ = save_file_name(
             self.widget, tr("Export All Conversations"),
@@ -519,7 +530,12 @@ class ChatAttachmentsMixin:
         if not path.lower().endswith(".schat"):
             path = os.path.splitext(path)[0] + ".schat"
 
-        self._start_export(path, tabs=tabs, include_workspace_files=include_ws)
+        self._start_export(
+            path,
+            tabs=tabs,
+            include_workspace_files=include_ws,
+            ignore_size_limits=ignore_limits,
+        )
 
     def _current_conversation_name(self):
         """当前标签页的显示名（用于归档里的对话名）。"""
@@ -530,7 +546,14 @@ class ChatAttachmentsMixin:
         return None
 
 
-    def _start_export(self, path, tabs=None, *, include_workspace_files: bool = True):
+    def _start_export(
+        self,
+        path,
+        tabs=None,
+        *,
+        include_workspace_files: bool = True,
+        ignore_size_limits: bool = False,
+    ):
         """启动后台导出任务并挂上进度弹窗（当前对话 / 全部对话共用同一条链路）。
 
         :param tabs: 传入时按"多对话归档"导出；``None`` 表示导出当前对话的
@@ -583,6 +606,7 @@ class ChatAttachmentsMixin:
             path=path,
             tabs=export_tabs,
             include_workspace_files=include_workspace_files,
+            ignore_size_limits=ignore_size_limits,
         )
 
     def _on_export_state_changed(self, state, msg):
@@ -779,6 +803,10 @@ class ChatAttachmentsMixin:
         if isinstance(imported_web_ctx, dict) and imported_web_ctx:
             from src.core import chat_session
             chat_session.save_tab_payload(self._tab_id(), "web_guide_context", imported_web_ctx)
+            set_browser_url = getattr(container, "set_tab_browser_url", None)
+            extract_browser_url = getattr(container, "extract_browser_url", None)
+            if callable(set_browser_url) and callable(extract_browser_url):
+                set_browser_url(self._tab_id(), extract_browser_url(imported_web_ctx))
             try:
                 from src.api.gui_chat_bridge import GuiChatBridge
                 GuiChatBridge.instance().bump_tab_version(self._tab_id())

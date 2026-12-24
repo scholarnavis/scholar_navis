@@ -10,7 +10,14 @@ import logging
 import os
 
 from src.core import safe_io
-from src.core.config_bundle import build_bundle, decompress_limited
+from src.core.config_bundle import (
+    CONFIG_ARCHIVE_SUFFIX,
+    build_bundle,
+    decompress_limited,
+    estimate_fulltext_export,
+    inspect_config_archive,
+    restore_fulltext_articles,
+)
 from src.core.core_task import TaskManager, TaskMode
 from src.core.i18n import tr
 from src.task.config_task import ExportConfigTask, ImportConfigTask
@@ -31,23 +38,33 @@ class ConfigTransferMixin:
         self._execute_export()
 
     def _execute_export(self):
-        # 1. 获取加密密码
+        # 1. 获取加密密码与导出选项（默认导出关联文章，并预估体积）
         from src.ui.components.dialog import ExportPasswordDialog, ProgressDialog
-        pwd_dlg = ExportPasswordDialog(self.widget)
+        ft_estimate = estimate_fulltext_export()
+        pwd_dlg = ExportPasswordDialog(self.widget, fulltext_estimate=ft_estimate)
         pwd_dlg.exec()
         if pwd_dlg.is_cancelled:
             return
         password = pwd_dlg.password
+        include_fulltext = bool(pwd_dlg.include_fulltext)
 
-        # 2. 选择保存路径
+        # 2. 选择保存路径（统一输出为 .scfg 压缩归档）
         path, _ = save_file_name(
-            self.widget, tr("Save Config"), "scholar_navis_config.json", "JSON (*.json)"
+            self.widget,
+            tr("Save Config"),
+            f"scholar_navis_config{CONFIG_ARCHIVE_SUFFIX}",
+            tr("Scholar Navis Config (*.scfg)"),
         )
         if not path:
             return
+        if not path.lower().endswith(CONFIG_ARCHIVE_SUFFIX):
+            path = os.path.splitext(path)[0] + CONFIG_ARCHIVE_SUFFIX
 
-        # 3. 准备数据束（构成与排除项的唯一口径见 src/core/config_bundle.py）
-        bundle = build_bundle(self.config, self.llm_configs)
+        # 3. 准备基础数据束（关联全文体积可能较大，交由后台 ExportConfigTask 打包，避免卡顿 UI）
+        llm_configs = getattr(self, "llm_configs", None)
+        if not llm_configs and hasattr(self, "_load_llm_config"):
+            llm_configs = self._load_llm_config()
+        bundle = build_bundle(self.config, llm_configs or [], include_fulltext=False)
 
         self.btn_export.setEnabled(False)
         pd = ProgressDialog(self.widget, tr("Security Export"),
@@ -63,24 +80,30 @@ class ConfigTransferMixin:
             task_id="export_cfg",
             path=path,
             password=password,
-            bundle=bundle
+            bundle=bundle,
+            include_fulltext=include_fulltext,
         )
 
     def _finalize_export(self, result, path, pd):
-        """处理导出任务结果并持久化至磁盘"""
+        """处理导出任务结果（.scfg 已在后台任务中原子落盘）"""
         self.btn_export.setEnabled(True)
 
         if result.get("success"):
-            try:
-                # 原子写：直接 open('w') 会先截断用户目标路径上的同名文件，
-                # 中途失败就只剩半截 JSON，原有备份也一并被毁。
-                safe_io.atomic_write_json(path, result)
-                pd.show_finish_state(
-                    True, tr("Export Successful"),
-                    tr("Configuration bundle has been securely saved to:\n{path}").format(path=path))
-            except (OSError, TypeError, ValueError) as e:
-                pd.show_finish_state(False, tr("Write Error"),
-                                     tr("Failed to write file to disk: {err}").format(err=e))
+            from src.core.file_types import format_file_size
+
+            size_bytes = int(result.get("size_bytes") or 0)
+            ft_count = int(result.get("fulltext_count") or 0)
+            extra = []
+            if size_bytes > 0:
+                extra.append(tr("Archive size: {size}").format(size=format_file_size(size_bytes)))
+            if ft_count > 0:
+                extra.append(tr("Included {n} linked full-text paper(s).").format(n=ft_count))
+            suffix = ("\n\n" + "\n".join(extra)) if extra else ""
+            pd.show_finish_state(
+                True,
+                tr("Export Successful"),
+                tr("Configuration bundle has been securely saved to:\n{path}").format(path=path) + suffix,
+            )
         else:
             pd.show_finish_state(
                 False, tr("Export Failed"),
@@ -96,17 +119,21 @@ class ConfigTransferMixin:
         # Support retry flow without opening file dialog twice
         path = auto_path
         if not path:
-            path, _ = open_file_name(self.widget, tr("Import Config Bundle"), "", "JSON (*.json)")
+            path, _ = open_file_name(
+                self.widget,
+                tr("Import Config Bundle"),
+                "",
+                tr("Scholar Navis Config (*.scfg *.json)"),
+            )
         if not path: return
 
-        # Quick Format Check
+        # Quick Format Check（自动识别新版 .scfg 压缩容器与历史 .json）
         try:
-            with open(path, 'r', encoding='utf-8') as f:
-                preview_bundle = json.load(f)
-            is_encrypted = "payload" in preview_bundle and "salt" in preview_bundle
+            info = inspect_config_archive(path)
+            is_encrypted = bool(info.get("encrypted"))
         except Exception as e:
             StandardDialog(self.widget, tr("Import Error"),
-                           tr("Invalid JSON file: {err}").format(err=e)).exec()
+                           tr("Invalid configuration file: {err}").format(err=e)).exec()
             return
 
         password = None
@@ -173,12 +200,18 @@ class ConfigTransferMixin:
                             tr("Failed to restore skill {name}: {err}").format(name=s_name, err=e),
                             "error")
 
+            # 区块是延迟构建的：导入回填 UI 前必须先确保全部设置区块已创建，
+            # 否则未构建区块的控件不会加载导入值，点保存时可能被默认值覆盖。
+            if hasattr(self, "_ensure_sections_built"):
+                self._ensure_sections_built()
+
             if "settings" in final_data:
                 imported_settings = final_data.get("settings", {}).copy()
 
-                # 算力设备随本地推理一起下线：导入时不再校验 inference_device，
-                # 旧配置包里残留的这个键原样保留也无害（没有消费者）。
-                self.config.user_settings = imported_settings
+                # 在当前默认值底盘上覆盖导入键值，避免导入旧版本配置包时丢失新版本新增键。
+                merged_settings = dict(self.config.user_settings or {})
+                merged_settings.update(imported_settings)
+                self.config.user_settings = merged_settings
 
             if "rss_feeds" in final_data:
                 imported_feeds = final_data.get("rss_feeds")
@@ -189,6 +222,21 @@ class ConfigTransferMixin:
                     safe_io.atomic_write_json(rss_path, imported_feeds, indent=2)
                     self.logger.info("Imported %d RSS feed(s) into %s",
                                      len(imported_feeds), rss_path)
+
+            fulltext_note = ""
+            ft_stats = result.get("fulltext_restore_stats")
+            if ft_stats is None and "fulltext_articles" in final_data:
+                ft_stats = restore_fulltext_articles(final_data.get("fulltext_articles"))
+            if isinstance(ft_stats, dict):
+                restored_n = int(ft_stats.get("restored") or 0)
+                skipped_n = int(ft_stats.get("skipped_existing") or 0)
+                failed_n = int(ft_stats.get("failed") or 0)
+                if restored_n or skipped_n or failed_n:
+                    fulltext_note = tr(
+                        "\n\nLinked full-text papers: {restored} restored, {skipped} kept existing, {failed} failed."
+                    ).format(restored=restored_n, skipped=skipped_n, failed=failed_n)
+                if hasattr(self, "_refresh_fulltext_links"):
+                    self._refresh_fulltext_links()
 
             if "mcp_servers" in final_data:
                 self.config.mcp_servers = final_data.get("mcp_servers", {}).copy()
@@ -219,7 +267,7 @@ class ConfigTransferMixin:
                 tr("Import Successful"),
                 tr("Configuration bundle ({mode}) has been loaded into the interface.\n\n"
                    "Please click 'Save Settings' at the bottom to apply these changes permanently.")
-                .format(mode=mode) + model_note
+                .format(mode=mode) + fulltext_note + model_note
             )
             from src.ui.components.toast import ToastManager
             ToastManager().show(

@@ -6,7 +6,7 @@ import time
 
 import psutil
 from PySide6.QtCore import Qt, QTimer, Signal
-from PySide6.QtWidgets import (QLabel, QFrame, QHBoxLayout, QLineEdit, QProgressBar,
+from PySide6.QtWidgets import (QCheckBox, QLabel, QFrame, QHBoxLayout, QLineEdit, QProgressBar,
                                QScrollArea, QSizePolicy, QWidget)
 
 from src.ui.components.dialogs.base import BaseDialog
@@ -355,16 +355,22 @@ class UnsavedChangesDialog(BaseDialog):
 
 
 class ExportPasswordDialog(BaseDialog):
-    def __init__(self, parent):
-        super().__init__(parent, title=tr("Export Security"), width=420)
+    def __init__(self, parent, fulltext_estimate=None):
+        super().__init__(parent, title=tr("Export Security"), width=440)
         self.password = None
         self.is_cancelled = True
         self.regex = re.compile(r'^[a-zA-Z0-9@_\-+=!#$&^*]+$')
 
+        est = fulltext_estimate if isinstance(fulltext_estimate, dict) else {}
+        article_count = int(est.get("article_count") or 0)
+        raw_bytes = int(est.get("raw_bytes") or 0)
+        est_bytes = int(est.get("estimated_bundle_bytes") or 0)
+        self.include_fulltext = article_count > 0
+
         lbl = QLabel(
             tr(
-                "Set a password to encrypt the exported configuration.\n"
-                "Leave completely blank for an unencrypted JSON export."
+                "Set a password to encrypt the exported configuration archive (.scfg) with AES-256-GCM.\n"
+                "Leave completely blank for an unencrypted compressed archive."
             )
         )
         lbl.setWordWrap(True)
@@ -378,12 +384,55 @@ class ExportPasswordDialog(BaseDialog):
         self.content_layout.addWidget(lbl)
         self.content_layout.addWidget(self.inp_pass)
 
+        # 是否一并导出已关联的论文全文（默认勾选，并预估配置包增量大小）
+        if fulltext_estimate is not None:
+            from src.core.file_types import format_file_size
+
+            self.chk_include_fulltext = QCheckBox()
+            self.chk_include_fulltext.setStyleSheet(
+                f"color: {self.tm.color('text_main')}; font-size: 13px; border: none; background: transparent;"
+            )
+            self.lbl_fulltext_estimate = QLabel()
+            self.lbl_fulltext_estimate.setWordWrap(True)
+            self.lbl_fulltext_estimate.setStyleSheet(
+                f"color: {self.tm.color('text_muted')}; font-size: 11px; border: none; background: transparent; padding-left: 22px;"
+            )
+
+            if article_count > 0:
+                self.chk_include_fulltext.setText(
+                    tr("Export linked full-text papers ({n})").format(n=article_count)
+                )
+                self.chk_include_fulltext.setChecked(True)
+                self.lbl_fulltext_estimate.setText(
+                    tr("Estimated bundle increase: ~{est} (original {raw}). Uncheck to export settings only.").format(
+                        est=format_file_size(est_bytes),
+                        raw=format_file_size(raw_bytes),
+                    )
+                )
+            else:
+                self.chk_include_fulltext.setText(tr("Export linked full-text papers (none)"))
+                self.chk_include_fulltext.setChecked(False)
+                self.chk_include_fulltext.setEnabled(False)
+                self.lbl_fulltext_estimate.setText(
+                    tr("No linked PDF or full-text files are currently stored.")
+                )
+
+            self.content_layout.addWidget(self.chk_include_fulltext)
+            self.content_layout.addWidget(self.lbl_fulltext_estimate)
+        else:
+            self.chk_include_fulltext = None
+            self.lbl_fulltext_estimate = None
+
         btn_cancel = self.add_button(tr("Cancel"), self.reject)
         btn_confirm = self.add_button(tr("Confirm"), self._validate, is_primary=True)
         btn_cancel.setFixedWidth(100)
         btn_confirm.setFixedWidth(100)
 
     def _validate(self):
+        if self.chk_include_fulltext is not None:
+            self.include_fulltext = bool(
+                self.chk_include_fulltext.isEnabled() and self.chk_include_fulltext.isChecked()
+            )
         pwd = self.inp_pass.text()
         if not pwd:
             self.is_cancelled = False

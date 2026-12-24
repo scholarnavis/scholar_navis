@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QGroupBox, QHBoxLayout, QHeade
                                QLabel, QPushButton, QTableWidget, QTableWidgetItem,
                                QVBoxLayout)
 
-from src.core.config_bundle import build_bundle
+from src.core.config_bundle import build_bundle, estimate_fulltext_export
 from src.core.core_task import TaskManager, TaskMode
 from src.core.i18n import tr
 from src.core.theme_manager import ThemeManager
@@ -299,13 +299,18 @@ class BackupSectionMixin:
         if not profile:
             return
 
-        pwd_dlg = ExportPasswordDialog(self.widget)
+        pwd_dlg = ExportPasswordDialog(
+            self.widget, fulltext_estimate=estimate_fulltext_export()
+        )
         pwd_dlg.exec()
         if pwd_dlg.is_cancelled:
             return
 
         # 与本地导出同一构造口径：上传的是已保存的配置，未保存的界面改动不进包。
-        bundle = build_bundle(self.config, self.llm_configs)
+        llm_configs = getattr(self, "llm_configs", None)
+        if not llm_configs and hasattr(self, "_load_llm_config"):
+            llm_configs = self._load_llm_config()
+        bundle = build_bundle(self.config, llm_configs or [], include_fulltext=False)
 
         self._webdav_transfer_intent = "upload"
         self._set_backup_busy(True)
@@ -316,7 +321,8 @@ class BackupSectionMixin:
         self.upload_pd.show()
         self.webdav_transfer_mgr.start_task(
             UploadWebDAVBackupTask, "webdav_upload", mode=TaskMode.THREAD,
-            profile=profile, password=pwd_dlg.password, bundle=bundle)
+            profile=profile, password=pwd_dlg.password, bundle=bundle,
+            include_fulltext=bool(pwd_dlg.include_fulltext))
 
     def _on_restore_backup(self):
         name = self._selected_backup_name()

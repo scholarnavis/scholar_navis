@@ -176,7 +176,9 @@ def file_digest(path: str) -> Optional[str]:
 
 
 def store_blob(digest: str, ext: str, data: bytes,
-               expected_size: int = 0) -> Optional[str]:
+               expected_size: int = 0,
+               *,
+               ignore_size_limit: bool = False) -> Optional[str]:
     """把一段字节写入内容寻址仓库，返回落点路径；校验不通过返回 ``None``。
 
     归档（SQLite BLOB）解包走这里：摘要必须与库内登记一致、体积必须等于登记值
@@ -186,7 +188,7 @@ def store_blob(digest: str, ext: str, data: bytes,
     if not _is_digest(digest) or not isinstance(data, (bytes, bytearray)):
         return None
     size = len(data)
-    if size > ASSET_EXTRACT_MAX_BYTES:
+    if not ignore_size_limit and size > ASSET_EXTRACT_MAX_BYTES:
         logger.warning("Asset blob rejected: %d bytes exceeds extraction limit", size)
         return None
     if expected_size and size != expected_size:
@@ -346,7 +348,9 @@ def _card_artifact_paths(messages: Iterable[Dict]) -> List[str]:
 #  规划
 # --------------------------------------------------------------------------- #
 def plan_assets(paths: Iterable[str],
-                name_hints: Optional[Dict[str, str]] = None
+                name_hints: Optional[Dict[str, str]] = None,
+                *,
+                ignore_limits: bool = False
                 ) -> Tuple[Dict[str, Dict[str, Any]], Dict[str, Dict[str, Any]]]:
     """把路径分成"可内嵌"与"占位符"两类，返回 ``(embedded, placeholders)``。
 
@@ -387,7 +391,7 @@ def plan_assets(paths: Iterable[str],
         size = int(stat.st_size)
         is_image = file_extension(path) in IMAGE_EXTS
         limit = EMBED_IMAGE_MAX_BYTES if is_image else EMBED_FILE_MAX_BYTES
-        if size > limit:
+        if not ignore_limits and size > limit:
             placeholders[path] = {"status": STATUS_TOO_LARGE, "name": name,
                                   "size": size, "limit": limit}
             continue
@@ -399,7 +403,7 @@ def plan_assets(paths: Iterable[str],
         # 同一内容只占一份预算：先看摘要，再判断总量，避免同一文件出现两次时
         # 第二次被误判为"总量超限"。
         if digest not in counted_digests:
-            if total + size > EMBED_TOTAL_MAX_BYTES:
+            if not ignore_limits and total + size > EMBED_TOTAL_MAX_BYTES:
                 placeholders[path] = {"status": STATUS_TOTAL_LIMIT, "name": name,
                                       "size": size, "limit": EMBED_TOTAL_MAX_BYTES}
                 continue

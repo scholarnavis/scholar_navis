@@ -51,6 +51,11 @@ class ArchiveWorkspaceOptionsDialog(BaseDialog):
     def include_workspace_files(self) -> bool:
         return bool(self._total_count > 0 and self.chk_workspace.isChecked())
 
+    @property
+    def ignore_size_limits(self) -> bool:
+        chk = getattr(self, "chk_ignore_limits", None)
+        return bool(chk is not None and chk.isChecked())
+
     def _build_ui(self):
         if self._description:
             self.lbl_desc = QLabel(self._description)
@@ -124,6 +129,34 @@ class ArchiveWorkspaceOptionsDialog(BaseDialog):
             self._category_labels = []
 
         self.content_layout.addWidget(card)
+
+        if self._mode == "export":
+            limit_card = QFrame()
+            limit_card.setObjectName("ArchiveWsCard")
+            limit_layout = QVBoxLayout(limit_card)
+            limit_layout.setContentsMargins(12, 10, 12, 10)
+            limit_layout.setSpacing(4)
+
+            self.chk_ignore_limits = QCheckBox(
+                tr("Disable size limits (pack all large files)")
+            )
+            self.chk_ignore_limits.setObjectName("ArchiveWsCheck")
+            self.chk_ignore_limits.setChecked(False)
+            limit_layout.addWidget(self.chk_ignore_limits)
+
+            self.lbl_limit_hint = QLabel(
+                tr(
+                    "Default limits: 8 MB per non-image attachment (256 MB total) and "
+                    "512 MB total for workspace files. Enable to export without size limits."
+                )
+            )
+            self.lbl_limit_hint.setObjectName("ArchiveWsEmpty")
+            self.lbl_limit_hint.setWordWrap(True)
+            limit_layout.addWidget(self.lbl_limit_hint)
+
+            self.content_layout.addWidget(limit_card)
+        else:
+            self.chk_ignore_limits = None
 
         self.btn_cancel = self.add_button(tr("Cancel"), self.reject)
         confirm_label = tr("Import") if self._mode == "import" else tr("Export")

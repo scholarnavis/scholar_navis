@@ -2107,6 +2107,7 @@ class ExportChatTask(BackgroundTask):
         path = self.kwargs.get("path")
         tab_name = self.kwargs.get("tab_name")
         include_workspace_files = bool(self.kwargs.get("include_workspace_files", True))
+        ignore_size_limits = bool(self.kwargs.get("ignore_size_limits", False))
         if not history and not tabs:
             return {"success": False, "msg": "No valid chat records to export."}
 
@@ -2117,6 +2118,7 @@ class ExportChatTask(BackgroundTask):
                 path,
                 export_tabs,
                 include_workspace_files=include_workspace_files,
+                ignore_size_limits=ignore_size_limits,
             )
             return {"success": True, "path": path, "stats": stats}
         except Exception as e:
