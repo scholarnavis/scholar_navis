@@ -1078,5 +1078,110 @@ class TestWorkspacePythonPipeline(unittest.TestCase):
         self.assertTrue(any("Python plotting OK." in msg for _lvl, msg in logs))
 
 
+class TestBioShellSandbox(unittest.TestCase):
+    def test_detect_bio_tools_safety_and_workspace_shell_execution_and_script_delivery(self):
+        from src.core import bio_shell_sandbox
+
+        # 1. Tool pool registers both new bioinformatics CLI tools
+        self.assertIn("check_installed_bio_tools", ALWAYS_TOOL_KEYS)
+        self.assertIn("run_workspace_shell", ALWAYS_TOOL_KEYS)
+
+        # 2. Bio tool & shell detection works without crashing
+        probe = bio_shell_sandbox.detect_installed_bio_tools(query="awk nonexistent_bio_xyz_tool")
+        self.assertEqual(probe["status"], "success")
+        self.assertIn("shells", probe)
+        self.assertIn("nonexistent_bio_xyz_tool", probe["missing_requested"])
+
+        # 3. Dangerous commands are hard-blocked before execution
+        for bad in (
+            "rm -rf /",
+            "rm -rf ~",
+            "dd if=/dev/zero of=/dev/sda",
+            "Remove-Item -Recurse -Force C:\\",
+            "echo hacked >> ~/.ssh/authorized_keys",
+        ):
+            self.assertIsNotNone(bio_shell_sandbox.check_script_safety(bad), f"Should block: {bad}")
+
+        # 4. Execute bash/sh script in workspace reading inputs/ and writing to NAVIS_OUTPUT_DIR
+        #    while also saving a reproducible .sh deliverable script
+        with tempfile.TemporaryDirectory() as td:
+            with mock.patch.object(workspace_files, "BASE_DIR", td):
+                workspace_files.import_file(
+                    "genes.tsv",
+                    b"gene\tscore\nAT1G01010\t9.5\nAT2G02020\t3.1\n",
+                    scope=workspace_files.SCOPE_SCRATCH,
+                    subdir="inputs",
+                    tab_name="BioCLI",
+                )
+                script = (
+                    "#!/usr/bin/env bash\n"
+                    "set -euo pipefail\n"
+                    "wc -l < \"$NAVIS_INPUT_DIR/genes.tsv\" > \"$NAVIS_OUTPUT_DIR/line_count.txt\"\n"
+                    "echo 'BIO_CLI_OK'\n"
+                )
+                res = bio_shell_sandbox.run_workspace_shell(
+                    script=script,
+                    shell="auto",
+                    execute=True,
+                    save_script_as="count_genes.sh",
+                    tab_name="BioCLI",
+                )
+                self.assertEqual(res["status"], "success", res)
+                self.assertTrue(res["executed"])
+                self.assertIn("BIO_CLI_OK", res["stdout"])
+                rels = {f["relative_path"] for f in res["produced_files"]}
+                self.assertIn("line_count.txt", rels)
+                self.assertIn("count_genes.sh", rels)
+                self.assertIsNotNone(res.get("saved_script"))
+
+                # 5. execute=False saves a reproducible PowerShell (.ps1) & R (.R) script deliverable with run_command
+                ps_res = bio_shell_sandbox.run_workspace_shell(
+                    script="Write-Output 'Run plink2 on HPC'\nplink2 --bfile data --glm\n",
+                    shell="powershell",
+                    execute=False,
+                    save_script_as="run_gwas_hpc",
+                    tab_name="BioCLI",
+                )
+                self.assertEqual(ps_res["status"], "success", ps_res)
+                self.assertFalse(ps_res["executed"])
+                self.assertEqual(ps_res["saved_script"]["relative_path"], "run_gwas_hpc.ps1")
+                self.assertIn("run_gwas_hpc.ps1", ps_res.get("run_command", ""))
+
+                r_res = bio_shell_sandbox.run_workspace_shell(
+                    script="library(ggplot2)\nmessage('plot')\n",
+                    shell="r",
+                    execute=False,
+                    save_script_as="manhattan_plot",
+                    tab_name="BioCLI",
+                )
+                self.assertEqual(r_res["status"], "success", r_res)
+                self.assertEqual(r_res["saved_script"]["relative_path"], "manhattan_plot.R")
+                self.assertIn("Rscript", r_res.get("run_command", ""))
+
+                # 6. Failed shell script auto-saves script + run_command in user_fallback
+                fail_sh = bio_shell_sandbox.run_workspace_shell(
+                    script="echo 'about to fail'\nexit 7\n",
+                    shell="auto",
+                    execute=True,
+                    tab_name="BioCLI",
+                )
+                self.assertEqual(fail_sh["status"], "error")
+                fb_sh = fail_sh.get("user_fallback") or {}
+                self.assertTrue(os.path.isfile(fb_sh.get("path", "")))
+                self.assertIn("file://", fb_sh.get("markdown_link", ""))
+                self.assertIn(fb_sh["relative_path"], fb_sh.get("run_command", ""))
+
+                # 7. Failed Python script auto-saves .py + run_command in user_fallback
+                fail_py = python_sandbox.run_workspace_python(
+                    code="raise RuntimeError('missing_bio_dep')\n",
+                    tab_name="BioCLI",
+                )
+                self.assertEqual(fail_py["status"], "error")
+                fb_py = fail_py.get("user_fallback") or {}
+                self.assertTrue(os.path.isfile(fb_py.get("path", "")))
+                self.assertTrue(fb_py.get("relative_path", "").endswith(".py"))
+                self.assertIn("python", fb_py.get("run_command", "").lower())
+
+
 if __name__ == "__main__":
     unittest.main()

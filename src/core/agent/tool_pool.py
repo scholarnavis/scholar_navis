@@ -32,7 +32,9 @@ ALWAYS_TOOL_KEYS = (
     "list_external_directory",
     "write_external_file",
     "run_workspace_python",
+    "run_workspace_shell",
     "check_installed_packages",
+    "check_installed_bio_tools",
 )
 
 #: 通用多模态生成工具：受 ``MEDIA_GENERATION_TOOLS_ENABLED`` 硬闸控制，默认冻结不进池。

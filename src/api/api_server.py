@@ -1512,6 +1512,7 @@ def api_save_tab_web_context(
     existing_ctx = chat_session.load_tab_payload(tab_id, "web_guide_context")
     merged_ctx = merge_web_context_preserving_imports(body.web_context, existing_ctx)
     chat_session.save_tab_payload(tab_id, "web_guide_context", merged_ctx)
+    bridge.sync_tab_browser_badge(tab_id, merged_ctx)
     ver = bridge.bump_tab_version(tab_id)
     return {"ok": True, "tab_id": tab_id, "sync_version": ver}
 
@@ -2578,6 +2579,7 @@ def start_server_in_background() -> bool:
             return True
 
         import socket
+        import sys
 
         config_mgr = ConfigManager()
         host = str(config_mgr.user_settings.get("api_server_host", "127.0.0.1") or "127.0.0.1")
@@ -2587,6 +2589,8 @@ def start_server_in_background() -> bool:
             port = DEFAULT_API_PORT
 
         probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        if sys.platform != "win32":
+            probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
             probe.bind((host, port))
         except OSError as e:

@@ -592,16 +592,23 @@ test('decodes <ask_user> and <deep_plan> base64 markers into interactive cards a
   assert.ok(!plain.includes(planB64));
 });
 
-test('renders <think> blocks as collapsible scrollable panels while cleanSyncedText strips them for copy', () => {
+test('renders <think> blocks as a single merged scrollable panel while cleanSyncedText strips them for copy', () => {
   const doc = createMockDocument();
   const root = doc.createElement('div');
-  const raw = '<think>Step 1: check WRKY33.\nStep 2: verify DOI.</think>\n\nFinal answer text.';
+  const raw =
+    '<think>Step 1: check WRKY33.</think>\n\n' +
+    '<think>Step 2: verify DOI.</think>\n\n' +
+    '<thinking>Step 3: synthesize.</thinking>\n\n' +
+    'Final answer text.';
   renderMarkdownSafe(root, raw, { doc, lang: 'zh' });
 
   const panels = root.querySelectorAll('.md-think-panel');
   assert.equal(panels.length, 1);
   assert.equal(panels[0].querySelector('.md-think-summary')?.textContent, '思考过程');
-  assert.ok(panels[0].querySelector('.md-think-body')?.textContent.includes('Step 1: check WRKY33.'));
+  const thinkBodyText = panels[0].querySelector('.md-think-body')?.textContent || '';
+  assert.ok(thinkBodyText.includes('Step 1: check WRKY33.'));
+  assert.ok(thinkBodyText.includes('Step 2: verify DOI.'));
+  assert.ok(thinkBodyText.includes('Step 3: synthesize.'));
   assert.ok(root.textContent.includes('Final answer text.'));
 
   // Streaming unclosed <think> renders expanded

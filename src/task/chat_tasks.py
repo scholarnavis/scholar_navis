@@ -1094,15 +1094,15 @@ class ChatGenerationTask(BackgroundTask):
                 pass
             installed_pref_block = (
                 "INSTALLED-FIRST TOOL & PACKAGE PREFERENCE (TWO-TIER WORKFLOW):\n"
-                "1) Prioritize executing directly with ALREADY-INSTALLED local tools and Python packages "
-                "(`run_workspace_python`, including matplotlib/seaborn data visualization). Use `check_installed_packages` "
-                "on demand if you need to verify a niche Python or R package.\n"
-                "2) If none of the locally installed packages fit (e.g., specialized Bioconductor/R workflows "
-                "such as DESeq2/Seurat/clusterProfiler, or uninstalled Python libraries), "
-                "do NOT pretend to run them and do NOT paste long scripts repeatedly in chat — write a complete, "
-                "reproducible, ready-to-run `.py` or `.R` script into `outputs/` via "
-                "`write_workspace_file(scope='output', ...)`, include its clickable `markdown_link`, and provide "
-                "exact install and run commands.\n"
+                "1) Prioritize executing directly with ALREADY-INSTALLED local tools, Python packages "
+                "(`run_workspace_python`, including matplotlib/seaborn data visualization), and local "
+                "bioinformatics CLI / R tools (`check_installed_bio_tools` + `run_workspace_shell` for "
+                ".sh/.ps1/.R scripts). Use `check_installed_packages` on demand to verify niche Python/R packages.\n"
+                "2) If a script fails in the sandbox (missing dependency, uninstalled bio tool, timeout, or HPC-scale job) "
+                "or no local tool fits, do NOT pretend it succeeded: use the returned `user_fallback` "
+                "(or `run_workspace_shell(execute=False, save_script_as=...)` / `write_workspace_file(scope='output', ...)`) "
+                "to deliver the saved `.py` / `.sh` / `.ps1` / `.R` script's clickable `markdown_link` together with "
+                "the exact `run_command` so the user can run it in their own environment.\n"
                 + ("\n".join(installed_local_lines) + "\n\n" if installed_local_lines else "\n")
             )
             dynamic_tool_prompt = (
@@ -1157,7 +1157,7 @@ class ChatGenerationTask(BackgroundTask):
             "4. FALLBACK TOOL CALLING (CRITICAL FOR REASONING MODELS): If your native function calling API is disabled (e.g., DeepSeek-R1), you MUST invoke tools manually by outputting exactly this JSON block in your response text: ```json {\"name\": \"tool_name\", \"arguments\": {\"arg\": \"value\"}} ```\n"
             "5. CROSS-DOMAIN FLEXIBILITY (CRITICAL): If the user's request matches the capability of ANY available tool (e.g., checking train tickets, weather, web search), you MUST use that tool to assist them, EVEN IF the request is not related to academic research.\n"
             "6. DIAGRAMS & DATA VISUALIZATION: use mermaid code blocks ONLY for non-data diagrams (flowcharts, architecture, relationships). Data-driven charts/plots (bubble, bar, scatter, volcano, heatmap, enrichment) should be generated via `run_workspace_python` (using matplotlib/seaborn and saving PNG/SVG figures into `NAVIS_OUTPUT_DIR`), never as plain text or a mermaid diagram.\n"
-            f"7. WORKSPACE FILES & PYTHON SANDBOX (write_workspace_file / edit_workspace_file / read_workspace_file / display_workspace_file / list_workspace_files / run_workspace_python): To keep context compact and deliver rich structured outputs, use relative paths in this conversation's sandboxed workspace. Use scope='scratch' for intermediate drafts or imported browser data ('inputs/...') and scope='output' for final deliverables (reports, curated tables, datasets, scripts). DEFAULT DIFF EDITING RULE: When modifying an EXISTING workspace file, ALWAYS use `edit_workspace_file` (passing minimal `unified_diff` hunks or targeted `edits`) instead of rewriting the whole file with `write_workspace_file` — this preserves context budget. SILENT DIFF RULE: Unless the user EXPLICITLY asks to view/output/generate a diff (e.g. 'show diff', '对比修改', '输出 DIFF'), do NOT display ```diff code blocks or save extra `.diff` files in your reply; briefly summarize the changes in natural language and include the updated file's clickable `markdown_link`. You can invoke `run_workspace_python` (cwd=scratch/<tab>/, write final outputs into os.environ['NAVIS_OUTPUT_DIR']) to clean, parse, statistically analyze, or transform tabular/sequence files, and include returned 'markdown_link' verbatim for output files.{py_runtime_note}\n\n"
+            f"7. WORKSPACE FILES, LOCAL DATA DISCOVERY & SANDBOX EXECUTION (list_workspace_files / read_workspace_file / write_workspace_file / edit_workspace_file / display_workspace_file / run_workspace_python / run_workspace_shell / check_installed_bio_tools): WORKSPACE-DATA-FIRST RULE: You are explicitly allowed and encouraged to inspect and search this conversation's workspace directory (`list_workspace_files`) for any already-available datasets, tables, sequences, or prior outputs under `scratch/<tab>/inputs/`, `scratch/<tab>/`, and `outputs/<tab>/`; whenever usable data exists in the workspace, read and use it directly (via `read_workspace_file` or scripts reading `$NAVIS_INPUT_DIR` / cwd) instead of ignoring it or asking the user to re-upload. Use scope='scratch' for intermediate drafts or imported data ('inputs/...') and scope='output' for final deliverables (reports, curated tables, datasets, scripts). DEFAULT DIFF EDITING RULE: When modifying an EXISTING workspace file, ALWAYS use `edit_workspace_file` (passing minimal `unified_diff` hunks or targeted `edits`) instead of rewriting the whole file with `write_workspace_file` — this preserves context budget. SILENT DIFF RULE: Unless the user EXPLICITLY asks to view/output/generate a diff (e.g. 'show diff', '对比修改', '输出 DIFF'), do NOT display ```diff code blocks or save extra `.diff` files in your reply; briefly summarize the changes in natural language and include the updated file's clickable `markdown_link`. You can invoke `run_workspace_python` or `run_workspace_shell` (cwd=scratch/<tab>/, write final outputs into `NAVIS_OUTPUT_DIR`) to analyze, run local bio CLI / R tools, or transform tabular/sequence files, and include returned 'markdown_link' verbatim for output files.{py_runtime_note}\n\n"
             "CLARIFYING QUESTIONS (ask_user TOOL)\n"
             "You can pause and ask the user ONE clarifying question with clickable options via the ask_user tool. "
             "Write the question and 2-6 concrete options in the user's language. NEVER ask when the request is "

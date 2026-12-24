@@ -762,23 +762,30 @@ function extractErrorPanelsToSentinels(rawText, lang = 'zh') {
   let txt = String(rawText || '');
   txt = txt.replace(DESKTOP_CARD_CLEANUP_RE, '');
 
-  // Preserve <think>...</think> and <thinking>...</thinking> blocks as collapsible,
-  // height-capped scrollable panels in rendered messages (while cleanSyncedText still
-  // strips them for plain-text copy).
+  // Merge all <think>...</think> and <thinking>...</thinking> blocks in one message
+  // into a single collapsible, height-capped scrollable panel at the top (matching desktop UX).
+  const thinkParts = [];
+  let hasUnclosedThink = false;
   txt = txt.replace(THINK_BLOCK_RE, (_, inner) => {
     const clean = String(inner || '').trim();
-    if (!clean) return '';
-    const idx = thinkBlocks.length;
-    thinkBlocks.push({ text: clean, unclosed: false });
-    return `\n\n\u0000THINK_BLOCK_${idx}\u0000\n\n`;
+    if (clean) thinkParts.push(clean);
+    return '\n';
   });
   txt = txt.replace(THINK_OPEN_UNCLOSED_RE, (_, inner) => {
     const clean = String(inner || '').trim();
-    if (!clean) return '';
-    const idx = thinkBlocks.length;
-    thinkBlocks.push({ text: clean, unclosed: true });
-    return `\n\n\u0000THINK_BLOCK_${idx}\u0000\n\n`;
+    if (clean) {
+      thinkParts.push(clean);
+      hasUnclosedThink = true;
+    }
+    return '\n';
   });
+  if (thinkParts.length > 0) {
+    thinkBlocks.push({
+      text: thinkParts.join('\n\n'),
+      unclosed: hasUnclosedThink,
+    });
+    txt = `\u0000THINK_BLOCK_0\u0000\n\n${txt.trimStart()}`;
+  }
 
   txt = txt.replace(ERROR_PANEL_RE, (_, b64) => {
     const decoded = decodeErrorPanelPayload(b64, lang);

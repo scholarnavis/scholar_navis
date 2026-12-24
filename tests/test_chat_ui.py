@@ -1304,6 +1304,58 @@ class TestCrossPlatformTabNameRules(unittest.TestCase):
             tool.rename_tab(t2, "Rice Genomics")
             self.assertEqual(tool.tab_name(t2), "Rice Genomics")
 
+    def test_browser_extension_tab_icon_and_open_page(self):
+        from PySide6.QtGui import QDesktopServices
+        from src.core import chat_session
+        from src.tools.chat_tool import ChatTool
+
+        web_ctx = {
+            "topUrl": "https://data.soybase.org/Glycine/max/genomes/",
+            "siteOrigin": "https://data.soybase.org",
+            "tabBinding": {"boundTabUrl": "https://data.soybase.org/Glycine/max/genomes/"},
+        }
+        payloads = {"ext-tab-1": web_ctx}
+
+        with (
+            mock.patch.object(
+                chat_session,
+                "load_manifest",
+                return_value=("ext-tab-1", [
+                    {"id": "ext-tab-1", "name": "SoyBase GWAS", "locked": False},
+                    {"id": "local-tab-2", "name": "Local Chat", "locked": False},
+                ]),
+            ),
+            mock.patch.object(chat_session, "load_tab_payload", side_effect=lambda tid, k: payloads.get(tid)),
+            mock.patch.object(chat_session, "load_tab", return_value=[]),
+            mock.patch.object(chat_session, "save_manifest"),
+            mock.patch.object(chat_session, "save_tab"),
+            mock.patch.object(chat_session, "register_flush_hook"),
+            mock.patch.object(QDesktopServices, "openUrl", return_value=True) as mock_open,
+        ):
+            tool = ChatTool()
+            widget = tool.get_ui_widget()
+            self.addCleanup(widget.deleteLater)
+
+            ext_item = tool._tab_bar._items["ext-tab-1"]
+            local_item = tool._tab_bar._items["local-tab-2"]
+
+            # Browser-originated tab shows browser SVG button; local tab hides it
+            self.assertFalse(ext_item._btn_browser.isHidden())
+            self.assertTrue(local_item._btn_browser.isHidden())
+            self.assertIn("data.soybase.org", ext_item._btn_browser.toolTip())
+
+            # Inline rename temporarily hides browser icon and restores on cancel
+            ext_item.start_rename()
+            self.assertTrue(ext_item._btn_browser.isHidden())
+            ext_item._cancel_rename()
+            self.assertFalse(ext_item._btn_browser.isHidden())
+
+            # Clicking browser SVG button opens the linked browser URL
+            ext_item._btn_browser.click()
+            mock_open.assert_called_once()
+            opened_qurl = mock_open.call_args[0][0]
+            self.assertEqual(opened_qurl.toString(), "https://data.soybase.org/Glycine/max/genomes/")
+
 
 if __name__ == "__main__":
     unittest.main()

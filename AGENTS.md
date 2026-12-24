@@ -78,6 +78,8 @@ browser_extension/   Chrome/Edge MV3 科研网页操作引导扩展（Side Panel
 | `safe_io.py` | 文件读写基础设施的唯一实现：原子写（临时文件 + fsync + 替换）、损坏文件隔离、不可信来源的安全落盘 | `atomic_write_json`、`quarantine_corrupt`、`ensure_within`、`safe_child_name` |
 | `workspace_files.py` | 对话级沙盒文件读写唯一入口：结果文件 `outputs/<标签名>/` 与中间草稿 `scratch/<标签名>/` 隔离，严格禁止绝对路径、`..` 与符号链接逃逸，输出可直接点击的 `file://` 链接 | `write_file`、`read_file`、`list_files`、`resolve_sandbox_path`、`import_file` |
 | `python_sandbox.py` | 对话级沙盒 Python 3 子进程执行器：资源上限与 `ulimit`、私有 `TMPDIR`、无头 `MPLBACKEND=Agg`；内置 `matplotlib`/`pillow`/`numpy`/`pandas`/`scipy`/`Biopython` 并探测本机生信包，在 `scratch/<标签名>/` 运行后扫描 `NAVIS_OUTPUT_DIR` 新产出标注 `is_image` 与 `markdown_link`，由 `AgentRuntime` 自动同 stem 去重内联渲染进聊天气泡（兼容冻结包 `--run-python-sandbox`） | `run_workspace_python`、`resolve_python_runtime`、`describe_runtime_for_prompt` |
+| `bio_shell_sandbox.py` | 本机生信 CLI 工具探测与工作区 Shell/PowerShell 脚本执行器：扫描 50+ 生信工具（BLAST+/samtools/bcftools/plink/seqkit/mafft/iqtree 等）与 conda/mamba 路径；在 `scratch/<标签名>/` 中运行 `.sh`/`.ps1` 脚本（硬拦截毁灭性系统命令、超时杀进程树）或仅保存可复现脚本到 `outputs/<标签名>/` 交付用户 | `detect_installed_bio_tools`、`run_workspace_shell`、`check_script_safety` |
+| `external_write_bridge.py` | 工作区外本地文件安全写入逐次审批通道（零持久授权缓存、FIFO 排队、桌面弹窗 + HTTP API 同步）：展示「发起程序 / 目标位置（新建或覆盖）/ 写入内容预览与 SHA-256」三要素并硬拦截系统与凭据目录 | `inspect_write_request`、`execute_approved_write`、`begin`、`wait`、`signal`、`deny_all_pending` |
 | `workspace_gc.py` | `scholar_workspace` 过期内容的保留策略与清理：证据链 TTL、未引用资产（按 `asset_links` 判定）、迁移备份、旧快照、AI 中间目录 `scratch/` TTL、Chromium 缓存（不动 `outputs/`）。启动后台执行并节流，删除失败只降级为日志 | `collect`、`run_in_background`、`policy` |
 
 ### 3.2 配置、密钥与开关

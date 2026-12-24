@@ -10,8 +10,8 @@ from typing import Any, Dict, List, Optional, Tuple
 
 logger = logging.getLogger(__name__)
 
-from PySide6.QtCore import Qt, Signal, QEvent, QTimer, QSize, QRect, QRectF
-from PySide6.QtGui import (QBrush, QColor, QGuiApplication, QImageReader, QPainter, QPixmap,
+from PySide6.QtCore import Qt, Signal, QEvent, QPoint, QTimer, QSize, QRect, QRectF
+from PySide6.QtGui import (QBrush, QColor, QCursor, QGuiApplication, QImageReader, QPainter, QPixmap,
                            QTextBlockFormat, QTextCharFormat, QTextCursor, QTextFormat,
                            QFont)
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel,
@@ -624,6 +624,7 @@ class OverflowBlock(QScrollArea):
         # 拖选自动滚动：QTextBrowser 自身的滚动条被强制关闭（滚动由本容器提供），
         # Qt 原生的"选区拖到视口边缘就自动滚动"因此失效——这里在浏览器视口上补回来。
         self._edge_dir = (0, 0)
+        self._edge_selecting = False
         self._edge_timer = QTimer(self)
         self._edge_timer.setInterval(self._EDGE_INTERVAL_MS)
         self._edge_timer.timeout.connect(self._auto_scroll_step)
@@ -763,21 +764,26 @@ class OverflowBlock(QScrollArea):
 
     # --- 拖选到边缘自动滚动（横向为主，纵向同理） ---
     def eventFilter(self, obj, event):
-        """浏览器视口上的鼠标事件：把视口左右/上下边缘当作选区的自动滚动触发带。
+        """浏览器视口上的鼠标事件：把可见滚动视口的左右/上下边缘当作选区自动滚动触发带。
 
         只有"按住左键拖动选区"时才生效；事件一律不拦截（返回 False），选中行为仍由
-        QTextBrowser 自己完成——本类只负责推滚动条。
+        QTextBrowser 自己完成——本类只负责推滚动条并在滚动时同步延伸选区。
         """
         if obj is self.browser.viewport():
             etype = event.type()
             if etype == QEvent.MouseButtonPress:
                 if event.button() == Qt.LeftButton:
-                    pos = event.position()
-                    self._update_edge_dir(pos.x(), pos.y())
+                    self._edge_selecting = True
+                    self._edge_dir = (0, 0)
+                    self._edge_timer.stop()
             elif etype == QEvent.MouseMove:
-                if event.buttons() & Qt.LeftButton:
-                    pos = event.position()
-                    self._update_edge_dir(pos.x(), pos.y())
+                if self._edge_selecting and (event.buttons() & Qt.LeftButton):
+                    # 必须把 browser.viewport()（完整内容画布）坐标映射到本 QScrollArea
+                    # 的可见 viewport()，否则内容宽于视口时右边缘永远判不到。
+                    vp_pos = self.browser.viewport().mapTo(
+                        self.viewport(), event.position().toPoint()
+                    )
+                    self._update_edge_dir(vp_pos.x(), vp_pos.y())
                 else:
                     # 拖拽已在别处结束（没收到 Release 的兜底）：停表
                     self._stop_edge_scroll()
@@ -786,9 +792,9 @@ class OverflowBlock(QScrollArea):
         return super().eventFilter(obj, event)
 
     def _update_edge_dir(self, x, y):
-        """按指针到视口各边的距离更新自动滚动方向（0 表示该轴不滚）。"""
+        """按指针到可见视口（self.viewport）各边的距离更新自动滚动方向（0 表示该轴不滚）。"""
         band = self._EDGE_BAND_PX
-        vp = self.browser.viewport()
+        vp = self.viewport()
         w, h = vp.width(), vp.height()
         dir_x = dir_y = 0
         if self.horizontalScrollBar().maximum() > 0:
@@ -813,8 +819,28 @@ class OverflowBlock(QScrollArea):
         return int(round(self._EDGE_STEP_MIN
                          + (self._EDGE_STEP_MAX - self._EDGE_STEP_MIN) * ratio))
 
+    def _extend_selection_to_cursor(self):
+        """滚动条推进后，把文本选区终点同步延伸到当前可见视口内鼠标所指位置。"""
+        vp = self.viewport()
+        if vp.width() <= 0 or vp.height() <= 0:
+            return
+        vp_pt = vp.mapFromGlobal(QCursor.pos())
+        clamped_vp = QPoint(
+            max(0, min(vp.width() - 1, vp_pt.x())),
+            max(0, min(vp.height() - 1, vp_pt.y())),
+        )
+        bvp_pt = vp.mapTo(self.browser.viewport(), clamped_vp)
+        hit = self.browser.cursorForPosition(bvp_pt)
+        cur = self.browser.textCursor()
+        if cur.position() != hit.position():
+            cur.setPosition(hit.position(), QTextCursor.KeepAnchor)
+            self.browser.setTextCursor(cur)
+
     def _auto_scroll_step(self):
-        """计时器每拍推进滚动条；两轴都推不动（已到边界）就停表，避免空转。"""
+        """计时器每拍推进滚动条并同步延伸选区；松键或已到边界时停表。"""
+        if not self._edge_selecting or not (QGuiApplication.mouseButtons() & Qt.LeftButton):
+            self._stop_edge_scroll()
+            return
         dir_x, dir_y = self._edge_dir
         moved = False
         for delta, bar in ((dir_x, self.horizontalScrollBar()),
@@ -824,10 +850,13 @@ class OverflowBlock(QScrollArea):
             before = bar.value()
             bar.setValue(before + delta)
             moved = moved or bar.value() != before
-        if not moved:
+        if moved:
+            self._extend_selection_to_cursor()
+        else:
             self._edge_timer.stop()
 
     def _stop_edge_scroll(self):
+        self._edge_selecting = False
         self._edge_dir = (0, 0)
         self._edge_timer.stop()
 

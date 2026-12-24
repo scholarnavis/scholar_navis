@@ -228,16 +228,13 @@ class RPlotCardWidget(QFrame):
             )
             return
         try:
-            ok = QDesktopServices.openUrl(QUrl.fromLocalFile(target))
-            if ok:
-                logger.info(f"Opened plot with system viewer: {target}")
-            else:
-                logger.warning(f"System viewer failed to open: {target}")
-                from src.ui.components.toast import ToastManager
-                ToastManager().show(
-                    "No system image viewer could be started for this file.", "error")
+            from src.ui.components.image_viewer import open_image_viewer
+            open_image_viewer(target, parent=self.window(), prefer_external=True)
         except Exception as e:
-            logger.error(f"Failed to open plot with system viewer: {e}")
+            logger.error(f"Failed to open plot image: {e}")
+            from src.ui.components.toast import ToastManager
+            ToastManager().show(
+                "No system image viewer could be started for this file.", "error")
 
     # --------------------------------------------------------------- theme ---
     def _apply_theme(self):

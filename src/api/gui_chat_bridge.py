@@ -125,6 +125,21 @@ class GuiChatBridge:
             self._tab_versions[tab_id] = ver
             return ver
 
+    def sync_tab_browser_badge(self, tab_id: str, web_context: Optional[Dict[str, Any]]) -> None:
+        """同步刷新桌面端标签栏上该标签的浏览器来源图标。"""
+        if not self.is_gui_attached() or not tab_id or not isinstance(web_context, dict):
+            return
+
+        def _update():
+            ct = self._chat_tool
+            if ct is not None and hasattr(ct, "set_tab_browser_url") and hasattr(ct, "extract_browser_url"):
+                ct.set_tab_browser_url(tab_id, ct.extract_browser_url(web_context))
+
+        try:
+            self._run_main(_update)
+        except Exception:
+            pass
+
     def get_tab_version(self, tab_id: str) -> int:
         with self._state_lock:
             return self._tab_versions.get(tab_id, 0)
@@ -292,6 +307,8 @@ class GuiChatBridge:
             tname = ct.tab_name(tid) or (name or "New Chat")
             if isinstance(web_context, dict) and web_context:
                 chat_session.save_tab_payload(tid, "web_guide_context", web_context)
+                if hasattr(ct, "set_tab_browser_url") and hasattr(ct, "extract_browser_url"):
+                    ct.set_tab_browser_url(tid, ct.extract_browser_url(web_context))
             self.bump_tab_version(tid)
             return {"id": tid, "name": tname, "is_active": True}
 
@@ -400,6 +417,7 @@ class GuiChatBridge:
             existing_ctx = chat_session.load_tab_payload(tab_id, "web_guide_context")
             merged_ctx = merge_web_context_preserving_imports(page_context, existing_ctx)
             chat_session.save_tab_payload(tab_id, "web_guide_context", merged_ctx)
+            self.sync_tab_browser_badge(tab_id, merged_ctx)
 
         turn_id = f"bridge-{uuid.uuid4().hex[:12]}"
         evt = self.register_turn_waiter(turn_id, with_stream=with_stream)

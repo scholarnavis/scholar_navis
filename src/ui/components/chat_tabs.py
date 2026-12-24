@@ -44,6 +44,8 @@ class ChatTabItem(QWidget):
     sig_activated = Signal(str)
     sig_close_requested = Signal(str)
     sig_renamed = Signal(str, str)
+    #: 点击浏览器扩展来源图标：恢复/打开对应的浏览器网页标签页
+    sig_browser_clicked = Signal(str)
     #: (tab_id, 全局坐标) —— 由标签栏弹出上下文菜单
     sig_context_menu = Signal(str, QPoint)
 
@@ -53,12 +55,13 @@ class ChatTabItem(QWidget):
     HEIGHT = 30
 
     def __init__(self, tab_id: str, name: str, parent: Optional[QWidget] = None,
-                 locked: bool = False):
+                 locked: bool = False, browser_url: str = ""):
         super().__init__(parent)
         self.tab_id = tab_id
         self._name = name
         self._active = False
         self._locked = bool(locked)
+        self._browser_url = str(browser_url or "").strip()
         self._edit: Optional[QLineEdit] = None
 
         self.setObjectName("ChatTabItem")
@@ -80,6 +83,15 @@ class ChatTabItem(QWidget):
         self._lock_icon.setFixedSize(12, 12)
         self._lock_icon.setVisible(self._locked)
 
+        self._btn_browser = QToolButton(self)
+        self._btn_browser.setObjectName("ChatTabBrowser")
+        self._btn_browser.setCursor(Qt.PointingHandCursor)
+        self._btn_browser.setAutoRaise(True)
+        self._btn_browser.setFixedSize(18, 18)
+        self._btn_browser.setIconSize(QSize(13, 13))
+        self._btn_browser.setVisible(bool(self._browser_url))
+        self._btn_browser.clicked.connect(lambda: self.sig_browser_clicked.emit(self.tab_id))
+
         self._label = QLabel()
         # 名称不参与鼠标事件：点击落到标签自身（激活/右键菜单统一在标签上处理）
         self._label.setAttribute(Qt.WA_TransparentForMouseEvents, True)
@@ -96,6 +108,7 @@ class ChatTabItem(QWidget):
         self._btn_close.clicked.connect(lambda: self.sig_close_requested.emit(self.tab_id))
 
         layout.addWidget(self._lock_icon)
+        layout.addWidget(self._btn_browser)
         layout.addWidget(self._label)
         layout.addWidget(self._btn_close)
 
@@ -124,6 +137,18 @@ class ChatTabItem(QWidget):
     def is_locked(self) -> bool:
         return self._locked
 
+    def set_browser_url(self, url: str) -> None:
+        clean = str(url or "").strip()
+        if clean == self._browser_url:
+            return
+        self._browser_url = clean
+        if self._edit is None:
+            self._btn_browser.setVisible(bool(self._browser_url))
+        self._refresh_label()
+
+    def browser_url(self) -> str:
+        return self._browser_url
+
     def set_active(self, active: bool) -> None:
         if active == self._active:
             return
@@ -135,6 +160,10 @@ class ChatTabItem(QWidget):
             self._name, Qt.ElideMiddle, self.LABEL_MAX_WIDTH)
         self._label.setText(elided)
         self.setToolTip(f"{self._name} ({tr('Locked')})" if self._locked else self._name)
+        if self._browser_url:
+            self._btn_browser.setToolTip(f"{tr('Open linked browser page')}\n{self._browser_url}")
+        else:
+            self._btn_browser.setToolTip("")
 
     # ---------- 外观 ----------
     def apply_theme(self) -> None:
@@ -163,18 +192,19 @@ class ChatTabItem(QWidget):
                 font-family: {tm.font_family()};
                 border: none;
             }}
-            QToolButton#ChatTabClose {{
+            QToolButton#ChatTabClose, QToolButton#ChatTabBrowser {{
                 background: transparent;
                 border: none;
                 border-radius: 4px;
                 padding: 0px;
             }}
-            QToolButton#ChatTabClose:hover {{
+            QToolButton#ChatTabClose:hover, QToolButton#ChatTabBrowser:hover {{
                 background-color: {tm.color('bg_input')};
             }}
         """)
-        # 关闭/锁定图标是 SVG（Assets/Icons/close.svg, lock.svg），按主题角色色着色
+        # 关闭/锁定/浏览器图标是 SVG（Assets/Icons/close.svg, lock.svg, browser.svg），按主题角色色着色
         self._btn_close.setIcon(tm.icon("close", "text_muted"))
+        self._btn_browser.setIcon(tm.icon("browser", "accent"))
         self._lock_icon.setPixmap(tm.icon("lock", "accent").pixmap(12, 12))
 
     # ---------- 就地改名 ----------
@@ -204,6 +234,7 @@ class ChatTabItem(QWidget):
         """)
         self._layout.insertWidget(0, edit)
         self._lock_icon.setVisible(False)
+        self._btn_browser.setVisible(False)
         self._label.setVisible(False)
         self._btn_close.setVisible(False)
         self._edit = edit
@@ -226,6 +257,7 @@ class ChatTabItem(QWidget):
             edit.hide()
             edit.deleteLater()
         self._lock_icon.setVisible(self._locked)
+        self._btn_browser.setVisible(bool(self._browser_url))
         self._label.setVisible(True)
         self._btn_close.setVisible(not self._locked)
 
@@ -296,6 +328,7 @@ class ChatTabBar(QWidget):
     sig_close_all_requested = Signal()
     sig_renamed = Signal(str, str)
     sig_toggle_lock_requested = Signal(str)
+    sig_browser_requested = Signal(str)
 
     #: 标签栏总高：标签 30px + 溢出时那条 6px 横向滚动条，二者相加仍有余量，
     #: 保证标签在需要横向翻阅时不会被滚动条压扁。
@@ -348,15 +381,19 @@ class ChatTabBar(QWidget):
         self._apply_theme()
 
     # ---------- 标签增删改 ----------
-    def add_tab_item(self, tab_id: str, name: str, locked: bool = False) -> None:
+    def add_tab_item(self, tab_id: str, name: str, locked: bool = False,
+                     browser_url: str = "") -> None:
         if tab_id in self._items:
             self.set_name(tab_id, name)
             self.set_locked(tab_id, locked)
+            if browser_url:
+                self.set_browser_url(tab_id, browser_url)
             return
-        item = ChatTabItem(tab_id, name, self._inner, locked=locked)
+        item = ChatTabItem(tab_id, name, self._inner, locked=locked, browser_url=browser_url)
         item.sig_activated.connect(self.sig_activated.emit)
         item.sig_close_requested.connect(self.sig_close_requested.emit)
         item.sig_renamed.connect(self._on_item_renamed)
+        item.sig_browser_clicked.connect(self.sig_browser_requested.emit)
         item.sig_context_menu.connect(self._show_context_menu)
         # 插到伸缩项之前：标签始终左对齐
         self._strip.insertWidget(self._strip.count() - 1, item)
@@ -381,6 +418,15 @@ class ChatTabBar(QWidget):
     def is_locked(self, tab_id: str) -> bool:
         item = self._items.get(tab_id)
         return item.is_locked() if item is not None else False
+
+    def set_browser_url(self, tab_id: str, url: str) -> None:
+        item = self._items.get(tab_id)
+        if item is not None:
+            item.set_browser_url(url)
+
+    def browser_url(self, tab_id: str) -> str:
+        item = self._items.get(tab_id)
+        return item.browser_url() if item is not None else ""
 
     def set_active(self, tab_id: str) -> None:
         for tid, item in self._items.items():
@@ -410,6 +456,9 @@ class ChatTabBar(QWidget):
             QMenu::separator {{ height: 1px; background: {tm.color('border')}; margin: 4px 8px; }}
         """)
         act_rename = menu.addAction(tm.icon("edit", "text_main"), tr("Rename Tab"))
+        act_browser = None
+        if self.browser_url(tab_id):
+            act_browser = menu.addAction(tm.icon("browser", "accent"), tr("Open Linked Browser Page"))
         act_lock = menu.addAction(
             tm.icon("unlock" if locked else "lock", "text_main"),
             tr("Unlock Tab") if locked else tr("Lock Tab"),
@@ -424,6 +473,8 @@ class ChatTabBar(QWidget):
             item = self._items.get(tab_id)
             if item is not None:
                 item.start_rename()
+        elif act_browser is not None and action is act_browser:
+            self.sig_browser_requested.emit(tab_id)
         elif action is act_lock:
             self.sig_toggle_lock_requested.emit(tab_id)
         elif action is act_close:

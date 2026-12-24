@@ -15,7 +15,7 @@ from PySide6.QtGui import QDesktopServices
 from PySide6.QtCore import QUrl
 from src.core.chat_typography import (PARAM_BY_NAME as _TYPO_PARAMS,
                                       clamp, clamp_font_size, heading_metrics)
-from src.core.file_types import TEXT_VIEWER_EXTS, file_extension
+from src.core.file_types import MARKDOWN_EXTS, TEXT_VIEWER_EXTS, file_extension
 from src.core.platform_env import is_windows, open_with_system, prepare_external_open_path
 from src.core.references import (CITE_LINK_RE, CITE_LINK_TEMPLATE,
                                  render_footer_references, split_footer,
@@ -1658,6 +1658,108 @@ class TextFormatter:
             logger.debug("Repaired glued list markers: split %d marker(s) onto their own line.", splits)
         return '\n'.join(result)
 
+    _FENCE_OPEN_RE = re.compile(r'^([ \t]*)(`{3,}|~{3,})([^\n]*)$')
+
+    @classmethod
+    def _extract_and_normalize_fences(cls, text: str):
+        """规范化并暂存所有围栏代码块（含列表项下的缩进围栏）。
+
+        解决两类常见渲染失败：
+        1. ``python-markdown`` 的 ``fenced_code`` 扩展要求围栏位于第 0 列，
+           列表项下缩进的 ``   ```bash ... ``` `` 会被整体忽略，导致围栏裸露、
+           其中的 ``# 注释`` 被当成一级标题渲染；
+        2. 后续的标题 / 表格 / 分割线 / LaTeX / 化学式救砖正则若扫进代码块，
+           会破坏代码中的 ``#``、``|``、``$VAR``、``---`` 等语法。
+
+        返回 ``(replaced_text, blocks)``，其中每个围栏块已被去缩进到第 0 列
+        并替换为不含任何 Markdown/化学式/LaTeX 特征的占位符。
+        """
+        if not text or ("```" not in text and "~~~" not in text):
+            return text, []
+
+        def _strip_indent(line: str, max_cols: int) -> str:
+            if max_cols <= 0:
+                return line
+            cols = 0
+            idx = 0
+            n = len(line)
+            while idx < n and cols < max_cols:
+                ch = line[idx]
+                if ch == " ":
+                    cols += 1
+                    idx += 1
+                elif ch == "\t":
+                    step = 4 - (cols % 4)
+                    if cols + step > max_cols:
+                        idx += 1
+                        break
+                    cols += step
+                    idx += 1
+                else:
+                    break
+            return line[idx:]
+
+        def _indent_cols(prefix: str) -> int:
+            cols = 0
+            for ch in prefix:
+                cols += (4 - (cols % 4)) if ch == "\t" else 1
+            return cols
+
+        lines = text.split("\n")
+        out_lines = []
+        blocks = []
+        i = 0
+        n = len(lines)
+        while i < n:
+            m = cls._FENCE_OPEN_RE.match(lines[i])
+            if m:
+                indent_str, fence_seq, info = m.group(1), m.group(2), m.group(3)
+                fence_char = fence_seq[0]
+                fence_len = len(fence_seq)
+                # CommonMark: 反引号围栏的 info string 不能再包含反引号（排除行内 ```code```）
+                if fence_char == "`" and "`" in info:
+                    out_lines.append(lines[i])
+                    i += 1
+                    continue
+
+                indent_cols = _indent_cols(indent_str)
+                close_re = re.compile(
+                    rf'^[ \t]*{re.escape(fence_char)}{{{fence_len},}}[ \t]*$'
+                )
+                body = [f"{fence_seq}{info}"]
+                j = i + 1
+                closed = False
+                while j < n:
+                    if close_re.match(lines[j]):
+                        body.append(fence_seq)
+                        j += 1
+                        closed = True
+                        break
+                    body.append(_strip_indent(lines[j], indent_cols))
+                    j += 1
+
+                if not closed:
+                    # 流式未闭合围栏：补临时闭合标记，保证代码形态稳定且不漏出 # 标题
+                    body.append(fence_seq)
+
+                token = f"\x00NAVISFENCEBLOCK{len(blocks)}\x00"
+                blocks.append((token, "\n".join(body)))
+                # 前后确保空行，使 python-markdown 始终将其识别为独立块级围栏
+                if out_lines and out_lines[-1].strip():
+                    out_lines.append("")
+                out_lines.append(token)
+                if j < n and lines[j].strip():
+                    out_lines.append("")
+                i = j
+                continue
+
+            out_lines.append(lines[i])
+            i += 1
+
+        if not blocks:
+            return text, []
+        return "\n".join(out_lines), blocks
+
     @staticmethod
     def markdown_to_html(text, theme_key=None, base_font_px=None,
                          space_before=None, space_after=None):
@@ -1683,6 +1785,10 @@ class TextFormatter:
         # 幂等前提：先清掉上一次渲染注入的主题样式，再重新注入当前主题的样式。
         # 入参既可能是原始 Markdown，也可能是已渲染过的 HTML（气泡重渲染路径）。
         processed_text = TextFormatter._reset_injected_styles(text)
+
+        # 先抽取并规范化围栏代码块（含列表下缩进围栏），避免被下方救砖正则、
+        # LaTeX / 化学式替换破坏，并确保 python-markdown 正确解析为 <pre><code>。
+        processed_text, _fence_blocks = TextFormatter._extract_and_normalize_fences(processed_text)
 
         # ================= 救砖：修复丢失换行符的极度压缩 Markdown =================
         # 0. 先把残缺表格还原成标准 Markdown 表格。表格一旦残缺（分隔行漏写竖线、
@@ -1711,6 +1817,10 @@ class TextFormatter:
 
         processed_text = TextFormatter._render_simple_latex(processed_text)
         processed_text = TextFormatter._render_chemistry(processed_text)
+
+        # 还原规范化后的围栏代码块，再交给 python-markdown 解析
+        for token, block_md in _fence_blocks:
+            processed_text = processed_text.replace(token, block_md)
 
         html = markdown.markdown(processed_text, extensions=['extra', 'nl2br', 'sane_lists', 'tables'])
 
@@ -2506,6 +2616,83 @@ class TextFormatter:
                     render_callback(idx)
             return
 
+        def _try_open_external(path: str, display_name: str = "", default_ext: str = "") -> bool:
+            """优先交由用户系统默认软件打开；失败或不支持时返回 False 以便回退内置查看器。"""
+            try:
+                target_path = prepare_external_open_path(
+                    path,
+                    display_name=display_name,
+                    default_ext=default_ext,
+                )
+                if open_with_system(target_path):
+                    return True
+            except Exception as exc:
+                logger.warning("Failed to open %s with system app: %s", path, exc)
+            return False
+
+        def _open_internal_pdf(path: str, snippet: str, display_name: str) -> bool:
+            viewer = getattr(parent_widget, "pdf_viewer", None)
+            if viewer is None:
+                viewer_cls = load_webengine_viewer(
+                    "src.ui.components.pdf_viewer", "InternalPDFViewer"
+                )
+                if viewer_cls is None:
+                    return False
+                viewer = viewer_cls(qt_parent)
+                parent_widget.pdf_viewer = viewer
+            viewer.load_document(path, 0, snippet, display_name=display_name)
+            return True
+
+        def _open_internal_text(path: str, snippet: str, display_name: str) -> None:
+            from src.ui.components.text_viewer import InternalTextViewer
+            if getattr(parent_widget, "text_viewer", None) is None:
+                parent_widget.text_viewer = InternalTextViewer(qt_parent)
+            parent_widget.text_viewer.load_document(path, snippet, display_name=display_name)
+
+        def _open_local_file_routed(path: str, snippet: str = "", display_name: str = "") -> None:
+            """统一的本地文件打开路由：
+            - Markdown：始终使用内置 Markdown 查看器；
+            - 图片 / PDF / 非 Markdown 文本：优先使用用户系统默认软件，失败或不支持时回退内置查看器；
+            - 其他文件：交由系统默认软件打开。
+            """
+            from src.core.image_utils import is_image_file
+
+            shown_name = display_name or os.path.basename(path)
+            ext = file_extension(path) or file_extension(shown_name)
+
+            if is_image_file(path):
+                from src.ui.components.image_viewer import open_image_viewer
+                open_image_viewer(path, parent=qt_parent, prefer_external=True)
+                return
+
+            if ext == "pdf":
+                if _try_open_external(path, display_name=shown_name, default_ext=".pdf"):
+                    return
+                logger.info("System PDF opener unavailable; falling back to InternalPDFViewer: %s", path)
+                if not _open_internal_pdf(path, snippet, shown_name):
+                    ToastManager().show(
+                        f"Failed to invoke external program: {os.path.basename(path)}",
+                        "error",
+                    )
+                return
+
+            if ext in MARKDOWN_EXTS:
+                _open_internal_text(path, snippet, shown_name)
+                return
+
+            if ext in TEXT_VIEWER_EXTS:
+                if _try_open_external(path, display_name=shown_name):
+                    return
+                logger.info("System text opener unavailable; falling back to InternalTextViewer: %s", path)
+                _open_internal_text(path, snippet, shown_name)
+                return
+
+            if not _try_open_external(path, display_name=shown_name or "document.bin"):
+                ToastManager().show(
+                    f"Failed to invoke external program: {os.path.basename(path)}",
+                    "error",
+                )
+
         # 3. 处理文献/PDF引用跳转
         if scheme == "cite":
             # 必须用 FullyDecoded 取值：QUrlQuery 默认的 PrettyDecoded 不解码
@@ -2523,52 +2710,14 @@ class TextFormatter:
             source_name = query.queryItemValue("name", fully_decoded)
 
             if os.path.exists(file_path):
-                # 扩展名以文件路径为准；部分生产方只提供 display_name，故再回退到
-                # name。旧实现只取 name 的"最后一段"，名字里没有点时会把整个名字
-                # 当扩展名，导致本可内部打开的文件被误判为"未知"而交给系统程序。
-                ext = file_extension(file_path) or file_extension(source_name)
-
-                if ext == 'pdf':
-                    viewer = getattr(parent_widget, 'pdf_viewer', None)
-                    if viewer is None:
-                        viewer_cls = load_webengine_viewer(
-                            "src.ui.components.pdf_viewer", "InternalPDFViewer")
-                        if viewer_cls is None:
-                            # 内置阅读器不可用时退化为系统默认程序打开：路径本来就能
-                            # 交给外部程序（见下方 else 分支），总好过点了没反应。
-                            open_with_system(prepare_external_open_path(file_path, display_name=source_name, default_ext=".pdf"))
-                            return
-                        viewer = viewer_cls(qt_parent)
-                        parent_widget.pdf_viewer = viewer
-                    viewer.load_document(file_path, 0, text_snippet, display_name=source_name)
-
-                elif ext in TEXT_VIEWER_EXTS:
-                    # 能力清单与查看器渲染共用同一份定义（见 core.file_types）
-                    from src.ui.components.text_viewer import InternalTextViewer
-                    if getattr(parent_widget, 'text_viewer', None) is None:
-                        parent_widget.text_viewer = InternalTextViewer(qt_parent)
-                    parent_widget.text_viewer.load_document(file_path, text_snippet, display_name=source_name)
-
-                else:
-                    try:
-                        target_path = prepare_external_open_path(
-                            file_path,
-                            display_name=source_name or "document.bin",
-                        )
-                        if not open_with_system(target_path):
-                            ToastManager().show(
-                                f"Failed to invoke external program: {os.path.basename(target_path)}",
-                                "error",
-                            )
-                    except Exception as e:
-                        ToastManager().show(f"Failed to invoke external program: {str(e)}", "error")
+                _open_local_file_routed(file_path, snippet=text_snippet, display_name=source_name)
             else:
                 ToastManager().show(f"File not found: {source_name or file_path}", "error")
             return
 
         # 3.5 本地文件/目录链接（含工作区写入的结果文件与 outputs/ 目录）：
         #     目录直接用系统文件管理器打开；带 ?reveal=1 时定位文件所在目录；
-        #     图片/PDF/文本走各自内置查看器，其余交由系统默认程序，缺失路径给出明确提示
+        #     Markdown 走内置查看器；图片/PDF/其他文本优先系统默认软件，失败再回退内置查看器
         if scheme == "file":
             try:
                 file_path = url.toLocalFile()
@@ -2603,40 +2752,7 @@ class TextFormatter:
                         )
                     return
 
-                from src.core.image_utils import is_image_file
-                if is_image_file(file_path):
-                    from src.ui.components.image_viewer import open_image_viewer
-                    open_image_viewer(file_path, parent=qt_parent)
-                    return
-
-                ext = file_extension(file_path)
-                source_name = os.path.basename(file_path)
-                if ext == "pdf":
-                    viewer = getattr(parent_widget, "pdf_viewer", None)
-                    if viewer is None:
-                        viewer_cls = load_webengine_viewer(
-                            "src.ui.components.pdf_viewer", "InternalPDFViewer"
-                        )
-                        if viewer_cls is None:
-                            open_with_system(prepare_external_open_path(file_path, display_name=source_name, default_ext=".pdf"))
-                            return
-                        viewer = viewer_cls(qt_parent)
-                        parent_widget.pdf_viewer = viewer
-                    viewer.load_document(file_path, 0, "", display_name=source_name)
-                    return
-
-                if ext in TEXT_VIEWER_EXTS:
-                    from src.ui.components.text_viewer import InternalTextViewer
-                    if getattr(parent_widget, "text_viewer", None) is None:
-                        parent_widget.text_viewer = InternalTextViewer(qt_parent)
-                    parent_widget.text_viewer.load_document(file_path, "", display_name=source_name)
-                    return
-
-                if not open_with_system(os.path.abspath(file_path)):
-                    ToastManager().show(
-                        f"Failed to invoke external program: {os.path.basename(file_path)}",
-                        "error",
-                    )
+                _open_local_file_routed(file_path, snippet="", display_name=os.path.basename(file_path))
                 return
             except Exception as e:
                 logger.warning(f"Failed to open local file link: {e}")

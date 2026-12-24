@@ -245,6 +245,7 @@ class ChatConversation(ChatSearchMixin, ChatSendFlowMixin, ChatResponseFlowMixin
         self.input_container.sig_import_clicked.connect(self.import_chat_history)
         self.input_container.sig_clear_clicked.connect(self.clear_chat_history)
         self.input_container.sig_attach_clicked.connect(self.show_attachment_menu)
+        self.input_container.sig_workspace_clicked.connect(self.open_workspace_folder)
         self.input_container.sig_clear_context_clicked.connect(self.clear_attached_context)
         # 剪贴板图片粘贴：位图（截图工具）与本地图片文件两条路径
         self.input_container.sig_paste_image.connect(self.attach_from_clipboard)
@@ -278,6 +279,33 @@ class ChatConversation(ChatSearchMixin, ChatSendFlowMixin, ChatResponseFlowMixin
         # 历史回灌由容器在"标签页首次激活"时调用 load_messages()，此处不再自恢复。
 
         return self.widget
+
+    def open_workspace_folder(self):
+        """用系统默认文件管理器打开当前对话的工作区目录（outputs/<标签名>/）。"""
+        from src.core import workspace_files
+        from src.core.platform_env import open_with_system
+
+        try:
+            target_path, _ = workspace_files.resolve_open_target(
+                workspace_files.SCOPE_OUTPUT,
+                "",
+                tab_name=self._tab_name(),
+                conversation_id=self.tab_id,
+                create_dir=True,
+            )
+            if not open_with_system(target_path):
+                ToastManager().show(
+                    tr("Failed to open workspace folder: {name}").format(
+                        name=os.path.basename(target_path) or target_path
+                    ),
+                    "error",
+                )
+        except Exception as exc:
+            logger.warning("Failed to open workspace folder: %s", exc)
+            ToastManager().show(
+                tr("Failed to open workspace folder: {name}").format(name=str(exc)),
+                "error",
+            )
 
     def shutdown(self):
         """关闭本标签页：注销退出钩子、断开全局信号、终止生成、释放画面。

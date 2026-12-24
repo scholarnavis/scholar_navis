@@ -21,7 +21,7 @@ from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLabel,
                                QScrollArea, QPushButton)
 
-from src.core.platform_env import open_with_system
+from src.core.platform_env import open_with_system, prepare_external_open_path
 from src.core.theme_manager import ThemeManager, apply_native_titlebar_theme
 from src.ui.components.file_dialogs import save_file_name
 from src.ui.components.toast import ToastManager
@@ -405,12 +405,32 @@ class ImageViewerDialog(QDialog):
         return open_with_system(path)
 
 
-def open_image_viewer(image_path=None, parent=None, raw_bytes=None, svg_bytes=None):
-    """以非模态方式打开查看器（窗口关闭时自动销毁）。
+def open_image_viewer(
+    image_path=None,
+    parent=None,
+    raw_bytes=None,
+    svg_bytes=None,
+    prefer_external: bool = True,
+):
+    """打开本地或内存图片。
 
-    同一父窗口下相同图片已打开时，直接激活既有窗口而不是重复弹窗
-    （双击/单击连续触发时防止窗口堆积）。
+    当 ``prefer_external=True``（默认）且 ``image_path`` 指向已存在的本地文件时，
+    优先交给用户系统默认图片软件打开；若系统软件调用失败、不支持或仅提供内存
+    字节，再自动回退到内置 :class:`ImageViewerDialog` 查看器。
+
+    内置查看器以非模态方式展示（窗口关闭时自动销毁），同一父窗口下相同图片已
+    打开时直接激活既有窗口而不是重复弹窗。
     """
+    if prefer_external and image_path and os.path.exists(image_path):
+        try:
+            target = prepare_external_open_path(image_path)
+            if open_with_system(target):
+                logger.debug("Opened image with system app: %s", target)
+                return None
+        except Exception as exc:
+            logger.warning("System image opener failed for %s: %s", image_path, exc)
+        logger.info("Falling back to internal image viewer for: %s", image_path)
+
     key = os.path.abspath(image_path) if image_path else None
     if key is not None and parent is not None:
         existing = getattr(parent, "_image_viewers", None)

@@ -440,6 +440,7 @@ class ChatInputContainer(QFrame):
     sig_import_clicked = Signal()
     sig_clear_clicked = Signal()
     sig_attach_clicked = Signal()
+    sig_workspace_clicked = Signal()
     sig_clear_context_clicked = Signal()
     sig_remove_image = Signal(object)
     sig_open_image = Signal(str)
@@ -590,6 +591,12 @@ class ChatInputContainer(QFrame):
         self.btn_attach.clicked.connect(self.sig_attach_clicked.emit)
         self.bottom_bar.insertWidget(0, self.btn_attach)
 
+        self.btn_workspace = QPushButton(tr("Folder"))
+        self.btn_workspace.setCursor(Qt.PointingHandCursor)
+        self.btn_workspace.setToolTip(tr("Open the workspace folder for this conversation"))
+        self.btn_workspace.clicked.connect(self.sig_workspace_clicked.emit)
+
+        self.bottom_bar.addWidget(self.btn_workspace)
         self.bottom_bar.addWidget(self.btn_export)
         self.bottom_bar.addWidget(self.btn_import)
         self.bottom_bar.addWidget(self.btn_clear)
@@ -717,6 +724,10 @@ class ChatInputContainer(QFrame):
         self.btn_attach.setText(tr("Attach"))
         self.btn_attach.setIcon(tm.icon("link", "text_muted"))
         self.btn_attach.setStyleSheet(tool_btn_style)
+
+        self.btn_workspace.setText(tr("Folder"))
+        self.btn_workspace.setIcon(tm.icon("folder", "text_muted"))
+        self.btn_workspace.setStyleSheet(tool_btn_style)
 
         if hasattr(self, 'lbl_context_icon'):
             self.lbl_context_icon.setPixmap(tm.icon("link", "accent").pixmap(14, 14))

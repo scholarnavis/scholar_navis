@@ -742,7 +742,37 @@ def run_workspace_python(
 
     output_dir_uri = workspace_files.file_uri_for(output_dir)
     tab_folder = workspace_files.sanitize_tab_dir_name(tab_name, conversation_id=conversation_id)
-    return {
+    user_fallback: Optional[Dict[str, Any]] = None
+    if status != "success":
+        try:
+            from src.core.bio_shell_sandbox import build_user_run_command
+
+            saved = workspace_files.write_file(
+                f"failed_python_{job_id[:6]}.py",
+                src_code,
+                scope=workspace_files.SCOPE_OUTPUT,
+                tab_name=tab_name,
+                conversation_id=conversation_id,
+            )
+            abs_py = str(saved.get("local_path") or saved.get("path") or "")
+            user_fallback = {
+                "relative_path": saved.get("relative_path") or "",
+                "path": abs_py,
+                "file_uri": saved.get("file_uri") or "",
+                "markdown_link": saved.get("markdown_link") or "",
+                "run_command": build_user_run_command(
+                    abs_py, "python", cwd=scratch_dir, output_dir=output_dir
+                ),
+                "hint": (
+                    "Python execution failed in the sandbox. If it cannot be fixed locally, "
+                    "give the user the saved script link (`markdown_link`) and `run_command` "
+                    "so they can run it in their own Python environment."
+                ),
+            }
+        except Exception as exc:
+            logger.debug("Failed to save fallback Python script: %s", exc)
+
+    result_payload: Dict[str, Any] = {
         "status": status,
         "returncode": returncode,
         "runtime_mode": runtime["mode"],
@@ -760,3 +790,6 @@ def run_workspace_python(
         "produced_outputs": produced_outputs,
         "hint": hint,
     }
+    if user_fallback is not None:
+        result_payload["user_fallback"] = user_fallback
+    return result_payload

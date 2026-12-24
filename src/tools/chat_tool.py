@@ -98,6 +98,7 @@ class ChatTool(BaseTool):
         self._tab_bar.sig_close_all_requested.connect(self._on_close_all_tabs_requested)
         self._tab_bar.sig_renamed.connect(self.rename_tab)
         self._tab_bar.sig_toggle_lock_requested.connect(self.toggle_tab_locked)
+        self._tab_bar.sig_browser_requested.connect(self.open_tab_browser_page)
         layout.addWidget(self._tab_bar, 0)
 
         self._stack = QStackedWidget(self.widget)
@@ -170,9 +171,12 @@ class ChatTool(BaseTool):
             # 唯一化也要覆盖"恢复"：老版本或手工改过的清单里可能已经存在重名
             name = self._unique_tab_name(entry["name"])
             locked = bool(entry.get("locked"))
+            web_ctx = chat_session.load_tab_payload(entry["id"], "web_guide_context")
+            browser_url = self.extract_browser_url(web_ctx)
             self._tabs.append({"id": entry["id"], "name": name, "locked": locked,
+                               "browser_url": browser_url,
                                "conv": None, "messages": None})
-            self._tab_bar.add_tab_item(entry["id"], name, locked=locked)
+            self._tab_bar.add_tab_item(entry["id"], name, locked=locked, browser_url=browser_url)
 
         if not self._tabs:
             # 全新用户：至少有一个标签页，界面永远不处于"没有标签页"的状态
@@ -236,6 +240,56 @@ class ChatTool(BaseTool):
     def toggle_tab_locked(self, tab_id: str) -> bool:
         """切换标签页锁定状态。"""
         return self.set_tab_locked(tab_id, not self.is_tab_locked(tab_id))
+
+    @staticmethod
+    def extract_browser_url(web_ctx: Any) -> str:
+        """从浏览器扩展同步的 ``web_guide_context`` 提取可打开的 HTTP(S) 页面 URL。"""
+        if not isinstance(web_ctx, dict) or not web_ctx:
+            return ""
+        binding = web_ctx.get("tabBinding") if isinstance(web_ctx.get("tabBinding"), dict) else {}
+        candidates = (
+            binding.get("boundTabUrl"),
+            web_ctx.get("topUrl"),
+            web_ctx.get("url"),
+            web_ctx.get("siteOrigin"),
+        )
+        for raw in candidates:
+            url = str(raw or "").strip()
+            if url.lower().startswith(("http://", "https://")):
+                return url
+        return ""
+
+    def set_tab_browser_url(self, tab_id: str, url: str) -> None:
+        """更新标签页关联的浏览器网页 URL 并同步刷新标签栏图标。"""
+        tab = self._find(str(tab_id or ""))
+        clean = str(url or "").strip()
+        if not clean.lower().startswith(("http://", "https://")):
+            clean = ""
+        if tab is not None:
+            tab["browser_url"] = clean
+        if self._tab_bar is not None:
+            self._tab_bar.set_browser_url(str(tab_id or ""), clean)
+
+    def open_tab_browser_page(self, tab_id: str) -> bool:
+        """点击浏览器小图标：直接在系统浏览器中恢复/打开该对话关联的网页标签页。"""
+        from PySide6.QtCore import QUrl
+        from PySide6.QtGui import QDesktopServices
+
+        tid = str(tab_id or "").strip()
+        web_ctx = chat_session.load_tab_payload(tid, "web_guide_context") if tid else None
+        url = self.extract_browser_url(web_ctx)
+        if not url:
+            tab = self._find(tid)
+            url = str((tab or {}).get("browser_url") or "").strip()
+        if not url:
+            ToastManager().show(tr("No linked browser page URL found for this tab."), "warning")
+            return False
+        opened = bool(QDesktopServices.openUrl(QUrl(url)))
+        if opened:
+            ToastManager().show(tr("Opening linked browser page..."), "info")
+        else:
+            ToastManager().show(tr("Failed to open linked browser page."), "warning")
+        return opened
 
     # ------------------------------------------------------------------ #
     #  标签页操作
@@ -724,6 +778,7 @@ class ChatTool(BaseTool):
             web_ctx = raw.get("web_guide_context")
             if isinstance(web_ctx, dict) and web_ctx:
                 chat_session.save_tab_payload(tab_id, "web_guide_context", web_ctx)
+                self.set_tab_browser_url(tab_id, self.extract_browser_url(web_ctx))
             if first is None:
                 first = tab_id
             created += 1

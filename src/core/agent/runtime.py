@@ -821,33 +821,14 @@ _ALWAYS_TOOLS = {
         "type": "function",
         "function": {
             "name": "write_external_file",
-            "description": (
-                "Write or append a UTF-8 text/data/code file to a local path OUTSIDE the conversation workspace. "
-                "SECURITY: EVERY SINGLE write call ALWAYS prompts the user for explicit approval (no session caching) "
-                "showing the caller program, exact target path (create vs overwrite vs append), and content preview/hash. "
-                "Multiple sequential/parallel write requests are queued FIFO for user review. "
-                "Always pass a clear `reason` explaining what is being written and why."
-            ),
+            "description": "Write/append a UTF-8 file OUTSIDE workspace (requires per-call user approval).",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "path": {
-                        "type": "string",
-                        "description": "Absolute local file path (or '~/...' path) outside the workspace.",
-                    },
-                    "content": {
-                        "type": "string",
-                        "description": "Full UTF-8 text content to write or append.",
-                    },
-                    "mode": {
-                        "type": "string",
-                        "enum": ["write", "append"],
-                        "description": "Write mode: 'write' (create or overwrite, default) or 'append'.",
-                    },
-                    "reason": {
-                        "type": "string",
-                        "description": "Concise human-readable reason shown in the security approval dialog.",
-                    },
+                    "path": {"type": "string", "description": "Absolute local file path."},
+                    "content": {"type": "string", "description": "UTF-8 content."},
+                    "mode": {"type": "string", "enum": ["write", "append"], "description": "Write mode (default 'write')."},
+                    "reason": {"type": "string", "description": "Reason shown to user."},
                 },
                 "required": ["path", "content", "reason"],
             },
@@ -906,6 +887,41 @@ _ALWAYS_TOOLS = {
                     },
                 },
                 "required": ["query"],
+            },
+        },
+    },
+    "check_installed_bio_tools": {
+        "type": "function",
+        "function": {
+            "name": "check_installed_bio_tools",
+            "description": "Check installed local bioinformatics CLI tools (blastn, samtools, plink, seqkit, mafft, etc.) and shells.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "Tool names/categories; empty scans all."},
+                },
+                "required": [],
+            },
+        },
+    },
+    "run_workspace_shell": {
+        "type": "function",
+        "function": {
+            "name": "run_workspace_shell",
+            "description": (
+                "Run or save a .sh/.ps1/.R bio-tool script in workspace (cwd=scratch/<tab>/, $NAVIS_INPUT_DIR, $NAVIS_OUTPUT_DIR). "
+                "Failed runs auto-save script + run_command in user_fallback for the user."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "script": {"type": "string", "description": "Shell/PowerShell/R script."},
+                    "shell": {"type": "string", "enum": ["auto", "bash", "sh", "powershell", "r"], "description": "Interpreter (default 'auto')."},
+                    "execute": {"type": "boolean", "description": "True to run; False to save only."},
+                    "save_script_as": {"type": "string", "description": "Filename saved in outputs/."},
+                    "timeout_seconds": {"type": "integer", "description": "Timeout (5-600s, default 120)."},
+                },
+                "required": ["script"],
             },
         },
     },
@@ -2306,8 +2322,12 @@ class AgentRuntime:
             return self._handle_write_external_file(args)
         if name == "run_workspace_python":
             return self._handle_run_workspace_python(args, emit_token=emit_token)
+        if name == "run_workspace_shell":
+            return self._handle_run_workspace_shell(args, emit_token=emit_token)
         if name == "check_installed_packages":
             return self._handle_check_installed_packages(args)
+        if name == "check_installed_bio_tools":
+            return self._handle_check_installed_bio_tools(args)
 
         # 2. Local Skills (academic + bioinformatics + external) — zero latency.
         if self.skill_manager.is_skill_available(name):
@@ -3040,6 +3060,14 @@ class AgentRuntime:
                             folder_uri=out_dir_uri,
                             tab_folder=tab_folder,
                         )
+            elif isinstance(res.get("user_fallback"), dict) and res["user_fallback"].get("file_uri"):
+                fb = res["user_fallback"]
+                self._record_turn_workspace_output(
+                    relative_path=str(fb.get("relative_path") or ""),
+                    file_uri=str(fb.get("file_uri") or ""),
+                    folder_uri=str(res.get("output_dir_uri") or ""),
+                    tab_folder=str(res.get("tab_folder") or ""),
+                )
             if res.get("status") == "success" and emit_token is not None:
                 preview_imgs = self._select_inline_preview_images(res.get("produced_outputs") or [])
                 if preview_imgs:
@@ -3063,6 +3091,91 @@ class AgentRuntime:
                 "error",
                 str(e),
             )
+            return json.dumps({"status": "error", "message": str(e)}, ensure_ascii=False)
+
+    def _handle_check_installed_bio_tools(self, args: Dict) -> str:
+        from src.core.bio_shell_sandbox import detect_installed_bio_tools
+
+        args = args or {}
+        query = str(args.get("query") or "").strip()
+        try:
+            res = detect_installed_bio_tools(query=query)
+            self._record_provenance(
+                "check_installed_bio_tools",
+                "workspace",
+                {"query": query, "installed_count": res.get("installed_count", 0)},
+                "success",
+                f"{res.get('installed_count', 0)} tool(s)",
+            )
+            return json.dumps(res, ensure_ascii=False)
+        except Exception as e:
+            return json.dumps({"status": "error", "message": str(e)}, ensure_ascii=False)
+
+    def _handle_run_workspace_shell(self, args: Dict, *, emit_token=None) -> str:
+        from src.core.bio_shell_sandbox import run_workspace_shell
+
+        args = args or {}
+        script = args.get("script", "")
+        shell = str(args.get("shell") or "auto")
+        execute = bool(args.get("execute", True))
+        save_script_as = str(args.get("save_script_as") or "")
+        timeout_seconds = args.get("timeout_seconds")
+        try:
+            res = run_workspace_shell(
+                script=script,
+                shell=shell,
+                execute=execute,
+                save_script_as=save_script_as,
+                tab_name=self.tab_name,
+                conversation_id=self.conversation_id,
+                timeout=timeout_seconds or 120,
+            )
+            self._record_provenance(
+                "run_workspace_shell",
+                "workspace",
+                {
+                    "shell": res.get("shell", shell),
+                    "executed": res.get("executed", execute),
+                    "returncode": res.get("returncode"),
+                    "save_script_as": save_script_as,
+                },
+                "success" if res.get("status") == "success" else "error",
+                res.get("stdout", "") or res.get("stderr", "") or res.get("message", ""),
+            )
+            if res.get("status") == "success":
+                produced = res.get("produced_files") or []
+                for item in produced:
+                    if isinstance(item, dict) and item.get("file_uri"):
+                        self._record_turn_workspace_output(
+                            relative_path=str(item.get("relative_path") or ""),
+                            file_uri=str(item.get("file_uri") or ""),
+                            folder_uri="",
+                            tab_folder="",
+                        )
+                if emit_token is not None:
+                    preview_imgs = self._select_inline_preview_images(produced)
+                    if preview_imgs:
+                        res["inline_previewed_images"] = [
+                            str(it.get("relative_path") or "") for it in preview_imgs
+                        ]
+                    for img in preview_imgs:
+                        uri = str(img.get("file_uri") or "").strip()
+                        alt = _html_escape(
+                            os.path.basename(str(img.get("relative_path") or "Bioinformatics Figure")),
+                            quote=True,
+                        )
+                        emit_token(f'\n\n<img src="{uri}" alt="{alt}" />\n\n')
+            elif isinstance(res.get("user_fallback"), dict) and res["user_fallback"].get("file_uri"):
+                fb = res["user_fallback"]
+                self._record_turn_workspace_output(
+                    relative_path=str(fb.get("relative_path") or ""),
+                    file_uri=str(fb.get("file_uri") or ""),
+                    folder_uri="",
+                    tab_folder="",
+                )
+            return json.dumps(res, ensure_ascii=False)
+        except Exception as e:
+            logger.warning("run_workspace_shell failed: %s", e)
             return json.dumps({"status": "error", "message": str(e)}, ensure_ascii=False)
 
     def _handle_check_installed_packages(self, args: Dict) -> str:
@@ -4591,6 +4704,15 @@ class AgentRuntime:
         elif name == "write_external_file":
             p = _short(args.get("path"), 80)
             step = f"Requesting write approval: {p}" if p else "Requesting external file write"
+        elif name == "check_installed_bio_tools":
+            q = _short(args.get("query"), 60)
+            step = f"Checking installed bio CLI tools: {q}" if q else "Checking installed bio CLI tools"
+        elif name == "run_workspace_shell":
+            script_name = _short(args.get("save_script_as"), 60)
+            if args.get("execute") is False:
+                step = f"Saving bioinformatics script: {script_name}" if script_name else "Saving bioinformatics script"
+            else:
+                step = f"Running bioinformatics shell script: {script_name}" if script_name else "Running bioinformatics shell script"
         else:
             step = f"Working on {name.replace('_', ' ')}"
 
