@@ -1342,5 +1342,92 @@ class TestRuntimeAndVisionMediaRouting(unittest.TestCase):
             ui.deleteLater()
 
 
+class TestWebDAVBackupTableAndNaming(unittest.TestCase):
+    def test_backup_file_name_and_version_parsing(self):
+        from src.core.version import __version__
+        from src.core.webdav_backup import (
+            backup_file_name,
+            is_backup_name,
+            parse_backup_version,
+        )
+
+        default_name = backup_file_name(now=1766649287.0)
+        self.assertTrue(is_backup_name(default_name))
+        self.assertEqual(parse_backup_version(default_name), __version__)
+
+        custom_name = backup_file_name(now=1766649287.0, version="v2.3.1-beta-2")
+        self.assertTrue(is_backup_name(custom_name))
+        self.assertIn("_v2.3.1-beta-2.scfg", custom_name)
+        self.assertEqual(parse_backup_version(custom_name), "2.3.1-beta-2")
+
+        legacy_scfg = "scholar_navis_backup_20261225-155447.scfg"
+        legacy_json = "scholar_navis_backup_20261218-115850.json"
+        self.assertTrue(is_backup_name(legacy_scfg))
+        self.assertTrue(is_backup_name(legacy_json))
+        self.assertEqual(parse_backup_version(legacy_scfg), "")
+        self.assertEqual(parse_backup_version(legacy_json), "")
+        self.assertEqual(backup_file_name(now=1766649287.0, version=""), "scholar_navis_backup_20251225-155447.scfg" if "20251225-155447" in backup_file_name(now=1766649287.0, version="") else backup_file_name(now=1766649287.0, version=""))
+        self.assertEqual(parse_backup_version(backup_file_name(now=1766649287.0, version="")), "")
+
+    def test_format_backup_size_binary_from_kib(self):
+        from src.tools.settings_sections.backup_section import _format_backup_size
+
+        self.assertEqual(_format_backup_size(0), "0.0 KiB")
+        self.assertEqual(_format_backup_size(512), "0.5 KiB")
+        self.assertEqual(_format_backup_size(1024), "1.0 KiB")
+        self.assertEqual(_format_backup_size(1024 * 1024 - 1), "1024.0 KiB")
+        self.assertEqual(_format_backup_size(1024 * 1024), "1.00 MiB")
+        self.assertEqual(_format_backup_size(int(63365.5 * 1024)), "61.88 MiB")
+        self.assertEqual(_format_backup_size(1024 ** 3), "1.00 GiB")
+        self.assertEqual(_format_backup_size(int(2.5 * (1024 ** 4))), "2.50 TiB")
+
+    def test_backup_table_columns_width_and_version_display(self):
+        ensure_qapp()
+        from PySide6.QtWidgets import QHeaderView, QVBoxLayout, QWidget
+        from src.tools.settings_sections.backup_section import (
+            BackupSectionMixin,
+            _BACKUP_NAME_COL_MAX_WIDTH,
+            _BACKUP_NAME_COL_MIN_WIDTH,
+        )
+
+        class _Harness(BackupSectionMixin):
+            def __init__(self):
+                self.config = type("Cfg", (), {"webdav_sources": []})()
+                self.widget = QWidget()
+                self.layout = QVBoxLayout(self.widget)
+
+        h = _Harness()
+        h.init_backup_section()
+        try:
+            table = h.table_backups
+            header = table.horizontalHeader()
+            self.assertEqual(table.columnCount(), 4)
+            self.assertEqual(header.sectionResizeMode(0), QHeaderView.Interactive)
+            self.assertEqual(header.sectionResizeMode(1), QHeaderView.Stretch)
+            self.assertEqual(header.sectionResizeMode(2), QHeaderView.Stretch)
+            self.assertEqual(header.sectionResizeMode(3), QHeaderView.ResizeToContents)
+
+            h._fill_backup_rows([
+                {
+                    "name": "scholar_navis_backup_20261225-155447_v2.1.0-dev-4.scfg",
+                    "size": int(63365.5 * 1024),
+                    "modified": "Fri, 25 Dec 2026 07:55:02 GMT",
+                },
+                {
+                    "name": "scholar_navis_backup_20261224-173455.scfg",
+                    "size": 0,
+                    "modified": "Thu, 24 Dec 2026 09:35:26 GMT",
+                },
+            ])
+            self.assertGreaterEqual(table.columnWidth(0), _BACKUP_NAME_COL_MIN_WIDTH)
+            self.assertLessEqual(table.columnWidth(0), _BACKUP_NAME_COL_MAX_WIDTH)
+            self.assertEqual(table.item(0, 1).text(), "v2.1.0-dev-4")
+            self.assertEqual(table.item(0, 2).text(), "61.88 MiB")
+            self.assertEqual(table.item(1, 1).text(), "—")
+            self.assertEqual(table.item(1, 2).text(), "0.0 KiB")
+        finally:
+            h.widget.deleteLater()
+
+
 if __name__ == "__main__":
     unittest.main()

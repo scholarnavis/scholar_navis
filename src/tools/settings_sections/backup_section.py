@@ -18,6 +18,8 @@ from src.core.config_bundle import build_bundle, estimate_fulltext_export
 from src.core.core_task import TaskManager, TaskMode
 from src.core.i18n import tr
 from src.core.theme_manager import ThemeManager
+from src.core.version import parse_version
+from src.core.webdav_backup import parse_backup_version
 from src.task.backup_tasks import (ListWebDAVBackupsTask, RestoreWebDAVBackupTask,
                                    UploadWebDAVBackupTask)
 from src.ui.components.combo import BaseComboBox
@@ -32,7 +34,12 @@ logger = logging.getLogger(__name__)
 _REMOTE_NAME_ROLE = Qt.UserRole
 
 #: 远端备份表格的列
-_BACKUP_COLUMNS = ("Filename", "Size", "Modified")
+_BACKUP_COLUMNS = ("Filename", "Version", "Size", "Modified")
+
+#: 文件名列默认与自适应宽度上下限（避免像 Stretch 那样把多余空白全拉到文件名列）
+_BACKUP_NAME_COL_DEFAULT_WIDTH = 280
+_BACKUP_NAME_COL_MIN_WIDTH = 220
+_BACKUP_NAME_COL_MAX_WIDTH = 420
 
 #: 备份表格的高度随行数伸缩：有数据时恰好容纳现有行（空表留 2 行），
 #: 超过 8 行才出滚动条，避免"只有一条备份却占掉半个区块"的空白。
@@ -97,10 +104,13 @@ class BackupSectionMixin:
         self.table_backups.setSelectionMode(QAbstractItemView.SingleSelection)
         self.table_backups.setWordWrap(False)
         header = self.table_backups.horizontalHeader()
-        header.setSectionResizeMode(0, QHeaderView.Stretch)
-        header.setSectionResizeMode(1, QHeaderView.ResizeToContents)
-        header.setSectionResizeMode(2, QHeaderView.ResizeToContents)
+        header.setMinimumSectionSize(72)
+        header.setSectionResizeMode(0, QHeaderView.Interactive)
+        header.setSectionResizeMode(1, QHeaderView.Stretch)
+        header.setSectionResizeMode(2, QHeaderView.Stretch)
+        header.setSectionResizeMode(3, QHeaderView.ResizeToContents)
         header.setStretchLastSection(False)
+        self.table_backups.setColumnWidth(0, _BACKUP_NAME_COL_DEFAULT_WIDTH)
         self.table_backups.itemSelectionChanged.connect(self._on_backup_selection_changed)
         self.table_backups.cellDoubleClicked.connect(lambda *_args: self._on_restore_backup())
         box.addWidget(self.table_backups)
@@ -390,10 +400,10 @@ class BackupSectionMixin:
         self._refresh_restore_button()
 
     def _fill_backup_rows(self, files):
-        """把远端清单铺进表格：文件名 / 大小 / 修改时间。
+        """把远端清单铺进表格：文件名 / 版本 / 大小 / 修改时间。
 
         排序用途的数据通过 :class:`_SortableCell` 携带，因此点表头得到的是
-        "大小按字节、时间按真实时刻"，而不是显示文本的字典序。
+        "版本按语义版本、大小按字节、时间按真实时刻"，而不是显示文本的字典序。
         """
         table = self.table_backups
         table.setSortingEnabled(False)
@@ -403,6 +413,7 @@ class BackupSectionMixin:
         table.setRowCount(len(files))
         for row, entry in enumerate(files):
             name = str(entry.get("name") or "")
+            version = str(entry.get("version") or parse_backup_version(name) or "").strip()
             size_bytes = max(0, int(entry.get("size") or 0))
             stamp, epoch = _remote_timestamp(entry.get("modified"))
 
@@ -410,20 +421,41 @@ class BackupSectionMixin:
             name_item.setData(_REMOTE_NAME_ROLE, name)
             name_item.setToolTip(name)
 
-            size_item = _SortableCell(f"{size_bytes / 1024.0:.1f} KB", size_bytes)
+            version_text = f"v{version}" if version else "—"
+            version_item = _SortableCell(version_text, parse_version(version))
+            version_item.setTextAlignment(Qt.AlignCenter)
+            if version:
+                version_item.setToolTip(version_text)
+
+            size_text = _format_backup_size(size_bytes)
+            size_item = _SortableCell(size_text, size_bytes)
             size_item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            size_item.setToolTip(f"{size_bytes:,} B")
 
             time_item = _SortableCell(stamp, epoch)
             time_item.setToolTip(stamp)
 
             table.setItem(row, 0, name_item)
-            table.setItem(row, 1, size_item)
-            table.setItem(row, 2, time_item)
+            table.setItem(row, 1, version_item)
+            table.setItem(row, 2, size_item)
+            table.setItem(row, 3, time_item)
 
         table.setSortingEnabled(True)
         # 文件名前缀是上传时间戳，倒序即最新备份在最上面
         table.sortItems(0, Qt.DescendingOrder)
+        self._adjust_backup_column_widths()
         self._fit_backup_table_height()
+
+    def _adjust_backup_column_widths(self):
+        """按内容紧贴调整文件名列宽，并限制在合理区间内，避免占用过多空白。"""
+        table = self.table_backups
+        if table.rowCount() <= 0:
+            table.setColumnWidth(0, _BACKUP_NAME_COL_DEFAULT_WIDTH)
+            return
+        table.resizeColumnToContents(0)
+        fitted = table.columnWidth(0) + 16
+        clamped = max(_BACKUP_NAME_COL_MIN_WIDTH, min(fitted, _BACKUP_NAME_COL_MAX_WIDTH))
+        table.setColumnWidth(0, clamped)
 
     def _fit_backup_table_height(self):
         """按行数定高：一条备份就一行高，不留一片空白。"""
@@ -465,6 +497,19 @@ class BackupSectionMixin:
         self.btn_restore_backup.setStyleSheet(self._get_btn_style(btn_type="primary"))
         # 字体变化会改变行高，高度按新的行高重算
         self._fit_backup_table_height()
+
+
+def _format_backup_size(size_bytes: int) -> str:
+    """按 1024 二进制进制格式化备份大小，从 KiB 起根据数值自动升档单位。"""
+    value = max(0, int(size_bytes or 0)) / 1024.0
+    units = ("KiB", "MiB", "GiB", "TiB")
+    unit_idx = 0
+    while value >= 1024.0 and unit_idx < len(units) - 1:
+        value /= 1024.0
+        unit_idx += 1
+    if unit_idx == 0:
+        return f"{value:.1f} {units[unit_idx]}"
+    return f"{value:.2f} {units[unit_idx]}"
 
 
 def _remote_display_url(profile: dict) -> str:

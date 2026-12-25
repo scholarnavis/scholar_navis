@@ -1,6 +1,6 @@
 [project]
 name = "scholar-navis"
-version = "2.1.0-dev-4"
+version = "2.1.0-dev-5"
 description = "Scholar Navis"
 readme = "README.md"
 requires-python = ">=3.12, <3.13"
@@ -65,7 +65,7 @@ required-version = ">=0.13.0"
 constraint-dependencies = [
     "anyio>=4.14.2",        # GHSA-82r6-8w77-94w6(Critical) / GHSA-5p39-cfhj-2xmp
     "click>=8.3.3",         # PYSEC-2026-2132
-    "setuptools>=83.0.0",   # GHSA-h35f-9h28-mq5c
+    "setuptools>=84.1.0",   # GHSA-h35f-9h28-mq5c / GHSA-xmj3-9gf7-h52w
     "soupsieve>=4.0.0",     # GHSA-mmhr-3c5m-f64f / GHSA-6655-6qjp-jx7x
     "dnspython>=2.9.2",     # GHSA-vvf4-9x63-8xvv / GHSA-45c3-73f7-pv4m
     "filelock>=4.2.1",      # GHSA-v4x8-3wr5-3wq8
@@ -81,6 +81,8 @@ constraint-dependencies = [
 # 解析结果，Dependabot 按 manifest 分别记录计数。
 # 若日后重新引入向量检索或本地推理，需重新复核这些告警的上界与 first_patched_version
 # （2026-10 复核时 chromadb 的 vulnerable 上界为 `<= 1.5.9` 且无修复版本）。
+# 2026-12 复核：`pillow==13.0.0` 存在 GHSA-rr9w-vmjp-9cg9 / CVE-2026-137940 (Moderate，
+# 仅涉及 `PIL.ImageMath`，本项目未调用)，当前上游 `<= 13.0.0` 尚无修复版本，待上游发版后升级。
 
 
 

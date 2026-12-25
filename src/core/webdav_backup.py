@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import time
 import xml.etree.ElementTree as ET
 from typing import Any, Dict, List, Optional
@@ -25,6 +26,7 @@ from urllib.parse import quote, unquote
 import requests
 
 from src.core.network_worker import apply_proxy_to_session
+from src.core.version import __version__
 
 logger = logging.getLogger("Core.WebDAV")
 
@@ -85,10 +87,43 @@ def _file_url(profile: Dict[str, Any], name: str) -> str:
     return _dir_url(profile) + quote(str(name), safe="")
 
 
-def backup_file_name(now: Optional[float] = None) -> str:
-    """按时间戳生成备份文件名；同名即同一秒内重复上传，后写覆盖前写。"""
+_VERSION_FILENAME_SAFE_RE = re.compile(r"[^A-Za-z0-9._-]+")
+_BACKUP_VERSION_RE = re.compile(
+    r"^" + re.escape(BACKUP_PREFIX) + r"\d{8}-\d{6}_v(?P<version>[A-Za-z0-9][A-Za-z0-9._-]*)$"
+)
+
+
+def _sanitize_version_for_filename(version: Optional[str]) -> str:
+    """将版本号规范为可安全嵌入文件名的片段（去掉前导 v/V 与非法字符）。"""
+    text = str(version or "").strip()
+    if text.lower().startswith("v"):
+        text = text[1:].strip()
+    cleaned = _VERSION_FILENAME_SAFE_RE.sub("-", text).strip(".-_")
+    return cleaned
+
+
+def backup_file_name(now: Optional[float] = None, version: Optional[str] = None) -> str:
+    """按时间戳与当前应用版本号生成备份文件名；同一秒内重复上传则后写覆盖前写。"""
     stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime(now))
+    ver = _sanitize_version_for_filename(__version__ if version is None else version)
+    if ver:
+        return f"{BACKUP_PREFIX}{stamp}_v{ver}{BACKUP_SUFFIX}"
     return f"{BACKUP_PREFIX}{stamp}{BACKUP_SUFFIX}"
+
+
+def parse_backup_version(name: str) -> str:
+    """从备份文件名解析应用版本号；历史未带版本号的备份返回空串。"""
+    text = str(name or "").strip()
+    if not is_backup_name(text):
+        return ""
+    stem = text
+    low = text.lower()
+    for suf in SUPPORTED_BACKUP_SUFFIXES:
+        if low.endswith(suf):
+            stem = text[: -len(suf)]
+            break
+    match = _BACKUP_VERSION_RE.match(stem)
+    return match.group("version") if match else ""
 
 
 def is_backup_name(name: str) -> bool:
@@ -254,6 +289,7 @@ class WebDAVClient:
                 continue
             files.append({
                 "name": name,
+                "version": parse_backup_version(name),
                 "size": int(entry.get("size") or 0),
                 "modified": str(entry.get("modified") or ""),
             })
